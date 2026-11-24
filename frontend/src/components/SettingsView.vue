@@ -42,14 +42,17 @@ import {
   aiSettings,
   applyAIPreset,
   clearWallpaper,
+  cloudConfigs,
   connections,
   currentAccount,
   currentId,
   drive,
   forgetProxyPassword,
   indexText,
+  initializeCloudConfig,
   loadAISettings,
   loadConnections,
+  loadCloudConfig,
   loadMembership,
   loadProxySettings,
   loadTransferSettings,
@@ -897,6 +900,14 @@ onBeforeUnmount(() => {
                 </label>
                 <div class="row-actions">
                   <button
+                    class="pill"
+                    :disabled="a.needsPassword || !!cloudConfigs[a.id]?.pending"
+                    :aria-label="t('「{account}」的 PKP 云端配置', { account: accountLabel(a) })"
+                    @click="loadCloudConfig(a.id)"
+                  >
+                    {{ t("PKP 云端配置") }}
+                  </button>
+                  <button
                     v-if="!a.needsPassword && a.id !== currentId"
                     class="pill"
                     :disabled="!!accounts.switching"
@@ -923,6 +934,32 @@ onBeforeUnmount(() => {
                     {{ t("退出并移除") }}
                   </button>
                 </div>
+              </div>
+              <div
+                v-if="cloudConfigs[a.id] && !a.needsPassword"
+                class="cloud-config"
+                role="status"
+                :aria-label="t('「{account}」的 PKP 云端配置', { account: accountLabel(a) })"
+                :aria-busy="!!cloudConfigs[a.id].pending"
+              >
+                <span v-if="cloudConfigs[a.id].pending">
+                  {{ cloudConfigs[a.id].pending === "read" ? t("正在检查…") : t("正在启用…") }}
+                </span>
+                <template v-else-if="cloudConfigs[a.id].error">
+                  <span role="alert">{{ cloudConfigs[a.id].error }}</span>
+                  <button class="pill" @click="loadCloudConfig(a.id)">{{ t("重新检查") }}</button>
+                </template>
+                <template v-else-if="cloudConfigs[a.id].value">
+                  <template v-if="cloudConfigs[a.id].value?.initialized">
+                    <strong>{{ t("已初始化") }}</strong>
+                    <span>{{ t("PikPak 用户 ID：{id}", { id: cloudConfigs[a.id].value?.userId ?? "" }) }}</span>
+                  </template>
+                  <template v-else>
+                    <strong>{{ t("未初始化") }}</strong>
+                    <button class="pill" @click="initializeCloudConfig(a.id)">{{ t("启用云端配置") }}</button>
+                  </template>
+                </template>
+                <p>{{ t("将在此 PikPak 账号的根目录创建 /.pkp/account.json，仅保存配置版本和账号 ID，不同步密码、令牌或本机设置，也不代表已获得付费权限。") }}</p>
               </div>
             </li>
           </ul>
@@ -2176,6 +2213,24 @@ onBeforeUnmount(() => {
   min-height: 40px;
   padding: 0 14px;
   font-size: 14px;
+}
+
+.cloud-config {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  min-width: 0;
+  color: var(--fg-dim);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.cloud-config p {
+  flex-basis: 100%;
+  margin: 0;
+  line-height: 1.6;
 }
 
 .toggle-line {

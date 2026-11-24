@@ -68,6 +68,7 @@ export type {
     BatchFileItem,
     CategoryStat,
     Chapter,
+    CloudConfigStatus,
     ConnectedApp,
     ConnectivityResult,
     ConnectivityTarget,

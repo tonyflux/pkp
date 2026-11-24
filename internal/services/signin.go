@@ -207,6 +207,9 @@ func (d *DriveService) finishSignIn(trial *drive.TokenManager, tok drive.Token, 
 			d.log.Warn("drive: could not save the account list", "error", err)
 		}
 	}
+	s.mu.Lock()
+	s.cloudConfigGeneration++
+	s.mu.Unlock()
 	d.refreshProfile(s)
 	d.emitAccounts()
 	return SignInResult{Status: d.Status(), Account: s.view(true), Existed: existing != nil}, nil

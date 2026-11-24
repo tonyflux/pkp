@@ -30,6 +30,7 @@ import type {
   AudioDetails,
   ConversationInfo,
   ConnectedApp,
+  CloudConfigStatus,
   CreatedShare,
   DownloadTask,
   DriveStatus,
@@ -1316,6 +1317,9 @@ export async function loadAccounts() {
   if (!list || !status || seen !== epoch) return;
   const before = accounts.list;
   accounts.list = list;
+  for (const id of Object.keys(cloudConfigs)) {
+    if (!list.some((a) => a.id === id && !a.needsPassword)) delete cloudConfigs[id];
+  }
   let scopeReset = false;
   if (list.length <= 1 && ui.scope === "accounts") {
     ui.scope = "folder";
@@ -2022,6 +2026,7 @@ export async function removeAccount(id: string): Promise<boolean> {
     accountPhases.delete(id);
     delete transfers.cloud[id];
     delete memberships[id];
+    delete cloudConfigs[id];
     drive.uploads = drive.uploads.filter((t) => t.account !== id);
     drive.downloads = drive.downloads.filter((t) => t.account !== id);
     if (!onScreen) {
@@ -2177,6 +2182,43 @@ export async function loadMembership(account = currentId.value) {
     if (memberships[account] === read) read.error = errorText(err);
   } finally {
     read.loading = false;
+  }
+}
+
+export interface CloudConfigRead {
+  value: CloudConfigStatus | null;
+  pending: "" | "read" | "initialize";
+  error: string;
+}
+
+/** Explicit, row-scoped reads survive SettingsView unmounts and account switches. */
+export const cloudConfigs = reactive<Record<string, CloudConfigRead>>({});
+
+export async function loadCloudConfig(account: string): Promise<void> {
+  await cloudConfigRequest(account, "read");
+}
+
+export async function initializeCloudConfig(account: string): Promise<void> {
+  await cloudConfigRequest(account, "initialize");
+}
+
+async function cloudConfigRequest(account: string, operation: "read" | "initialize"): Promise<void> {
+  if (!account || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return;
+  cloudConfigs[account] ??= { value: null, pending: "", error: "" };
+  const read = cloudConfigs[account];
+  if (read.pending || (operation === "initialize" && read.value?.initialized !== false)) return;
+  read.pending = operation;
+  read.error = "";
+  try {
+    const value = await (operation === "read" ? DriveService.CloudConfig(account) : DriveService.InitializeCloudConfig(account));
+    if (cloudConfigs[account] !== read || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return;
+    read.value = value;
+  } catch (err) {
+    if (cloudConfigs[account] !== read || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return;
+    read.value = null;
+    read.error = errorText(err);
+  } finally {
+    read.pending = "";
   }
 }
 

@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
-	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss/credentials"
 	osstransport "github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss/transport"
 
 	"github.com/tonyflux/pkp/internal/drive"
@@ -673,16 +672,6 @@ func (q *Queue) folderFor(ctx context.Context, parentID, dir string) (string, er
 // are left behind.
 func (q *Queue) transfer(ctx context.Context, j *job, slot *resumeState, resumable bool) error {
 	grant := slot.Grant
-	cfg := oss.LoadDefaultConfig().
-		WithEndpoint(grant.Endpoint).
-		WithCredentialsProvider(credentials.NewStaticCredentialsProvider(grant.AccessKeyID, grant.AccessKeySecret, grant.SecurityToken)).
-		// The grant names no region, which the V4 signer needs; V1 signs
-		// against the host alone.
-		WithSignatureVersion(oss.SignatureVersionV1).
-		WithUseCName(grant.CName == "true").
-		// The SDK's default transport proxies nothing; q.oss is the same
-		// transport with the app's proxy setting on it.
-		WithHttpClient(q.oss)
 	checkpoint := ""
 	if resumable {
 		if j.direct != nil {
@@ -696,7 +685,7 @@ func (q *Queue) transfer(ctx context.Context, j *job, slot *resumeState, resumab
 			return err
 		}
 	}
-	uploader := oss.NewUploader(oss.NewClient(cfg), func(o *oss.UploaderOptions) {
+	uploader := oss.NewUploader(newOSSClient(grant, q.oss), func(o *oss.UploaderOptions) {
 		o.PartSize = partSize
 		o.ParallelNum = parallelParts
 		if checkpoint != "" {

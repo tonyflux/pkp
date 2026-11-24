@@ -152,6 +152,10 @@ type accountSession struct {
 	// a password, a closed one that only lists the records.
 	downloads *download.Queue
 	plays     *playLog
+	// cloudConfigMu serializes explicit cloud metadata operations for this session.
+	cloudConfigMu sync.Mutex
+	// cloudConfigGeneration also fences re-logins that reuse the client.
+	cloudConfigGeneration uint64
 }
 
 func (s *accountSession) record() accountRecord {

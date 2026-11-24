@@ -240,6 +240,13 @@ export function ClosePreview(url: string): $CancellablePromise<void> {
 }
 
 /**
+ * CloudConfig checks one saved account without writing anything to its drive.
+ */
+export function CloudConfig(account: string): $CancellablePromise<$models.CloudConfigStatus> {
+    return $Call.ByID(267580952, account);
+}
+
+/**
  * ConnectedApps lists every client that holds a session on the account.
  */
 export function ConnectedApps(): $CancellablePromise<$models.ConnectedApp[] | null> {
@@ -447,6 +454,13 @@ export function ForgetProxyPassword(): $CancellablePromise<$models.ProxySettings
  */
 export function IndexProgress(): $CancellablePromise<$models.IndexProgress> {
     return $Call.ByID(4017443844);
+}
+
+/**
+ * InitializeCloudConfig is an explicit opt-in; existing metadata is never rewritten.
+ */
+export function InitializeCloudConfig(account: string): $CancellablePromise<$models.CloudConfigStatus> {
+    return $Call.ByID(818551630, account);
 }
 
 /**

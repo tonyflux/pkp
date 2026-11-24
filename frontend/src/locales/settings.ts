@@ -568,6 +568,26 @@ export default {
   /* ---------- SettingsView: accounts ---------- */
   "统一管理多个 PikPak 账号": { tw: "統一管理多個 PikPak 帳號", en: "Manage all your accounts in one place", ja: "複数アカウントをひとつに", ko: "여러 계정을 한곳에서 관리" },
   已添加账号: { tw: "已新增帳號", en: "Added accounts", ja: "追加済みのアカウント", ko: "추가된 계정" },
+  "PKP 云端配置": { tw: "PKP 雲端設定", en: "PKP cloud configuration", ja: "PKP クラウド設定", ko: "PKP 클라우드 구성" },
+  "「{account}」的 PKP 云端配置": {
+    tw: "「{account}」的 PKP 雲端設定",
+    en: "PKP cloud configuration for “{account}”",
+    ja: "「{account}」の PKP クラウド設定",
+    ko: "‘{account}’의 PKP 클라우드 구성",
+  },
+  启用云端配置: { tw: "啟用雲端設定", en: "Enable cloud configuration", ja: "クラウド設定を有効にする", ko: "클라우드 구성 활성화" },
+  重新检查: { tw: "重新檢查", en: "Check again", ja: "再確認", ko: "다시 확인" },
+  未初始化: { tw: "未初始化", en: "Not initialized", ja: "未初期化", ko: "초기화되지 않음" },
+  已初始化: { tw: "已初始化", en: "Initialized", ja: "初期化済み", ko: "초기화됨" },
+  "正在检查…": { tw: "正在檢查…", en: "Checking…", ja: "確認中…", ko: "확인 중…" },
+  "正在启用…": { tw: "正在啟用…", en: "Enabling…", ja: "有効化中…", ko: "활성화 중…" },
+  "PikPak 用户 ID：{id}": { tw: "PikPak 使用者 ID：{id}", en: "PikPak user ID: {id}", ja: "PikPak ユーザー ID：{id}", ko: "PikPak 사용자 ID: {id}" },
+  "将在此 PikPak 账号的根目录创建 /.pkp/account.json，仅保存配置版本和账号 ID，不同步密码、令牌或本机设置，也不代表已获得付费权限。": {
+    tw: "將在此 PikPak 帳號的根目錄建立 /.pkp/account.json，僅儲存設定版本和帳號 ID，不同步密碼、權杖或本機設定，也不代表已取得付費權限。",
+    en: "Creates /.pkp/account.json in this PikPak account’s root folder, storing only the configuration version and account ID. It does not sync passwords, tokens, or local settings, and does not grant paid access.",
+    ja: "この PikPak アカウントのルートに /.pkp/account.json を作成し、設定バージョンとアカウント ID のみを保存します。パスワード、トークン、ローカル設定は同期されず、有料機能の利用権限を示すものでもありません。",
+    ko: "이 PikPak 계정의 루트에 /.pkp/account.json을 만들고 구성 버전과 계정 ID만 저장합니다. 비밀번호, 토큰 또는 로컬 설정을 동기화하지 않으며 유료 이용 권한을 의미하지 않습니다.",
+  },
   "{n} 个账号": {
     tw: "{n} 個帳號",
     en: (p) => (p.n === "1" ? "1 account" : `${p.n} accounts`),

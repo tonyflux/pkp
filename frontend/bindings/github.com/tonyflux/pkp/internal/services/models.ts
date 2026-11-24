@@ -805,6 +805,12 @@ export interface Chapter {
     "time": number;
 }
 
+export interface CloudConfigStatus {
+    "accountId": string;
+    "userId": string;
+    "initialized": boolean;
+}
+
 /**
  * ConnectedApp groups the sessions of one client: "mcp", "pat", "cli",
  * "webdav" or "third_party".
