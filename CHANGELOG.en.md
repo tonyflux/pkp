@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- AI Assistant now reads Agent Skills on demand and connects user-configured stdio or Streamable HTTP MCP servers. Extension data is disclosed separately, each MCP call requires confirmation, and credentials use the system vault.
+
 - Add per-account PKP cloud configuration checks and explicit enabling, binding `/.pkp/account.json` to the real PikPak user ID without uploading credentials or local settings. Existing content is verified read-only; conflicts or uncertain results stop writes. This does not grant paid access.
 
 - Fix NSIS download verification and file-replacement setup in Windows update CI. A macOS job verifies the pinned SHA-256 before Windows rechecks it and exercises installer upgrades and rollback.

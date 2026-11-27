@@ -340,6 +340,16 @@ export interface AISettings {
     "stream": string;
 }
 
+export interface AISkill {
+    "name": string;
+    "description": string;
+}
+
+export interface AISkillsConfig {
+    "path": string;
+    "skills": AISkill[] | null;
+}
+
 /**
  * AISubtitleQuota is the latest server snapshot for one playing account.
  * Known distinguishes a zero allowance from a quota the server has not sent.
@@ -1895,6 +1905,26 @@ export interface LockThrottle {
      * Until is the end of the cooldown under way, unix milliseconds.
      */
     "until"?: number;
+}
+
+export interface MCPServerConfig {
+    "name": string;
+    "transport": string;
+    "command": string;
+    "args": string[] | null;
+    "url": string;
+    "enabled": boolean;
+    "hasSecret": boolean;
+    "hasEnvironment": boolean;
+}
+
+export interface MCPTool {
+    "name": string;
+    "server": string;
+    "tool": string;
+    "description": string;
+    "schema": string;
+    "revision": string;
 }
 
 /**

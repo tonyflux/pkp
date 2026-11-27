@@ -8,6 +8,7 @@ import ai from "./ai";
 import assistant from "./assistant";
 import cleanup from "./cleanup";
 import core from "./core";
+import extensions from "./extensions";
 import files from "./files";
 import filetasks from "./filetasks";
 import history from "./history";
@@ -34,7 +35,7 @@ import lan from "./lan";
 import shareimport from "./shareimport";
 import crashfeedback from "./crashfeedback";
 
-const areas: Messages[] = [core, shell, accounts, store, settings, ai, assistant, search, files, filetasks, history, player, transfers, panels, cleanup, shares, sync, updates, readerCore, readerBook, readerComic, readerTable, readerOffice, readerPdf, readerTimed, savedsearches, medialibrary, lan, shareimport, crashfeedback];
+const areas: Messages[] = [core, shell, accounts, store, settings, ai, assistant, extensions, search, files, filetasks, history, player, transfers, panels, cleanup, shares, sync, updates, readerCore, readerBook, readerComic, readerTable, readerOffice, readerPdf, readerTimed, savedsearches, medialibrary, lan, shareimport, crashfeedback];
 
 const catalog: Messages = Object.assign({}, ...areas);
 

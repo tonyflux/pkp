@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- AI 助手支持按需读取 Agent Skills，以及连接用户配置的 stdio／Streamable HTTP MCP 服务器；扩展数据另行说明，每次 MCP 调用都需确认，凭据使用系统安全存储。
+
 - 新增账号行内的 PKP 云端配置检查与手动启用：以真实 PikPak 用户 ID 关联 `/.pkp/account.json`，不上传凭据或本机设置；已有内容只读核验，冲突或结果不明时停止，不代表付费授权。
 
 - 修复 Windows CI 升级测试的 NSIS 下载校验和文件替换测试：由 macOS 任务获取并验证固定 SHA-256，Windows 任务复核后继续覆盖安装器升级和回滚。

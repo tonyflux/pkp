@@ -142,6 +142,52 @@ function searchTools(results: ModelRow[][]): ToolImpls {
   };
 }
 
+describe("runTurn · extensions", () => {
+  const tool = { name: "mcp_demo_lookup", server: "demo", tool: "lookup", revision: "rev-1", description: "Lookup", schema: JSON.stringify({ type: "object" }) };
+
+  it("loads skills on demand and routes MCP calls with their exact arguments", async () => {
+    const chat = fakeChat([
+      reply("", [["read_skill", { name: "media", path: "" }]]),
+      reply("", [[tool.name, { query: "films" }]]),
+      reply("Done"),
+    ]);
+    const readSkill = vi.fn(async () => "Instructions: use lookup");
+    const callExternal = vi.fn(async () => "Found films");
+    const deps = makeDeps({ chat: chat.fn, skills: [{ name: "media", description: "Find media" }], readSkill, externalTools: [tool], callExternal });
+    const turn = await runTurn(deps, fresh(), "Find films", opts());
+    expect(chat.requests[0].system).toContain("Find media");
+    expect(chat.requests[0].system).not.toContain("Instructions: use lookup");
+    expect(readSkill).toHaveBeenCalledWith("media", "");
+    expect(callExternal).toHaveBeenCalledWith(tool, '{"query":"films"}', undefined);
+    expect(chat.requests[2].messages.some((m) => m.role === "tool" && m.content === "Found films")).toBe(true);
+    expect(turn.stop).toBe("end");
+    expect(deps.consent.mock.calls[0][0].sends).toContain("技能");
+  });
+
+  it("rejects unknown skills and never bypasses external approval failures", async () => {
+    const chat = fakeChat([
+      reply("", [["read_skill", { name: "unknown", path: "" }], [tool.name, { query: "secret" }]]),
+      reply("Not executed"),
+    ]);
+    const readSkill = vi.fn(async () => "unexpected");
+    const callExternal = vi.fn(async () => { throw new Error("denied"); });
+    const turn = await runTurn(makeDeps({ chat: chat.fn, skills: [{ name: "media", description: "Media" }], readSkill, externalTools: [tool], callExternal }), fresh(), "Find", opts());
+    expect(readSkill).not.toHaveBeenCalled();
+    expect(callExternal).toHaveBeenCalledTimes(1);
+    expect(turn.traces.map((trace) => trace.state)).toEqual(["failed", "failed"]);
+    expect(chat.requests[1].messages.some((m) => m.role === "tool" && m.content.includes("denied"))).toBe(true);
+  });
+
+  it("keeps extensions available when falling back to JSON mode", async () => {
+    const json = fakeJson([{ say: "", call: { tool: tool.name, args: { query: "a" } } }, { say: "done" }]);
+    const callExternal = vi.fn(async () => "result");
+    await runTurn(makeDeps({ json: json.fn, externalTools: [tool], callExternal }), fresh(), "Find", opts({ mode: "json" }));
+    expect(json.requests[0].system).toContain(tool.name);
+    expect(json.requests[0].outputSchema).toContain(tool.name);
+    expect(callExternal).toHaveBeenCalledWith(tool, '{"query":"a"}', undefined);
+  });
+});
+
 describe("runTurn · explicit search presentation", () => {
   const other = { ...hit, id: "real-file-2", name: "工作笔记.txt" };
 

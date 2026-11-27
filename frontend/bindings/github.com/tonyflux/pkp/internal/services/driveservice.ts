@@ -28,6 +28,10 @@ import * as application$0 from "../../../../wailsapp/wails/v3/pkg/application/mo
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function AICallMCPTool(id: string, server: string, tool: string, $arguments: string, revision: string): $CancellablePromise<string> {
+    return $Call.ByID(9913503, id, server, tool, $arguments, revision);
+}
+
 /**
  * AICancel calls off the AIComplete or AIChat running under id; nothing
  * running under it is not an error.
@@ -58,6 +62,14 @@ export function AIComplete(id: string, req: $models.AIRequest): $CancellableProm
     return $Call.ByID(2331897596, id, req);
 }
 
+export function AIMCPServers(): $CancellablePromise<$models.MCPServerConfig[] | null> {
+    return $Call.ByID(1645614043);
+}
+
+export function AIMCPTools(id: string): $CancellablePromise<$models.MCPTool[] | null> {
+    return $Call.ByID(3882557236, id);
+}
+
 /**
  * AIModels lists models using only the saved endpoint and its bound key. Unlike
  * model requests it does not require a model to have already been selected.
@@ -66,11 +78,35 @@ export function AIModels(): $CancellablePromise<string[] | null> {
     return $Call.ByID(3886355181);
 }
 
+export function AIReadSkill(name: string, path: string): $CancellablePromise<string> {
+    return $Call.ByID(3122824864, name, path);
+}
+
+export function AIRemoveMCPServer(name: string): $CancellablePromise<void> {
+    return $Call.ByID(1451916726, name);
+}
+
+export function AISetMCPEnvironment(name: string, envJSON: string): $CancellablePromise<void> {
+    return $Call.ByID(2312988300, name, envJSON);
+}
+
+export function AISetMCPSecret(name: string, secret: string): $CancellablePromise<void> {
+    return $Call.ByID(1324463059, name, secret);
+}
+
+export function AISetMCPServer(server: $models.MCPServerConfig): $CancellablePromise<void> {
+    return $Call.ByID(885816048, server);
+}
+
 /**
  * AISettings reads Settings · AI.
  */
 export function AISettings(): $CancellablePromise<$models.AISettings> {
     return $Call.ByID(1831384450);
+}
+
+export function AISkillsSettings(): $CancellablePromise<$models.AISkillsConfig> {
+    return $Call.ByID(1326765720);
 }
 
 /**
@@ -1099,6 +1135,10 @@ export function SetAIKey(key: string): $CancellablePromise<$models.AISettings> {
  */
 export function SetAINaming(style: string, series: string, movie: string): $CancellablePromise<$models.AISettings> {
     return $Call.ByID(3226246937, style, series, movie);
+}
+
+export function SetAISkillsPath(path: string): $CancellablePromise<$models.AISkillsConfig> {
+    return $Call.ByID(3038261712, path);
 }
 
 /**

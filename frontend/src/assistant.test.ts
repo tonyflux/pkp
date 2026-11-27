@@ -58,6 +58,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => ({
 }));
 
 import {
+  answerExternalTool,
   accounts,
   aiSettings,
   answerConsent,
@@ -243,6 +244,8 @@ backend.answers.set("SetAIConsent", (id, level, always) => {
   consent[String(id)][level === "content" ? "content" : "metadata"] = !!always;
 });
 backend.answers.set("AISettings", () => aiSettings.value);
+backend.answers.set("AISkillsSettings", () => ({ path: "", skills: [] }));
+backend.answers.set("AIMCPTools", () => []);
 backend.answers.set("AIChat", () => (chatScript.shift() ?? (() => reply("好的。")))());
 answer("AIComplete", (_id: string, request: AIRequest) => identifyAnswer(request));
 backend.answers.set("FolderTree", (_account, folder) => (folder === "dl" ? below : [inbox0, ...below]));
@@ -608,6 +611,39 @@ describe("AI assistant · Scope and execution set", () => {
 });
 
 describe("AI assistant · Per-turn authorization", () => {
+  it("requires fresh data consent and separate approval for each MCP call", async () => {
+    const tool = { name: "mcp_demo_lookup", server: "demo", tool: "lookup", description: "Lookup", schema: '{"type":"object"}', revision: "rev-1" };
+    backend.answers.set("AIMCPTools", () => [tool]);
+    backend.answers.set("AICallMCPTool", () => "result");
+    consent.a.metadata = true;
+    accounts.list.find((a) => a.id === "a")!.aiConsent = true;
+    chatScript = [() => reply("", [{ name: tool.name, arguments: { query: "hello" } }]), () => reply("done")];
+    await say("find");
+    expect(assistant.consent?.sends).toContain("第三方工具");
+    expect(modelCalls()).toBe(0);
+    answerConsent(true, false);
+    await settle();
+    expect(assistant.externalApproval).toEqual({ server: "demo", tool: "lookup", arguments: '{"query":"hello"}' });
+    expect(callsOf("AICallMCPTool")).toHaveLength(0);
+    answerExternalTool(true);
+    await settle();
+    expect(callsOf("AICallMCPTool")[0].args.slice(1)).toEqual(["demo", "lookup", '{"query":"hello"}', "rev-1"]);
+    expect(assistant.conversation?.turns.at(-1)?.text).toBe("done");
+  });
+
+  it("does not run a rejected or cancelled MCP call", async () => {
+    const tool = { name: "mcp_demo_write", server: "demo", tool: "write", description: "Write", schema: '{"type":"object"}', revision: "rev-1" };
+    backend.answers.set("AIMCPTools", () => [tool]);
+    chatScript = [() => reply("", [{ name: tool.name, arguments: { file: "x" } }]), () => reply("stopped")];
+    await say("write");
+    answerConsent(true, false);
+    await settle();
+    cancelAssistantTask();
+    await settle();
+    expect(assistant.externalApproval).toBeNull();
+    expect(callsOf("AICallMCPTool")).toHaveLength(0);
+  });
+
   it("sends nothing before Send, and nothing at all after Do not send", async () => {
     await say("待分类里都有什么？");
     expect(assistant.consent?.title).toBe("这一轮，要把哪些信息发给模型？");

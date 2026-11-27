@@ -304,6 +304,10 @@ type DriveService struct {
 	// caller's id, for AICancel.
 	aiCallsMu sync.Mutex
 	aiCalls   map[string]context.CancelFunc
+	mcpMu     sync.Mutex
+	mcpClosed bool
+	mcpActive map[*mcpActive]struct{}
+	mcpWG     sync.WaitGroup
 	// tmdb is TMDB's client and the credential as read from the keychain.
 	tmdb *tmdbState
 	// convMu serialises the AI assistant's conversation files.
@@ -460,6 +464,7 @@ func (d *DriveService) Status() DriveStatus {
 // transfers and index loop. It runs before PlayerService's shutdown, whose
 // position it records.
 func (d *DriveService) ServiceShutdown() error {
+	d.closeMCP()
 	d.CancelSignIn()
 	// LAN preparation shares the account queues; revoke readers and settle it
 	// before those queues are closed. Window hiding and App Lock do not call this.

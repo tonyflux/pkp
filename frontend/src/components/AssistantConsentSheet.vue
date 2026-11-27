@@ -42,12 +42,12 @@ function allow() {
       <div>
         <span aria-hidden="true">—</span>
         <div>
-          <strong>{{ t("不会发送") }}</strong>
+          <strong>{{ assistant.consent.extensions ? t("数据边界") : t("不会发送") }}</strong>
           <p>{{ assistant.consent.notSends }}</p>
         </div>
       </div>
     </div>
-    <label class="remember">
+    <label v-if="!assistant.consent.extensions" class="remember">
       <input v-model="remember" type="checkbox" />
       {{ t("以后{who}的元数据始终允许", { who: assistant.consent.accountName === t("原账号") ? assistant.consent.accountName : t("「{name}」", { name: assistant.consent.accountName }) }) }}
     </label>

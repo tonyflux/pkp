@@ -15,6 +15,8 @@ import { AppLockService, AppearanceService, DriveService, ExternalOpenService, M
 import type {
   AIChatReply,
   AIDelta,
+  AISkillsConfig,
+  MCPTool,
   AIReply,
   AISearchHit,
   AISearchResult,
@@ -129,6 +131,7 @@ import {
   type HandleKind,
   resourcesForModel,
   type AIChatRequest,
+  type ExternalTool,
   type AssistantScope,
   type Card,
   type CardRow,
@@ -4585,6 +4588,7 @@ export interface ConsentSheet {
   limit: number;
   /** 「Send to DeepSeek · deepseek-chat」 */
   to: string;
+  extensions?: boolean;
 }
 
 export interface ConnectSheet {
@@ -4615,6 +4619,7 @@ export const assistant = reactive({
   /** The step in flight as the page says it; "" when idle. */
   busy: "",
   consent: null as ConsentSheet | null,
+  externalApproval: null as { server: string; tool: string; arguments: string } | null,
   /** The turn in progress. */
   live: null as null | { turnId: string; user: string; scope?: AskScope; text: string; traces: Trace[]; cards: Card[]; resultGroups?: SearchResultGroup[] },
   connect: null as ConnectSheet | null,
@@ -4646,6 +4651,7 @@ let planSerial = 0;
 let requestId = "";
 let turnAbort: AbortController | null = null;
 let consentAnswer: ((go: boolean, remember: boolean) => void) | null = null;
+let externalAnswer: ((go: boolean) => void) | null = null;
 /** Where ai:delta text of the request in flight goes. */
 let deltaTo: { id: string; push: (text: string) => void } | null = null;
 /** The open conversation's handles; snapshotted into it when saved. */
@@ -4686,6 +4692,7 @@ function dropTask() {
   consentAnswer = null;
   assistant.consent = null;
   answer?.(false, false);
+  answerExternalTool(false);
 }
 
 /** What the AI Assistant holds that a switch would drop, "" for nothing. */
@@ -4756,7 +4763,7 @@ function modelLine(): string {
  * Allow saves the account's metadata level first. A task dropped meanwhile
  * counts as Don't Send.
  */
-function askConsent(sheet: Pick<ConsentSheet, "title" | "lede" | "sends" | "estimate" | "limit">): Promise<boolean> {
+function askConsent(sheet: Pick<ConsentSheet, "title" | "lede" | "sends" | "estimate" | "limit"> & Partial<Pick<ConsentSheet, "notSends" | "extensions">>): Promise<boolean> {
   const account = assistant.account;
   const serial = taskSerial;
   assistant.consent = {
@@ -4781,6 +4788,40 @@ function askConsent(sheet: Pick<ConsentSheet, "title" | "lede" | "sends" | "esti
 /** answerConsent is Don't Send / Send Once / Send and Always Allow. */
 export function answerConsent(go: boolean, remember: boolean) {
   consentAnswer?.(go, remember);
+}
+
+/** Approval is scoped to one exact MCP tool and argument object. */
+export function answerExternalTool(go: boolean) {
+  const answer = externalAnswer;
+  externalAnswer = null;
+  assistant.externalApproval = null;
+  answer?.(go);
+}
+
+async function callExternalTool(tool: ExternalTool, args: string, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw new Error(t("已取消。"));
+  const serial = taskSerial;
+  // The app supports older WebKit releases that predate Promise.withResolvers.
+  let resolveApproval!: (go: boolean) => void;
+  const approval = new Promise<boolean>((resolve) => { resolveApproval = resolve; });
+  const dismiss = () => answerExternalTool(false);
+  externalAnswer = resolveApproval;
+  assistant.externalApproval = { server: tool.server, tool: tool.tool, arguments: args };
+  signal?.addEventListener("abort", dismiss, { once: true });
+  if (signal?.aborted) dismiss();
+  const approved = await approval;
+  signal?.removeEventListener("abort", dismiss);
+  if (!approved || signal?.aborted || serial !== taskSerial) throw new Error(t("已取消，没有执行任何操作。"));
+  const id = `mcp-${++aiRequestSerial}`;
+  requestId = id;
+  const cancel = () => void DriveService.AICancel(id).catch(() => undefined);
+  signal?.addEventListener("abort", cancel);
+  try {
+    return await DriveService.AICallMCPTool(id, tool.server, tool.tool, args, tool.revision);
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    if (requestId === id) requestId = "";
+  }
 }
 
 /** alwaysAllowed: the task's account sends metadata without asking (L1 Always Allow). */
@@ -5041,16 +5082,52 @@ async function startTurn(text: string, range: AskScope = assistant.scope) {
   const s = aiSettings.value!;
   const context = contextLine(scope);
   const extra = scope?.entries?.length ? t("另外会发送你从文件页带来的 {n} 项名称。", { n: scope.entries.length }) : "";
+  let skillConfig: AISkillsConfig;
+  let externalTools: MCPTool[] | null;
+  const discoveryId = `mcp-${++aiRequestSerial}`;
+  requestId = discoveryId;
+  const cancelDiscovery = () => void DriveService.AICancel(discoveryId).catch(() => undefined);
+  abort.signal.addEventListener("abort", cancelDiscovery);
+  if (abort.signal.aborted) cancelDiscovery();
+  try {
+    [skillConfig, externalTools] = await Promise.all([DriveService.AISkillsSettings(), DriveService.AIMCPTools(discoveryId)]);
+  } catch (err) {
+    if (turnAbort === abort) turnAbort = null;
+    if (serial === taskSerial) {
+      assistant.live = null;
+      assistant.prompt = text;
+      say(abort.signal.aborted ? t("已取消，没有执行任何操作。") : t("无法加载 AI 扩展：{error}", { error: errorText(err) }), abort.signal.aborted ? "info" : "error");
+    }
+    return;
+  } finally {
+    abort.signal.removeEventListener("abort", cancelDiscovery);
+    if (requestId === discoveryId) requestId = "";
+  }
+  if (abort.signal.aborted || serial !== taskSerial) {
+    if (turnAbort === abort) turnAbort = null;
+    if (serial === taskSerial) {
+      assistant.live = null;
+      assistant.prompt = text;
+      say(t("已取消，没有执行任何操作。"));
+    }
+    return;
+  }
   const turn = await runTurn(
     {
       chat,
       json: (request) => complete(request, ""),
       tools: turnTools(account, serial, conv, () => tokensLeft(conv.usage.limit, conv.usage.used + spent.turn + spent.tools), (n) => (spent.tools += n), scope),
+      skills: skillConfig.skills ?? [],
+      readSkill: (name, path) => DriveService.AIReadSkill(name, path),
+      externalTools: externalTools ?? [],
+      callExternal: callExternalTool,
       consent: (d: TurnDisclosure) =>
         askConsent({
           title: t("这一轮，要把哪些信息发给模型？"),
-          lede: t("本轮仅确认这一次：AI 查询本地文件的结果也将一并发送，不会逐步弹窗确认。"),
+          lede: skillConfig.skills?.length || externalTools?.length ? t("本轮将使用已启用的 AI 扩展；请检查发送范围。每次第三方工具调用还会单独确认。") : t("本轮仅确认这一次：AI 查询本地文件的结果也将一并发送，不会逐步弹窗确认。"),
           sends: d.sends + extra,
+          notSends: d.notSent,
+          extensions: !!skillConfig.skills?.length || !!externalTools?.length,
           estimate: d.estimate,
           limit: conv.usage.limit,
         }),
@@ -5061,7 +5138,7 @@ async function startTurn(text: string, range: AskScope = assistant.scope) {
     text,
     {
       mode: s.tools === "no" ? "json" : "tools",
-      alwaysAllow: alwaysAllowed(),
+      alwaysAllow: alwaysAllowed() && !skillConfig.skills?.length && !externalTools?.length,
       stream: s.stream !== "no",
       signal: abort.signal,
       context,

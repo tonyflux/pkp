@@ -181,6 +181,14 @@ Paused sync does not automatically resume when network connectivity is restored.
 
 The AI assistant’s local rules and statistics can be used without configuring a model. Connecting a model or TMDB is optional; use your own service addresses and credentials. Read the data authorization notice before sending data, and inspect the actual file operation plan before execution. AI may make incorrect judgments, and model costs are determined by the selected service. See the [Privacy Notice](../PRIVACY.en.md) for details.
 
+Under “Settings → AI”, configure a Skills root folder containing `<root>/<skill-name>/SKILL.md` with Agent Skills YAML metadata. Conversations initially send skill names and descriptions; instructions and UTF-8 text references are read on demand. PKP does not execute skill scripts, so skills that depend on scripts or other host capabilities may not work. Review installed skills first; clear the path to disable them.
+
+The same settings page configures MCP servers for the assistant, separately from the outbound integration under “Connections & integrations”. Local `stdio` commands and remote Streamable HTTP are supported; a new server is disabled by default. Enabling it authorizes connection or command startup in later conversations. Local commands run unsandboxed with your user privileges and can access or change data or use the network as soon as they start; enable only trusted servers. Commands and arguments are stored locally; HTTP Bearer tokens and stdio environment variables are stored separately in the system credential vault. Tokens require HTTPS outside localhost; changing the address clears the old token. Legacy SSE and automatic OAuth sign-in are not supported.
+
+When extensions are enabled, each turn discloses that skill materials and tool results may be sent to the model. Every MCP call separately presents its server, tool and complete arguments for one-time approval. Approval does not make a third-party server safe: results may contain sensitive data or prompt injection, and cancellation cannot undo work already performed. Server builds do not read host Skills or launch stdio commands.
+
+Invalid skill metadata, an unreachable enabled server or an unsupported tool list stops the turn while preserving your input. Fix the Skills directory or disable that server in Settings before retrying; extensions are not silently ignored.
+
 Use “Back to assistant home” at the top of a conversation to return to the default page and start another conversation. Saved conversations can be reopened from “Recent conversations” on the home page. The back button is disabled while a reply or operation is in progress.
 
 After opening local search with “Find videos I didn't finish” in the assistant, use the top Back button or select “All Files” in the sidebar to return to the file list. Leaving a modified saved search still asks how to handle its changes.

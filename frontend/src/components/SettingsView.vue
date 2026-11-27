@@ -26,6 +26,7 @@ import PrivacySettings from "./PrivacySettings.vue";
 import ShortcutsSettings from "./ShortcutsSettings.vue";
 import ConnectivityPanel from "./ConnectivityPanel.vue";
 import UpdateSettings from "./UpdateSettings.vue";
+import AIExtensionsSettings from "./AIExtensionsSettings.vue";
 import { isTyping, keychainName, modKey, onLinux, onMac, onWindows, systemName, useMedia } from "../dom";
 import { PROXY_MODES, PROXY_SCHEMES, useProxyDraft } from "../proxydraft";
 import { PRESETS, previewPath, templateError, type NamingStyle } from "../templates";
@@ -1445,6 +1446,7 @@ onBeforeUnmount(() => {
               </div>
             </section>
           </div>
+          <AIExtensionsSettings />
         </template>
 
         <!-- ---------- Network & proxy ---------- -->

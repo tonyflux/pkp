@@ -12,6 +12,7 @@ import AssistantConnectSheet from "./AssistantConnectSheet.vue";
 import AssistantConsentSheet from "./AssistantConsentSheet.vue";
 import AssistantHome from "./AssistantHome.vue";
 import AssistantPlan from "./AssistantPlan.vue";
+import AssistantMCPApproval from "./AssistantMCPApproval.vue";
 import AssistantReceipt from "./AssistantReceipt.vue";
 import Orbit from "./Orbit.vue";
 import { t } from "../i18n";
@@ -57,6 +58,7 @@ onMounted(() => void loadAISettings());
     <AssistantConsentSheet />
     <AssistantConnectSheet />
     <AssistantConfirmSheet />
+    <AssistantMCPApproval />
   </section>
 </template>
 
