@@ -128,6 +128,7 @@ type Entry struct {
 	Kind         string `json:"kind"`
 	MimeType     string `json:"mimeType"`
 	Size         int64  `json:"size"`
+	CreatedTime  string `json:"createdTime"`
 	ModifiedTime string `json:"modifiedTime"`
 	Thumbnail    string `json:"thumbnail"`
 	Folder       bool   `json:"folder"`
@@ -156,10 +157,9 @@ type Entry struct {
 // than inventing a value.
 type FileDetail struct {
 	Entry
-	CreatedTime string `json:"createdTime"`
-	Width       int    `json:"width"`
-	Height      int    `json:"height"`
-	Hash        string `json:"hash"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Hash   string `json:"hash"`
 	// Children is the number of live entries directly in a folder, as the
 	// local index knows them; -1 for a file, or while the index has not
 	// completed a full walk and could only undercount.
@@ -168,9 +168,9 @@ type FileDetail struct {
 
 // ListRequest selects a page of the browser.
 type ListRequest struct {
-	View     string `json:"view"`     // "all" | "starred" | "trash" | "search" | "files" (every file of the drive)
+	View     string `json:"view"`     // "all" | "starred" | "trash" | "search" | "files" | "recent"
 	ParentID string `json:"parentId"` // View == "all"; "" is the root
-	Query    string `json:"query"`    // View == "search" (required) | "files"
+	Query    string `json:"query"`    // View == "search" (required) | "files" | "recent"
 	Category string `json:"category"` // "all" | "video" | "image" | "document" | "audio" | "other"
 	Sort     string `json:"sort"`     // "modified" | "name" | "size"
 	Asc      bool   `json:"asc"`
@@ -526,6 +526,40 @@ func (d *DriveService) IndexProgress() IndexProgress {
 	return IndexProgress{Progress: index.Progress{Phase: "idle"}, Account: s.key}
 }
 
+// RecentUnreadSnapshot describes the unread files in one index snapshot.
+type RecentUnreadSnapshot struct {
+	Count   int   `json:"count"`
+	Through int64 `json:"through"`
+}
+
+// RecentUnread reports the account's live, unseen newly indexed files.
+func (d *DriveService) RecentUnread(account string) (RecentUnreadSnapshot, error) {
+	_, store, err := d.readyIndex(account)
+	if err != nil {
+		return RecentUnreadSnapshot{}, err
+	}
+	count, through, err := store.RecentUnread()
+	return RecentUnreadSnapshot{Count: count, Through: through}, err
+}
+
+// AcknowledgeRecent marks entries through the snapshot sequence as viewed.
+func (d *DriveService) AcknowledgeRecent(account string, through int64) error {
+	_, store, err := d.readyIndex(account)
+	if err != nil {
+		return err
+	}
+	return store.AcknowledgeRecent(through)
+}
+
+// RelevantRecentIDs reads which requested files still match the recent listing.
+func (d *DriveService) RelevantRecentIDs(account string, ids []string, category, query string) ([]string, error) {
+	_, store, err := d.readyIndex(account)
+	if err != nil {
+		return nil, err
+	}
+	return store.RelevantFileIDs(ids, category, query)
+}
+
 // RequestSync asks an account's background loop ("" is the account on
 // screen) for an incremental pass now.
 func (d *DriveService) RequestSync(account string) {
@@ -567,7 +601,7 @@ func (d *DriveService) RebuildIndex() error {
 }
 
 // List returns one page of the browser: from the index once a full walk
-// has completed, from the server before that.
+// has completed, from the server before that, except recent which needs the index.
 func (d *DriveService) List(req ListRequest) (ListPage, error) {
 	s, err := d.active()
 	if err != nil {
@@ -575,6 +609,9 @@ func (d *DriveService) List(req ListRequest) (ListPage, error) {
 	}
 	if idx := s.index(); idx != nil && idx.syncer.Ready() {
 		return listIndexed(idx.store, req)
+	}
+	if req.View == "recent" {
+		return ListPage{}, errIndexNotReady
 	}
 	return d.listLive(s, req)
 }
@@ -606,6 +643,9 @@ func listIndexed(store *index.Store, req ListRequest) (ListPage, error) {
 		}
 	case "files":
 		q.Scope = index.ScopeFiles
+	case "recent":
+		q.Scope = index.ScopeFiles
+		q.Sort, q.Asc = "created", false
 	default:
 		return ListPage{}, i18n.Errorf("不支持的视图「%s」", req.View)
 	}
@@ -619,7 +659,7 @@ func listIndexed(store *index.Store, req ListRequest) (ListPage, error) {
 	paths := map[string]string{}
 	for _, row := range rows {
 		entry := toEntry(rowToFile(row))
-		if req.View == "search" || req.View == "files" {
+		if req.View == "search" || req.View == "files" || req.View == "recent" {
 			path, ok := paths[row.ParentID]
 			if !ok {
 				crumbs, err := store.Path(row.ParentID)
@@ -746,10 +786,9 @@ func (d *DriveService) FileDetail(fileID string) (FileDetail, error) {
 	}
 
 	detail := FileDetail{
-		Entry:       toEntry(*file),
-		CreatedTime: file.CreatedTime,
-		Hash:        file.Hash,
-		Children:    -1,
+		Entry:    toEntry(*file),
+		Hash:     file.Hash,
+		Children: -1,
 	}
 	if file.IsFolder() {
 		detail.Children = d.indexedChildren(s, file.ID)
@@ -1601,6 +1640,9 @@ func (d *DriveService) openIndex(s *accountSession, client *drive.Client) {
 			err = store.Clear()
 		}
 		if err == nil {
+			err = store.AcknowledgeRecent(1<<63 - 1)
+		}
+		if err == nil {
 			err = store.SetMeta(index.MetaAccount, s.key)
 		}
 		if err != nil {
@@ -1730,6 +1772,7 @@ func toEntry(f drive.File) Entry {
 		Kind:         f.Kind,
 		MimeType:     f.MimeType,
 		Size:         int64(f.Size),
+		CreatedTime:  f.CreatedTime,
 		ModifiedTime: f.ModifiedTime,
 		Thumbnail:    f.ThumbnailLink,
 		Folder:       f.IsFolder(),

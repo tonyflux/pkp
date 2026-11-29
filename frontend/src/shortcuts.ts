@@ -229,6 +229,7 @@ export function shortcutGroups(): { title: string; rows: ShortcutRow[] }[] {
   const m = (key: string) => [modKey, key];
   const navLabels: Record<NavKey, string> = {
     all: t("nav|全部文件"),
+    recent: t("最近添加"),
     starred: t("星标"),
     cleanup: t("nav|清理"),
     assistant: t("nav|AI 助手"),

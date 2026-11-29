@@ -3,14 +3,14 @@ import { createApp, nextTick, type App } from "vue";
 import type { Account, DriveStatus, Entry, IndexProgress, ListRequest } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import type * as Services from "../bindings/github.com/tonyflux/pkp/internal/services";
 
-const backend = vi.hoisted(() => ({ list: vi.fn() }));
+const backend = vi.hoisted(() => ({ list: vi.fn(), progress: vi.fn() }));
 vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", async (importOriginal) => {
   const services = await importOriginal<typeof Services>();
-  return { ...services, DriveService: { ...services.DriveService, List: backend.list } };
+  return { ...services, DriveService: { ...services.DriveService, List: backend.list, IndexProgress: backend.progress } };
 });
 
 import FilesView from "./components/FilesView.vue";
-import { accounts, drive, ui } from "./store";
+import { accounts, drive, loadIndexProgress, loadMore, openView, ui, visibleFiles } from "./store";
 
 let app: App;
 let host: HTMLElement;
@@ -19,7 +19,8 @@ beforeEach(async () => {
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
-  backend.list.mockResolvedValue({ entries: [], total: 0, offset: 0, live: false, nextPageToken: "" });
+  backend.list.mockReset().mockResolvedValue({ entries: [], total: 0, offset: 0, live: false, nextPageToken: "" });
+  backend.progress.mockReset();
   accounts.list = [{ id: "a", label: "Tony", login: "a@example.com" }, { id: "b", label: "Other", login: "b@example.com" }] as Account[];
   drive.status = { accountId: "a", configured: true } as DriveStatus;
   drive.indexProgress = { ready: true, phase: "idle", account: "a", syncedAt: "" } as IndexProgress;
@@ -27,7 +28,7 @@ beforeEach(async () => {
   drive.entries = [{ id: "file", name: "示例.mp4", folder: false, category: "video", size: 1, modifiedTime: "", path: "" } as Entry];
   drive.picked = [];
   drive.pickAnchor = "";
-  ui.route = "files"; ui.view = "all"; ui.scope = "folder"; ui.query = ""; ui.category = "all";
+  ui.route = "files"; ui.view = "all"; ui.scope = "folder"; ui.query = ""; ui.category = "all"; ui.layout = "list"; ui.videoLayout = "files";
   host = document.createElement("div");
   document.body.append(host);
   app = createApp(FilesView);
@@ -75,5 +76,68 @@ describe("file location header", () => {
     expect(host.querySelector(".head h1")?.textContent).toBe("全部文件");
     expect(host.querySelector(".crumbs")).toBeNull();
     expect(host.querySelector('[role="status"]')?.textContent).toContain("本地索引建立中");
+  });
+});
+
+describe("recently added files", () => {
+  const recent = (id: string, createdTime: string, modifiedTime: string, category = "video") => ({
+    id, name: `${id}.mp4`, parentId: "parent", folder: false, category, size: 1, createdTime, modifiedTime, path: "全部文件 / 父级",
+  } as Entry);
+
+  it("requests creation order across pages and returns to the previous folder", async () => {
+    const newest = recent("new", "2026-10-03T12:00:00Z", "2026-01-01T00:00:00Z");
+    const older = recent("old", "2026-10-01T12:00:00Z", "2026-11-01T00:00:00Z");
+    backend.list.mockImplementation(async (request: ListRequest) => ({
+      entries: request.offset ? [older] : [newest], total: 2, offset: request.offset, live: false, nextPageToken: "",
+    }));
+    ui.sortKey = "name";
+    ui.sortAsc = true;
+    await nextTick();
+    backend.list.mockClear();
+
+    await openView("recent");
+    await nextTick();
+    expect(backend.list).toHaveBeenLastCalledWith(expect.objectContaining({ view: "recent", sort: "created", asc: false, offset: 0 }));
+    expect(host.querySelector(".head h1")?.textContent).toBe("最近添加");
+    expect(host.textContent).toContain("2026/10/03");
+    expect(host.textContent).toContain("全部文件 / 父级");
+    ui.layout = "grid";
+    await nextTick();
+    expect(host.querySelector(".card .meta")?.textContent).toContain("保存时间 · 2026/10/03");
+    expect(host.querySelector(".card .meta")?.textContent).toContain("全部文件 / 父级");
+    await loadMore();
+    await nextTick();
+    expect(backend.list).toHaveBeenLastCalledWith(expect.objectContaining({ view: "recent", offset: 1 }));
+    expect(visibleFiles.value.map((file) => file.id)).toEqual(["new", "old"]);
+
+    ui.query = "old";
+    await vi.waitFor(() => expect(backend.list).toHaveBeenLastCalledWith(expect.objectContaining({ view: "recent", query: "old", sort: "created" })));
+    await openView("all");
+    expect(drive.trail.map((crumb) => crumb.name)).toEqual(["父级", "当前文件夹"]);
+  });
+
+  it("waits for the index instead of showing the server's unordered tree", async () => {
+    drive.indexProgress = { ...drive.indexProgress!, ready: false };
+    await openView("recent");
+    await nextTick();
+    expect(backend.list).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("本地索引尚未就绪，最近添加将在索引就绪后显示。");
+    expect(host.querySelector(".card")).toBeNull();
+    expect(host.textContent).not.toContain("云盘里还没有文件");
+
+    const file = recent("new", "2026-10-03T12:00:00Z", "2026-01-01T00:00:00Z");
+    backend.list.mockResolvedValue({ entries: [file], total: 1, offset: 0, live: false, nextPageToken: "" });
+    backend.progress.mockResolvedValue({ ...drive.indexProgress, ready: true });
+    await loadIndexProgress();
+    await vi.waitFor(() => expect(visibleFiles.value.map((entry) => entry.id)).toEqual(["new"]));
+    expect(backend.list).toHaveBeenLastCalledWith(expect.objectContaining({ view: "recent" }));
+  });
+
+  it("reports a failed listing instead of saying there are no files", async () => {
+    backend.list.mockRejectedValue(new Error("offline"));
+    await openView("recent");
+    await nextTick();
+    expect(host.textContent).toContain("列表加载失败，请刷新重试");
+    expect(host.textContent).not.toContain("这里还没有内容");
   });
 });

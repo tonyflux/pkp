@@ -1,11 +1,38 @@
-import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import type { DriveStatus, Entry, IndexProgress, UploadTask } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import { beforeAll, beforeEach, afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { createApp, nextTick, type App } from "vue";
+import type { DriveStatus, Entry, IndexProgress, UploadTask, ViewerReturnRequest } from "../bindings/github.com/tonyflux/pkp/internal/services";
 
 const backend = vi.hoisted(() => ({
   listeners: new Map<string, (event: { data: unknown }) => void>(),
   rows: [] as unknown[],
   ready: true,
+  unread: new Map<string, number[]>(),
+  acknowledged: [] as Array<{ account: string; through: number }>,
+  listError: false,
+  onList: null as null | (() => void),
+  pageSize: 200,
+  waitList: null as null | ((offset: number) => Promise<void>),
+  waitUnread: null as null | ((account: string) => Promise<void>),
+  unreadError: false,
+  offsets: [] as number[],
+  relevantCalls: [] as Array<{ account: string; ids: string[]; category: string; query: string }>,
+  relevantError: false,
+  relevantNull: false,
+  waitRelevant: null as null | (() => Promise<void>),
+  waitSearch: null as null | (() => Promise<void>),
 }));
+
+const media = vi.hoisted(() => {
+  const original = window.matchMedia;
+  const handlers = new Set<(event: MediaQueryListEvent) => void>();
+  const list = {
+    matches: false,
+    addEventListener: (_type: string, handler: (event: MediaQueryListEvent) => void) => handlers.add(handler),
+    removeEventListener: (_type: string, handler: (event: MediaQueryListEvent) => void) => handlers.delete(handler),
+  };
+  window.matchMedia = (query) => query === "(max-width: 959px)" ? list as unknown as MediaQueryList : original(query);
+  return { original, list, handlers };
+});
 
 vi.mock("@wailsio/runtime", () => ({
   Events: { On: (name: string, handler: (event: { data: unknown }) => void) => backend.listeners.set(name, handler) },
@@ -13,16 +40,60 @@ vi.mock("@wailsio/runtime", () => ({
   Browser: {}, Clipboard: {}, Dialogs: {},
 }));
 vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
-  const service = new Proxy({}, { get: (_target, name) => async () => {
+  const service = new Proxy({}, { get: (_target, name) => async (...args: unknown[]) => {
     if (name === "Status") return { configured: false };
     if (name === "IndexProgress") return { account: "a", ready: backend.ready, phase: "idle" };
-    if (name === "List") return { entries: [...backend.rows], total: backend.rows.length, offset: 0, live: !backend.ready, nextPageToken: "" };
+    if (name === "RecentUnread") {
+      if (backend.unreadError) throw new Error("offline");
+      const ids = backend.unread.get(String(args[0])) ?? [];
+      const snapshot = { count: ids.length, through: Math.max(0, ...ids) };
+      await backend.waitUnread?.(String(args[0]));
+      return snapshot;
+    }
+    if (name === "AcknowledgeRecent") {
+      const account = String(args[0]), through = Number(args[1]);
+      backend.acknowledged.push({ account, through });
+      backend.unread.set(account, (backend.unread.get(account) ?? []).filter((seq) => seq > through));
+      return null;
+    }
+    if (name === "RelevantRecentIDs") {
+      const [account, ids, category, query] = args as [string, string[], string, string];
+      backend.relevantCalls.push({ account, ids: [...ids], category, query });
+      if (backend.relevantError) throw new Error("offline");
+      if (backend.relevantNull) return null;
+      const matches = (backend.rows as Entry[]).filter((row) => ids.includes(row.id) && !row.folder &&
+        (category === "all" || (category === "other" ? !["video", "image", "document", "audio"].includes(row.category) : row.category === category)) &&
+        row.name.toLowerCase().includes(query.trim().toLowerCase())).map((row) => row.id);
+      await backend.waitRelevant?.();
+      return matches;
+    }
+    if (name === "ViewerList") return { entries: [], total: 0, offset: 0, live: false, nextPageToken: "" };
+    if (name === "SearchIndex") {
+      const query = args[1] as { category?: string };
+      const hits = (backend.rows as Entry[]).filter((row) => !query.category || row.category === query.category);
+      await backend.waitSearch?.();
+      return { hits, total: hits.length, aggregate: [], under: "", underMissing: false };
+    }
+    if (name === "List") {
+      if (backend.listError) throw new Error("offline");
+      backend.onList?.();
+      const request = args[0] as { offset?: number; view?: string; query?: string; category?: string } | undefined;
+      const offset = Number(request?.offset ?? 0);
+      backend.offsets.push(offset);
+      const rows = backend.ready && request?.view === "recent" ? (backend.rows as Entry[]).filter((row) => !row.folder &&
+        (!request.query || row.name.toLowerCase().includes(request.query.trim().toLowerCase())) &&
+        (!request.category || request.category === "all" || (request.category === "other" ? !["video", "image", "document", "audio"].includes(row.category) : row.category === request.category))) : backend.rows;
+      const page = { entries: rows.slice(offset, offset + backend.pageSize), total: rows.length, offset, live: !backend.ready, nextPageToken: "" };
+      await backend.waitList?.(offset);
+      return page;
+    }
     return null;
   } });
   return { DriveService: service, AppearanceService: service, MenuBarService: service, TelemetryService: service, ExternalOpenService: service };
 });
 
-import { bootstrap, drive, loadIndexProgress, reload, ui } from "./store";
+import { bootstrap, closeViewer, collapsePlayer, drive, expandPlayer, filesPlace, loadIndexProgress, loadMore, localSearch, localSearchShown, openView, openViewer, player, recentUnread, reload, restoreViewer, select, ui, visibleFiles } from "./store";
+import FloatingNav from "./components/FloatingNav.vue";
 
 const entry = (id: string) => ({ id, name: `${id}.txt`, parentId: "folder", category: "other" } as Entry);
 const task = (state: string, account = "a", id = "upload") => ({ id, account, state, name: `${id}.txt`, parentId: "folder" } as UploadTask);
@@ -30,23 +101,228 @@ const emit = (name: string, data: unknown) => backend.listeners.get(name)!({ dat
 const progress = (phase: string, account = "a") => emit("drive:index", { account, ready: true, phase } as IndexProgress);
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 const shown = () => drive.entries.map((row) => row.id);
+const deferred = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+};
+const setNarrow = (matches: boolean) => {
+  media.list.matches = matches;
+  for (const handler of media.handlers) handler({ matches } as MediaQueryListEvent);
+};
 
 beforeAll(async () => { await bootstrap(); });
+afterAll(() => { window.matchMedia = media.original; });
 beforeEach(async () => {
   vi.useFakeTimers();
   backend.ready = true;
   backend.rows = [entry("existing")];
+  backend.unread.clear();
+  backend.acknowledged = [];
+  backend.listError = false;
+  backend.onList = null;
+  backend.pageSize = 200;
+  backend.waitList = null;
+  backend.waitUnread = null;
+  backend.unreadError = false;
+  backend.offsets = [];
+  backend.relevantCalls = [];
+  backend.relevantError = false;
+  backend.relevantNull = false;
+  backend.waitRelevant = null;
+  backend.waitSearch = null;
+  ui.route = "files"; ui.view = "all";
+  setNarrow(false);
   drive.status = { accountId: "a", configured: true } as DriveStatus;
   drive.uploads = [];
   drive.trail = [{ id: "folder", name: "目标文件夹" }];
   ui.route = "files";
   ui.view = "all";
   ui.scope = "folder";
-  ui.query = "";
+  ui.query = ""; ui.category = "all"; ui.workspace = "files";
+  drive.picked = []; drive.pickAnchor = ""; drive.selectedId = ""; drive.detail = null;
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
   await loadIndexProgress();
   await reload();
 });
-afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+afterEach(() => { backend.waitList = null; backend.waitUnread = null; backend.waitRelevant = null; backend.waitSearch = null; vi.clearAllTimers(); vi.useRealTimers(); Reflect.deleteProperty(document, "visibilityState"); });
+
+describe("folder listing lifecycle", () => {
+  it("keeps the initial folder response when index progress arrives first", async () => {
+    drive.status = { accountId: "a", configured: true } as DriveStatus;
+    drive.indexProgress = null;
+    backend.rows = [entry("initial-folder")];
+    const page = deferred();
+    backend.waitList = () => page.promise;
+    const loading = reload(true);
+    await loadIndexProgress();
+    expect(drive.listLoading).toBe(true);
+    page.resolve();
+    expect(await loading).toBe(true);
+    expect(shown()).toEqual(["initial-folder"]);
+  });
+
+  it.each(["all", "starred", "trash"] as const)("filters the pending live %s page when typing before the index is ready", async (view) => {
+    backend.ready = false;
+    drive.indexProgress = { account: "a", ready: false, phase: "full" } as IndexProgress;
+    ui.view = view;
+    backend.rows = [entry("match"), entry("other")];
+    const page = deferred();
+    backend.waitList = () => page.promise;
+    const loading = reload(true);
+    ui.query = "match";
+    page.resolve();
+    expect(await loading).toBe(true);
+    expect(visibleFiles.value.map((row) => row.id)).toEqual(["match"]);
+  });
+
+  it.each(["all", "starred", "trash"] as const)("keeps a delayed %s listing through a condition-only search", async (view) => {
+    ui.view = view;
+    backend.rows = [{ ...entry("picture"), category: "image" }, entry("document")];
+    const page = deferred();
+    backend.offsets = [];
+    backend.waitList = () => page.promise;
+    const loading = reload(true);
+    ui.query = "type:image";
+    await nextTick();
+    expect(localSearchShown.value).toBe(true);
+    page.resolve();
+    expect(await loading).toBe(true);
+    expect(shown()).toEqual(["picture", "document"]);
+    ui.query = "";
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(localSearchShown.value).toBe(false);
+    expect(shown()).toEqual(["picture", "document"]);
+    expect(backend.offsets).toEqual([0]);
+  });
+
+  it.each(["all", "recent"] as const)("restores the pending %s name query after leaving advanced search", async (view) => {
+    if (view === "recent") await openView("recent");
+    backend.rows = [entry("picture")];
+    const old = deferred();
+    backend.offsets = [];
+    backend.waitList = () => { backend.waitList = null; return old.promise; };
+    ui.query = "picture";
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(backend.offsets).toEqual([0]);
+    ui.query = "picture type:image";
+    await nextTick();
+    expect(localSearchShown.value).toBe(true);
+    ui.query = "picture";
+    await settle();
+    expect(localSearchShown.value).toBe(false);
+    expect(backend.offsets).toEqual([0, 0]);
+    expect(shown()).toEqual(["picture"]);
+    old.resolve();
+    await settle();
+    expect(shown()).toEqual(["picture"]);
+    expect(backend.acknowledged.filter((ack) => ack.through > 0)).toEqual([]);
+  });
+
+  it.each(["all", "recent"] as const)("restores the latest %s keyword after changing it inside advanced search", async (view) => {
+    if (view === "recent") await openView("recent");
+    ui.query = "picture type:image";
+    await nextTick();
+    ui.query = "document type:image";
+    await nextTick();
+    const stale = deferred();
+    backend.waitList = () => { backend.waitList = null; return stale.promise; };
+    backend.rows = [entry("stale")];
+    await vi.advanceTimersByTimeAsync(250);
+    await settle();
+    backend.rows = [entry("document")];
+    backend.offsets = [];
+    ui.query = "document";
+    await settle();
+    expect(backend.offsets).toEqual([0]);
+    expect(shown()).toEqual(["document"]);
+    stale.resolve();
+    await settle();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(backend.offsets).toEqual([0]);
+    expect(shown()).toEqual(["document"]);
+  });
+
+  it("replaces a pending advanced keyword debounce only once on exit", async () => {
+    await openView("recent");
+    ui.query = "picture type:image";
+    await nextTick();
+    ui.query = "document type:image";
+    await nextTick();
+    backend.rows = [entry("document")];
+    backend.offsets = [];
+    ui.query = "document";
+    await settle();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(backend.offsets).toEqual([0]);
+    expect(shown()).toEqual(["document"]);
+  });
+
+  it("does not restore an advanced query after changing accounts", async () => {
+    await openView("recent");
+    ui.query = "picture type:image";
+    await nextTick();
+    drive.status = { accountId: "b", configured: true } as DriveStatus;
+    backend.rows = [entry("b-picture")];
+    await reload(true);
+    backend.offsets = [];
+    ui.query = "picture";
+    await nextTick();
+    expect(backend.offsets).toEqual([]);
+    expect(shown()).toEqual(["b-picture"]);
+  });
+
+  it("drops an old folder response when its actual query changes", async () => {
+    const page = deferred();
+    backend.waitList = () => { backend.waitList = null; return page.promise; };
+    backend.rows = [entry("old")];
+    const loading = reload(true);
+    ui.query = "new";
+    backend.rows = [entry("new")];
+    page.resolve();
+    expect(await loading).toBe(false);
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(shown()).toEqual(["new"]);
+  });
+
+  it.each(["settings", "player", "viewer"] as const)("keeps a pending folder list while visiting %s", async (route) => {
+    backend.rows = [entry("folder-result")];
+    const page = deferred();
+    backend.waitList = () => page.promise;
+    const loading = reload(true);
+    ui.route = route;
+    page.resolve();
+    expect(await loading).toBe(true);
+    await openView("all");
+    expect(shown()).toEqual(["folder-result"]);
+  });
+
+  it("allows a folder refresh completed behind settings to remain visible on return", async () => {
+    ui.route = "settings";
+    backend.rows = [entry("updated-folder")];
+    const loading = reload();
+    await loading;
+    await openView("all");
+    expect(shown()).toEqual(["updated-folder"]);
+  });
+
+});
+
+it("keeps ordinary folder query reloads debounced and does not acknowledge recent files", async () => {
+  backend.acknowledged = [];
+  backend.offsets = [];
+  ui.query = "existing";
+  await nextTick();
+  await vi.advanceTimersByTimeAsync(249);
+  expect(backend.offsets).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  await settle();
+  expect(backend.offsets).toEqual([0]);
+  expect(backend.acknowledged).toEqual([]);
+});
 
 describe("upload completion refresh", () => {
   it("shows uploaded files after the backend index sync, without leaving the folder", async () => {
@@ -102,4 +378,950 @@ describe("upload completion refresh", () => {
     await settle();
     expect(shown()).toEqual(["existing", "uploaded"]);
   });
+});
+
+describe("recently added refresh and unread badge", () => {
+  let app: App | undefined;
+  let host: HTMLElement | undefined;
+
+  afterEach(() => {
+    app?.unmount();
+    host?.remove();
+    app = undefined;
+    host = undefined;
+    ui.navCompact = false;
+  });
+
+  it("shows unseen additions after a sync and clears the badge when opened", async () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    app = createApp(FloatingNav);
+    app.mount(host);
+    backend.unread.set("a", [1, 2]);
+    backend.rows = [entry("new"), entry("existing")];
+    progress("incremental"); progress("idle");
+    await settle(); await nextTick();
+    expect(recentUnread.value).toBe(2);
+    const button = host.querySelector<HTMLButtonElement>('[aria-label="最近添加，2 个新文件"]')!;
+    expect(button.querySelector("em")?.textContent).toBe("2");
+    ui.navCompact = true;
+    await nextTick();
+    expect(host.querySelector('[aria-label="最近添加，2 个新文件"] em')?.textContent).toBe("2");
+    button.click();
+    await settle(); await nextTick();
+    expect(ui.view).toBe("recent");
+    expect(shown()).toEqual(["new", "existing"]);
+    expect(recentUnread.value).toBe(0);
+    expect(backend.acknowledged).toEqual([{ account: "a", through: 2 }]);
+  });
+
+  it("does not publish or acknowledge a recent page after entering condition-only search", async () => {
+    await openView("recent");
+    backend.acknowledged = [];
+    backend.unread.set("a", [1]);
+    backend.rows = [entry("new"), entry("existing")];
+    const page = deferred();
+    backend.waitList = () => { backend.waitList = null; return page.promise; };
+    progress("incremental"); progress("idle");
+    await settle();
+    ui.query = "type:image";
+    page.resolve();
+    await settle();
+    expect(localSearchShown.value).toBe(true);
+    expect(shown()).toEqual(["existing"]);
+    expect(backend.acknowledged).toEqual([]);
+    ui.query = "";
+    await settle();
+    expect(localSearchShown.value).toBe(false);
+    expect(shown()).toEqual(["new", "existing"]);
+    expect(backend.acknowledged).toEqual([{ account: "a", through: 1 }]);
+  });
+
+  it("refreshes the open page after a background sync without missing newer arrivals", async () => {
+    await openView("recent");
+    backend.acknowledged = [];
+    backend.unread.set("a", [1]);
+    backend.rows = [entry("new"), entry("existing")];
+    backend.onList = () => { backend.onList = null; backend.unread.set("a", [1, 2]); };
+    progress("incremental"); progress("idle");
+    await settle();
+    expect(shown()).toEqual(["new", "existing"]);
+    expect(backend.acknowledged).toEqual([{ account: "a", through: 1 }]);
+    expect(recentUnread.value).toBe(1);
+  });
+
+  it("acknowledges once after clearing a search even when the first page outlasts the debounce", async () => {
+    await openView("recent");
+    ui.query = "existing";
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(250);
+    await settle();
+    backend.acknowledged = [];
+    backend.unread.set("a", [1]);
+    backend.rows = [entry("new"), entry("existing")];
+    const page = deferred();
+    backend.offsets = [];
+    backend.waitList = () => { backend.waitList = null; return page.promise; };
+    ui.query = "";
+    await settle();
+    expect(backend.offsets).toEqual([0]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(backend.offsets).toEqual([0]);
+    expect(backend.acknowledged).toEqual([]);
+    page.resolve();
+    await settle();
+    expect(shown()).toEqual(["new", "existing"]);
+    expect(backend.acknowledged).toEqual([{ account: "a", through: 1 }]);
+    expect(recentUnread.value).toBe(0);
+  });
+
+  it("confirms once when clearing the category while its old request is still pending", async () => {
+    backend.rows = [{ ...entry("image"), category: "image" }, entry("other")];
+    await openView("recent");
+    backend.acknowledged = [];
+    backend.unread.set("a", [1]);
+    const page = deferred();
+    backend.offsets = [];
+    backend.waitList = () => { backend.waitList = null; return page.promise; };
+    ui.category = "image";
+    await settle();
+    ui.category = "all";
+    await settle();
+    expect(backend.offsets).toEqual([0, 0]);
+    page.resolve();
+    await settle();
+    expect(shown()).toEqual(["image", "other"]);
+    expect(backend.acknowledged).toEqual([{ account: "a", through: 1 }]);
+  });
+
+  it("does not let a query debounce supersede a later manual reload", async () => {
+    await openView("recent");
+    backend.acknowledged = [];
+    ui.query = "existing";
+    await nextTick();
+    backend.offsets = [];
+    await reload(false);
+    await vi.advanceTimersByTimeAsync(300);
+    await settle();
+    expect(backend.offsets).toEqual([0]);
+    expect(backend.acknowledged).toEqual([]);
+  });
+
+  it("keeps unread additions when a search changes again before debounce", async () => {
+    await openView("recent");
+    backend.acknowledged = [];
+    backend.unread.set("a", [1]);
+    ui.query = "existing";
+    await nextTick();
+    ui.query = "missing";
+    await nextTick();
+    backend.offsets = [];
+    await vi.advanceTimersByTimeAsync(300);
+    await settle();
+    expect(backend.offsets).toEqual([0]);
+    expect(shown()).toEqual([]);
+    expect(backend.acknowledged).toEqual([]);
+  });
+
+  it("retains loaded pages when the automatic refresh inserts newer files", async () => {
+    backend.pageSize = 2;
+    backend.rows = [entry("a"), entry("b"), entry("c"), entry("d"), entry("e")];
+    await openView("recent");
+    await loadMore();
+    expect(shown()).toEqual(["a", "b", "c", "d"]);
+    backend.rows.unshift(entry("new"));
+    backend.unread.set("a", [1]);
+    progress("incremental"); progress("idle");
+    await settle();
+    expect(shown()).toEqual(["new", "a", "b", "c"]);
+    expect(drive.offset).toBe(4);
+    await loadMore();
+    expect(shown()).toEqual(["new", "a", "b", "c", "d", "e"]);
+  });
+
+  it("does not acknowledge when filtered or when loading fails", async () => {
+    ui.category = "video";
+    backend.unread.set("a", [1]);
+    await openView("recent");
+    expect(recentUnread.value).toBe(1);
+    expect(backend.acknowledged).toEqual([]);
+    backend.listError = true;
+    ui.category = "all";
+    await settle();
+    expect(backend.acknowledged).toEqual([]);
+    expect(recentUnread.value).toBe(1);
+  });
+
+  it("retains unread additions while the window is hidden and clears them when shown", async () => {
+    await openView("recent");
+    backend.acknowledged = [];
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    backend.unread.set("a", [1]);
+    backend.rows.unshift(entry("new"));
+    progress("incremental"); progress("idle");
+    await settle();
+    expect(recentUnread.value).toBe(1);
+    expect(backend.acknowledged).toEqual([]);
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(shown()[0]).toBe("new");
+    expect(recentUnread.value).toBe(0);
+  });
+
+  it("keeps other accounts' additions separate", async () => {
+    backend.unread.set("b", [1, 2, 3]);
+    progress("incremental", "b"); progress("idle", "b");
+    await settle();
+    expect(recentUnread.value).toBe(0);
+    drive.status = { accountId: "b", configured: true } as DriveStatus;
+    progress("incremental", "b"); progress("idle", "b");
+    await settle();
+    expect(recentUnread.value).toBe(3);
+  });
+  it("publishes refreshed pages together and queues paging against the new offsets", async () => {
+    backend.rows = Array.from({ length: 605 }, (_, i) => entry(`file-${i}`));
+    await openView("recent");
+    await loadMore();
+    select(drive.entries[200]);
+    await settle();
+    drive.detail = { id: "file-200" } as typeof drive.detail;
+    const detail = drive.detail;
+    backend.rows.unshift(entry("new"));
+    const page = deferred();
+    backend.offsets = [];
+    backend.waitList = (offset) => offset === 200 ? page.promise : Promise.resolve();
+    progress("incremental"); progress("idle");
+    await settle();
+    expect(drive.listLoading).toBe(true);
+    expect(shown()[0]).toBe("file-0");
+    expect(drive.picked).toEqual(["file-200"]);
+    const more = loadMore();
+    expect(drive.loadingMore).toBe(true);
+    page.resolve();
+    await more;
+    await settle();
+    expect(backend.offsets).toEqual([0, 200, 400]);
+    expect(shown()).toEqual(backend.rows.slice(0, 600).map((row) => (row as Entry).id));
+    expect(drive.picked).toEqual(["file-200"]);
+    expect(drive.pickAnchor).toBe("file-200");
+    expect(drive.selectedId).toBe("file-200");
+    expect(drive.detail).toEqual(detail);
+    expect(drive.listLoading).toBe(false);
+  });
+
+  it("keeps a selection and scroll anchor shifted beyond the loaded boundary", async () => {
+    backend.rows = Array.from({ length: 605 }, (_, i) => entry(`file-${i}`));
+    await openView("recent");
+    await loadMore();
+    select(drive.entries[399]);
+    await settle();
+    drive.detail = { id: "file-399" } as typeof drive.detail;
+    const detail = drive.detail;
+    const anchor = { id: "file-398", offset: 5, top: 200 };
+    const save = filesPlace.save, restore = filesPlace.restore;
+    const restored = vi.fn();
+    filesPlace.save = () => anchor;
+    filesPlace.restore = restored;
+    try {
+      backend.offsets = [];
+      backend.rows.unshift(entry("new"));
+      progress("incremental"); progress("idle");
+      await settle();
+      expect(backend.offsets).toEqual([0, 200, 400]);
+      expect(shown()).toEqual(backend.rows.slice(0, 600).map((row) => (row as Entry).id));
+      expect(drive.picked).toEqual(["file-399"]);
+      expect(drive.pickAnchor).toBe("file-399");
+      expect(drive.selectedId).toBe("file-399");
+      expect(drive.detail).toEqual(detail);
+      expect(restored).toHaveBeenCalledWith(anchor);
+      expect(drive.offset).toBe(600);
+    } finally {
+      filesPlace.save = save;
+      filesPlace.restore = restore;
+    }
+  });
+
+  it("continues to a displaced scroll anchor even when the selection is earlier", async () => {
+    backend.rows = Array.from({ length: 605 }, (_, i) => entry(`file-${i}`));
+    await openView("recent");
+    await loadMore();
+    select(drive.entries[10]);
+    const anchor = { id: "file-399", offset: 0, top: 100 };
+    const save = filesPlace.save, restore = filesPlace.restore;
+    filesPlace.save = () => anchor;
+    filesPlace.restore = vi.fn();
+    try {
+      backend.offsets = [];
+      backend.rows.unshift(entry("new"));
+      progress("incremental"); progress("idle");
+      await settle();
+      expect(backend.offsets).toEqual([0, 200, 400]);
+      expect(shown()).toContain("file-399");
+      expect(filesPlace.restore).toHaveBeenCalledWith(anchor);
+      expect(drive.picked).toEqual(["file-10"]);
+    } finally {
+      filesPlace.save = save;
+      filesPlace.restore = restore;
+    }
+  });
+
+  it.each([
+    { inserted: 450, removed: 450, label: "additions offset by deletions" },
+    { inserted: 1201, removed: 0, label: "over 1000 newer files" },
+  ])("preserves a shifted selection with $label", async ({ inserted, removed }) => {
+    backend.rows = Array.from({ length: 2005 }, (_, i) => entry(`file-${i}`));
+    await openView("recent");
+    await loadMore();
+    select(drive.entries[399]);
+    await settle();
+    drive.detail = { id: "file-399" } as typeof drive.detail;
+    const detail = drive.detail;
+    backend.rows.splice(backend.rows.length - removed, removed);
+    backend.rows.unshift(...Array.from({ length: inserted }, (_, i) => entry(`new-${i}`)));
+    backend.offsets = [];
+    progress("incremental"); progress("idle");
+    await settle(); await settle(); await nextTick();
+    const pages = Math.floor((inserted + 399) / 200) + 1;
+    expect(backend.offsets).toEqual(Array.from({ length: pages }, (_, i) => i * 200));
+    expect(shown()).toEqual(backend.rows.slice(0, pages * 200).map((row) => (row as Entry).id));
+    expect(drive.picked).toEqual(["file-399"]);
+    expect(drive.pickAnchor).toBe("file-399");
+    expect(drive.selectedId).toBe("file-399");
+    expect(drive.detail).toEqual(detail);
+  });
+
+  it("cancels an old recent page when the index becomes unavailable", async () => {
+    await openView("recent");
+    const page = deferred();
+    backend.waitList = () => { backend.waitList = null; return page.promise; };
+    backend.rows = [entry("obsolete")];
+    progress("incremental"); progress("idle");
+    await settle();
+    drive.indexProgress = { account: "a", ready: false, phase: "full" } as IndexProgress;
+    page.resolve();
+    await settle();
+    expect(shown()).not.toContain("obsolete");
+    expect(drive.listLoading).toBe(false);
+  });
+
+  it.each(["viewer", "player"] as const)("completes a filtered recent request while %s is open", async (route) => {
+    const image = { ...entry("picture"), name: "picture.jpg", category: "image", preview: "image" } as Entry;
+    const document = entry("document");
+    backend.rows = [image, document];
+    await openView("recent");
+    backend.acknowledged = [];
+    backend.unread.set("a", [1]);
+    const page = deferred();
+    backend.waitList = () => { backend.waitList = null; return page.promise; };
+    ui.category = "image";
+    await nextTick();
+    expect(drive.listLoading).toBe(true);
+    if (route === "viewer") await openViewer(image);
+    else {
+      select(image);
+      player.returnRoute = "files";
+      ui.route = "player";
+    }
+    page.resolve();
+    await settle();
+    expect(shown()).toEqual(["picture"]);
+    expect(drive.picked).toEqual(["picture"]);
+    if (route === "viewer") closeViewer();
+    else collapsePlayer();
+    await settle();
+    expect(ui.route).toBe("files");
+    expect(ui.category).toBe("image");
+    expect(drive.status?.accountId).toBe("a");
+    expect(shown()).toEqual(["picture"]);
+    expect(drive.picked).toEqual(["picture"]);
+    expect(backend.acknowledged).toEqual([]);
+  });
+
+  it.each(["viewer", "player"] as const)("preserves a hidden scroll anchor during %s refresh", async (route) => {
+    const images = Array.from({ length: 805 }, (_, i) => ({ ...entry(`image-${i}`), name: `image-${i}.jpg`, category: "image", preview: "image" } as Entry));
+    backend.rows = images.slice();
+    await openView("recent");
+    ui.category = "image";
+    await settle();
+    await loadMore();
+    const anchor = { id: "image-399", offset: 12, top: 700 };
+    const save = filesPlace.save, restore = filesPlace.restore;
+    const restored = vi.fn();
+    filesPlace.save = () => ui.route === "files" ? anchor : null;
+    filesPlace.restore = restored;
+    try {
+      if (route === "viewer") await openViewer(images[10]);
+      else {
+        player.presentation = "bar";
+        expandPlayer();
+      }
+      backend.rows.unshift(...Array.from({ length: 200 }, (_, i) => ({ ...entry(`new-${i}`), category: "image" } as Entry)));
+      backend.offsets = [];
+      emit("upload:state", task("done", "a", `anchor-${route}`));
+      progress("incremental"); progress("idle");
+      await settle(); await settle();
+      expect(backend.offsets).toEqual([0, 200, 400]);
+      expect(shown()).toContain(anchor.id);
+      expect(restored).not.toHaveBeenCalled();
+      if (route === "viewer") closeViewer();
+      else collapsePlayer();
+      await nextTick();
+      expect(restored).toHaveBeenCalledWith(anchor);
+    } finally {
+      filesPlace.save = save;
+      filesPlace.restore = restore;
+    }
+  });
+
+  it("retains the latest recent anchor when a detached viewer returns", async () => {
+    const images = Array.from({ length: 805 }, (_, i) => ({ ...entry(`image-${i}`), name: `image-${i}.jpg`, category: "image", preview: "image" } as Entry));
+    backend.rows = images.slice();
+    await openView("recent");
+    ui.category = "image";
+    await settle();
+    await loadMore();
+    const anchor = { id: "image-399", offset: 8, top: 500 };
+    const save = filesPlace.save, restore = filesPlace.restore;
+    const restored = vi.fn();
+    filesPlace.save = () => ui.route === "files" ? anchor : null;
+    filesPlace.restore = restored;
+    try {
+      const request = { account: "a", state: { windowId: 10, entry: images[10], siblings: [images[10]], source: "", sort: "name", asc: true, comic: false } } as ViewerReturnRequest;
+      await restoreViewer(request);
+      backend.rows.unshift(...Array.from({ length: 200 }, (_, i) => ({ ...entry(`new-${i}`), category: "image" } as Entry)));
+      backend.offsets = [];
+      emit("upload:state", task("done", "a", "detached-anchor"));
+      progress("incremental"); progress("idle");
+      await settle(); await settle();
+      expect(backend.offsets).toEqual([0, 200, 400]);
+      expect(shown()).toContain(anchor.id);
+      expect(restored).not.toHaveBeenCalled();
+      closeViewer();
+      await nextTick();
+      expect(restored).toHaveBeenCalledWith(anchor);
+    } finally {
+      filesPlace.save = save;
+      filesPlace.restore = restore;
+    }
+  });
+
+  it("retains an existing anchor when a modal hides the list during detached handoff", async () => {
+    const image = { ...entry("picture"), name: "picture.jpg", category: "image", preview: "image" } as Entry;
+    backend.rows = [image];
+    await openView("recent");
+    ui.category = "image";
+    await settle();
+    const anchor = { id: image.id, offset: 5, top: 80 };
+    const save = filesPlace.save, restore = filesPlace.restore;
+    const restored = vi.fn();
+    let obscured = false;
+    filesPlace.save = () => ui.route === "files" && !obscured ? anchor : null;
+    filesPlace.restore = restored;
+    try {
+      await openViewer(image);
+      closeViewer();
+      obscured = true;
+      const request = { account: "a", state: { windowId: 11, entry: image, siblings: [image], source: "", sort: "name", asc: true, comic: false } } as ViewerReturnRequest;
+      await restoreViewer(request);
+      emit("upload:state", task("done", "a", "modal-anchor"));
+      progress("incremental"); progress("idle");
+      await settle();
+      obscured = false;
+      closeViewer();
+      await nextTick();
+      expect(restored).toHaveBeenCalledWith(anchor);
+    } finally {
+      filesPlace.save = save;
+      filesPlace.restore = restore;
+    }
+  });
+
+  it("does not restore an overlay anchor after switching accounts", async () => {
+    const image = { ...entry("picture"), name: "picture.jpg", category: "image", preview: "image" } as Entry;
+    backend.rows = [image];
+    await openView("recent");
+    ui.category = "image";
+    await settle();
+    const anchor = { id: image.id, offset: 12, top: 700 };
+    const save = filesPlace.save, restore = filesPlace.restore;
+    const restored = vi.fn();
+    filesPlace.save = () => ui.route === "files" ? anchor : null;
+    filesPlace.restore = restored;
+    try {
+      await openViewer(image);
+      emit("upload:state", task("done", "a", "anchor-account"));
+      progress("incremental"); progress("idle");
+      await settle();
+      drive.status = { accountId: "b", configured: true } as DriveStatus;
+      closeViewer();
+      await nextTick();
+      expect(restored).not.toHaveBeenCalled();
+    } finally {
+      filesPlace.save = save;
+      filesPlace.restore = restore;
+    }
+  });
+
+  it.each(["viewer", "player"] as const)("atomically refreshes loaded recent pages after upload while %s is open", async (route) => {
+    const images = Array.from({ length: 405 }, (_, i) => ({ ...entry(`image-${i}`), name: `image-${i}.jpg`, category: "image", preview: "image" } as Entry));
+    backend.rows = images.slice();
+    await openView("recent");
+    ui.category = "image";
+    await settle();
+    await loadMore();
+    const picked = images[250];
+    if (route === "viewer") await openViewer(picked);
+    else {
+      select(picked);
+      player.returnRoute = "files";
+      ui.route = "player";
+    }
+    await settle();
+    drive.detail = { id: picked.id } as typeof drive.detail;
+    const detail = drive.detail;
+    backend.acknowledged = [];
+    backend.unread.set("a", [1]);
+    backend.rows.unshift({ ...entry("new"), name: "new.jpg", category: "image", preview: "image" } as Entry);
+    backend.offsets = [];
+    const page = deferred();
+    backend.waitList = (offset) => offset === 200 ? page.promise : Promise.resolve();
+    emit("upload:state", task("done", "a", `overlay-${route}`));
+    progress("incremental"); progress("idle");
+    await settle();
+    expect(backend.offsets).toEqual([0, 200]);
+    expect(shown()).toEqual(images.slice(0, 400).map((row) => row.id));
+    expect(drive.picked).toEqual([picked.id]);
+    page.resolve();
+    await settle();
+    expect(shown()).toEqual((backend.rows as Entry[]).slice(0, 400).map((row) => row.id));
+    expect(drive.picked).toEqual([picked.id]);
+    expect(drive.pickAnchor).toBe(picked.id);
+    expect(drive.detail).toEqual(detail);
+    expect(backend.acknowledged).toEqual([]);
+    if (route === "viewer") closeViewer();
+    else collapsePlayer();
+    await settle();
+    expect(ui.category).toBe("image");
+    expect(drive.picked).toEqual([picked.id]);
+    expect(drive.entries).toHaveLength(400);
+    expect(backend.acknowledged).toEqual([]);
+  });
+
+  it("does not reload a recent list behind an unrelated page after an upload", async () => {
+    backend.rows = Array.from({ length: 405 }, (_, i) => entry(`file-${i}`));
+    await openView("recent");
+    await loadMore();
+    select(drive.entries[250]);
+    ui.route = "settings";
+    const before = shown();
+    backend.rows.unshift(entry("new"));
+    backend.offsets = [];
+    backend.acknowledged = [];
+    emit("upload:state", task("done", "a", "settings-upload"));
+    progress("incremental"); progress("idle");
+    await settle();
+    expect(backend.offsets).toEqual([]);
+    expect(shown()).toEqual(before);
+    expect(drive.picked).toEqual(["file-250"]);
+    expect(backend.acknowledged).toEqual([]);
+  });
+
+  it("discards an overlay refresh if the user moves to an unrelated page", async () => {
+    const image = { ...entry("picture"), name: "picture.jpg", category: "image", preview: "image" } as Entry;
+    backend.rows = [image];
+    await openView("recent");
+    ui.category = "image";
+    await settle();
+    await openViewer(image);
+    backend.rows = [{ ...entry("new"), category: "image" }];
+    const page = deferred();
+    backend.waitList = () => page.promise;
+    emit("upload:state", task("done", "a", "depart-upload"));
+    progress("incremental"); progress("idle");
+    await settle();
+    ui.route = "settings";
+    page.resolve();
+    await settle();
+    expect(shown()).toEqual(["picture"]);
+    expect(drive.listLoading).toBe(false);
+  });
+
+  it("completes a pending plain search behind the viewer without clearing it", async () => {
+    const image = { ...entry("picture"), name: "picture.jpg", category: "image", preview: "image" } as Entry;
+    backend.rows = [image, entry("document")];
+    await openView("recent");
+    backend.acknowledged = [];
+    const page = deferred();
+    backend.waitList = () => { backend.waitList = null; return page.promise; };
+    ui.query = "picture";
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(250);
+    await openViewer(image);
+    page.resolve();
+    await settle();
+    closeViewer();
+    await settle();
+    expect(ui.query).toBe("picture");
+    expect(shown()).toEqual(["picture"]);
+    expect(drive.picked).toEqual(["picture"]);
+    expect(backend.acknowledged).toEqual([]);
+  });
+
+  it("keeps advanced search results and selection when returning from the viewer", async () => {
+    const image = { ...entry("picture"), name: "picture.jpg", category: "image", preview: "image" } as Entry;
+    backend.rows = [image, entry("document")];
+    await openView("recent");
+    backend.acknowledged = [];
+    const result = deferred();
+    backend.waitSearch = () => result.promise;
+    ui.query = "type:image";
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(250);
+    await openViewer(image);
+    result.resolve();
+    await settle();
+    closeViewer();
+    await settle();
+    expect(ui.query).toBe("type:image");
+    expect(localSearch.result?.hits?.map((row) => row.id)).toEqual(["picture"]);
+    expect(drive.picked).toEqual(["picture"]);
+    expect(backend.acknowledged).toEqual([]);
+  });
+
+  it("drops a filtered overlay request after changing accounts", async () => {
+    const image = { ...entry("picture"), name: "picture.jpg", category: "image", preview: "image" } as Entry;
+    backend.rows = [image];
+    await openView("recent");
+    const page = deferred();
+    backend.waitList = () => { backend.waitList = null; return page.promise; };
+    ui.category = "image";
+    await nextTick();
+    await openViewer(image);
+    drive.status = { accountId: "b", configured: true } as DriveStatus;
+    backend.rows = [{ ...entry("b-image"), category: "image" }];
+    await reload(true);
+    page.resolve();
+    await settle();
+    closeViewer();
+    await settle();
+    expect(drive.status?.accountId).toBe("b");
+    expect(shown()).toEqual(["b-image"]);
+    expect(backend.acknowledged.filter((ack) => ack.account === "b")).toEqual([]);
+  });
+
+  it("does not acknowledge twice when a background refresh finishes after viewer return", async () => {
+    const image = { ...entry("picture"), name: "picture.jpg", category: "image", preview: "image" } as Entry;
+    backend.rows = [image];
+    await openView("recent");
+    backend.acknowledged = [];
+    backend.unread.set("a", [1]);
+    const page = deferred();
+    backend.waitList = () => { backend.waitList = null; return page.promise; };
+    progress("incremental"); progress("idle");
+    await settle();
+    await openViewer(image);
+    closeViewer();
+    await settle();
+    page.resolve();
+    await settle();
+    expect(backend.acknowledged).toEqual([{ account: "a", through: 1 }]);
+  });
+
+  it("does not acknowledge a background recent refresh hidden behind the viewer", async () => {
+    const image = { ...entry("picture"), name: "picture.jpg", category: "image", preview: "image" } as Entry;
+    backend.rows = [image];
+    await openView("recent");
+    backend.acknowledged = [];
+    backend.unread.set("a", [1]);
+    const page = deferred();
+    backend.waitList = () => { backend.waitList = null; return page.promise; };
+    progress("incremental"); progress("idle");
+    await settle();
+    await openViewer(image);
+    page.resolve();
+    await settle();
+    expect(backend.acknowledged).toEqual([]);
+    closeViewer();
+    await settle();
+    expect(backend.acknowledged).toEqual([{ account: "a", through: 1 }]);
+  });
+
+  it("keeps the recent first page when only whitespace is entered", async () => {
+    const page = deferred();
+    backend.waitList = () => page.promise;
+    const opening = openView("recent");
+    await settle();
+    expect(drive.listLoading).toBe(true);
+    ui.query = "   ";
+    page.resolve();
+    await opening;
+    await settle();
+    expect(shown()).toEqual(["existing"]);
+    expect(drive.listLoading).toBe(false);
+  });
+
+  it("keeps a pending recent query when its surrounding whitespace changes", async () => {
+    await openView("recent");
+    ui.query = "existing";
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(250);
+    const page = deferred();
+    backend.waitList = () => page.promise;
+    const loading = reload(true);
+    ui.query = "  existing  ";
+    page.resolve();
+    expect(await loading).toBe(true);
+    expect(shown()).toEqual(["existing"]);
+  });
+
+  it("uses the complete recent query and category when checking displaced selections", async () => {
+    backend.rows = Array.from({ length: 605 }, (_, i) => ({ ...entry(`file-${i}`), category: "video" }));
+    await openView("recent");
+    backend.acknowledged = [];
+    ui.query = "file";
+    ui.category = "video";
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(250);
+    await settle();
+    expect(shown()).toEqual((backend.rows as Entry[]).slice(0, 200).map((row) => row.id));
+    await loadMore();
+    select(drive.entries[399]);
+    backend.rows.unshift(...Array.from({ length: 200 }, (_, i) => ({ ...entry(`file-new-${i}`), category: "video" })));
+    backend.offsets = [];
+    progress("incremental"); progress("idle");
+    await settle(); await settle(); await nextTick();
+    expect(backend.relevantCalls).toEqual([{ account: "a", ids: ["file-399"], category: "video", query: "file" }]);
+    expect(backend.offsets).toEqual([0, 200, 400]);
+    expect(drive.picked).toEqual(["file-399"]);
+    expect(backend.acknowledged).toEqual([]);
+  });
+
+  it("does not read further when a displaced file no longer matches the recent filter", async () => {
+    backend.rows = Array.from({ length: 605 }, (_, i) => ({ ...entry(`file-${i}`), category: "video" }));
+    await openView("recent");
+    ui.query = "file";
+    ui.category = "video";
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(250);
+    await settle();
+    expect(shown()).toEqual((backend.rows as Entry[]).slice(0, 200).map((row) => row.id));
+    await loadMore();
+    select(drive.entries[399]);
+    backend.rows.splice(399, 1, { ...entry("renamed"), id: "file-399", category: "video" });
+    backend.offsets = [];
+    progress("incremental"); progress("idle");
+    await settle(); await settle(); await nextTick();
+    expect(backend.offsets).toEqual([0, 200]);
+    expect(backend.relevantCalls).toEqual([{ account: "a", ids: ["file-399"], category: "video", query: "file" }]);
+    expect(drive.picked).toEqual([]);
+  });
+
+  it("checks missing selected ids in chunks and continues for existing rows", async () => {
+    backend.rows = Array.from({ length: 1005 }, (_, i) => entry(`file-${i}`));
+    await openView("recent");
+    await loadMore();
+    drive.picked = drive.entries.slice(100, 400).map((row) => row.id);
+    drive.pickAnchor = "file-399";
+    backend.rows.unshift(...Array.from({ length: 400 }, (_, i) => entry(`new-${i}`)));
+    backend.offsets = [];
+    progress("incremental"); progress("idle");
+    await settle(); await settle(); await nextTick();
+    expect(backend.relevantCalls.map((call) => call.ids.length)).toEqual([200, 100]);
+    expect(backend.relevantCalls.every((call) => call.account === "a" && call.category === "all" && call.query === "")).toBe(true);
+    expect(backend.offsets).toEqual([0, 200, 400, 600]);
+    expect(drive.picked).toEqual(Array.from({ length: 300 }, (_, i) => `file-${i + 100}`));
+    expect(drive.pickAnchor).toBe("file-399");
+  });
+
+  it.each(["error", "null"])("keeps the old list and selection on identity lookup %s", async (failure) => {
+    backend.rows = Array.from({ length: 1005 }, (_, i) => entry(`file-${i}`));
+    await openView("recent");
+    await loadMore();
+    select(drive.entries[399]);
+    await settle();
+    drive.detail = { id: "file-399" } as typeof drive.detail;
+    const detail = drive.detail;
+    const before = shown();
+    backend.rows.splice(399, 1);
+    backend.relevantError = failure === "error";
+    backend.relevantNull = failure === "null";
+    backend.offsets = [];
+    backend.acknowledged = [];
+    backend.unread.set("a", [1]);
+    progress("incremental"); progress("idle");
+    await settle(); await nextTick();
+    expect(backend.offsets).toEqual([0, 200]);
+    expect(shown()).toEqual(before);
+    expect(drive.picked).toEqual(["file-399"]);
+    expect(drive.pickAnchor).toBe("file-399");
+    expect(drive.detail).toEqual(detail);
+    expect(drive.listError).toBe(true);
+    expect(backend.acknowledged).toEqual([]);
+  });
+
+  it("ignores an identity result after an account switch", async () => {
+    backend.rows = Array.from({ length: 605 }, (_, i) => entry(`file-${i}`));
+    await openView("recent");
+    await loadMore();
+    select(drive.entries[399]);
+    backend.rows.unshift(entry("new"));
+    const result = deferred();
+    backend.waitRelevant = () => result.promise;
+    progress("incremental"); progress("idle");
+    await settle();
+    expect(backend.relevantCalls[0].account).toBe("a");
+    drive.status = { accountId: "b", configured: true } as DriveStatus;
+    backend.rows = [entry("b-file")];
+    await reload(true);
+    result.resolve();
+    await settle();
+    expect(shown()).toEqual(["b-file"]);
+  });
+
+  it("stops at the loaded boundary when the selected file was deleted", async () => {
+    backend.rows = Array.from({ length: 1205 }, (_, i) => entry(`file-${i}`));
+    await openView("recent");
+    await loadMore();
+    select(drive.entries[399]);
+    backend.rows.splice(399, 1);
+    backend.offsets = [];
+    progress("incremental"); progress("idle");
+    await settle(); await settle(); await nextTick();
+    expect(backend.offsets).toEqual([0, 200]);
+    expect(backend.relevantCalls).toEqual([{ account: "a", ids: ["file-399"], category: "all", query: "" }]);
+    expect(drive.picked).toEqual([]);
+    expect(drive.listLoading).toBe(false);
+  });
+
+  it("finishes an in-flight manual page before collecting a background refresh", async () => {
+    backend.rows = Array.from({ length: 605 }, (_, i) => entry(`file-${i}`));
+    await openView("recent");
+    const page = deferred();
+    backend.offsets = [];
+    backend.waitList = (offset) => offset === 200 ? page.promise : Promise.resolve();
+    const more = loadMore();
+    await settle();
+    backend.rows.unshift(entry("new"));
+    progress("incremental"); progress("idle");
+    await settle();
+    expect(backend.offsets).toEqual([200]);
+    backend.waitList = null;
+    page.resolve();
+    await more;
+    await settle();
+    expect(backend.offsets).toEqual([200, 0, 200]);
+    expect(shown()).toEqual(backend.rows.slice(0, 400).map((row) => (row as Entry).id));
+  });
+
+  it("keeps the old list and selection when a later refreshed page fails", async () => {
+    backend.rows = Array.from({ length: 405 }, (_, i) => entry(`file-${i}`));
+    await openView("recent");
+    await loadMore();
+    select(drive.entries[200]);
+    const old = shown();
+    backend.unread.set("a", [1]);
+    backend.rows.unshift(entry("new"));
+    backend.waitList = async (offset) => { if (offset === 200) throw new Error("offline"); };
+    progress("incremental"); progress("idle");
+    await settle();
+    expect(shown()).toEqual(old);
+    expect(drive.picked).toEqual(["file-200"]);
+    expect(drive.listError).toBe(true);
+    expect(backend.acknowledged.filter((ack) => ack.through === 1)).toEqual([]);
+  });
+
+  it("does not let an older unread snapshot replace a later refresh", async () => {
+    await openView("recent");
+    backend.acknowledged = [];
+    backend.unread.set("a", [1]);
+    const old = deferred();
+    backend.waitUnread = () => { backend.waitUnread = null; return old.promise; };
+    backend.rows = [entry("old-result")];
+    progress("incremental"); progress("idle");
+    await settle();
+    backend.unread.set("a", [1, 2]);
+    backend.rows = [entry("new-result")];
+    progress("incremental"); progress("idle");
+    await settle();
+    expect(shown()).toEqual(["new-result"]);
+    old.resolve();
+    await settle();
+    expect(shown()).toEqual(["new-result"]);
+    expect(backend.acknowledged).toEqual([{ account: "a", through: 2 }]);
+  });
+
+  it("shows the listing without acknowledging if the unread query fails", async () => {
+    backend.unreadError = true;
+    backend.rows = [entry("visible")];
+    await openView("recent");
+    expect(shown()).toEqual(["visible"]);
+    expect(backend.acknowledged).toEqual([]);
+    expect(drive.listLoading).toBe(false);
+  });
+
+  it("drops an old page after a filter change or account switch", async () => {
+    await openView("recent");
+    backend.unread.set("a", [1]);
+    const page = deferred();
+    backend.waitList = () => { backend.waitList = null; return page.promise; };
+    backend.rows = [entry("old-account")];
+    progress("incremental"); progress("idle");
+    await settle();
+    ui.category = "video";
+    drive.status = { accountId: "b", configured: true } as DriveStatus;
+    backend.rows = [{ ...entry("new-account"), category: "video" }];
+    await reload();
+    page.resolve();
+    await settle();
+    expect(shown()).toEqual(["new-account"]);
+    expect(backend.acknowledged.filter((ack) => ack.through === 1)).toEqual([]);
+  });
+
+  it("discards a delayed page when the query changes before its debounce", async () => {
+    await openView("recent");
+    backend.acknowledged = [];
+    backend.unread.set("a", [1]);
+    const page = deferred();
+    backend.waitList = () => { backend.waitList = null; return page.promise; };
+    backend.rows = [entry("obsolete")];
+    progress("incremental"); progress("idle");
+    await settle();
+    ui.query = "other";
+    page.resolve();
+    await settle();
+    expect(shown()).toEqual(["existing"]);
+    expect(backend.acknowledged).toEqual([]);
+  });
+
+  it("discards a delayed unread snapshot after leaving the recent page", async () => {
+    await openView("recent");
+    backend.acknowledged = [];
+    backend.unread.set("a", [1]);
+    const snapshot = deferred();
+    backend.waitUnread = () => { backend.waitUnread = null; return snapshot.promise; };
+    progress("incremental"); progress("idle");
+    await settle();
+    backend.rows = [entry("folder")];
+    await openView("all");
+    snapshot.resolve();
+    await settle();
+    expect(shown()).toEqual(["folder"]);
+    expect(backend.acknowledged).toEqual([]);
+  });
+
+  it("acknowledges on widening an info page without mounting a component", async () => {
+    setNarrow(true);
+    ui.workspace = "info";
+    backend.unread.set("a", [7]);
+    await openView("recent");
+    expect(recentUnread.value).toBe(1);
+    expect(backend.acknowledged).toEqual([]);
+    setNarrow(false);
+    await settle();
+    expect(backend.acknowledged).toEqual([{ account: "a", through: 7 }]);
+    expect(recentUnread.value).toBe(0);
+    expect(ui.workspace).toBe("info");
+  });
+
 });

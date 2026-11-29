@@ -20,6 +20,7 @@ import {
   openNav,
   pickAndUpload,
   pendingArrivals,
+  recentUnread,
   setNavCompact,
   ui,
   type NavKey,
@@ -42,6 +43,13 @@ const groups = computed<{ title: string; items: NavItem[] }[]>(() => [
     items: [
       // nav|: the rail's label is ~6 Japanese characters wide; these three are shorter there.
       { key: "all", label: t("nav|全部文件"), icon: "folder" },
+      {
+        key: "recent",
+        label: t("最近添加"),
+        icon: "clock",
+        badge: recentUnread.value,
+        badgeLabel: t("最近添加，{n} 个新文件", { n: recentUnread.value }),
+      },
       { key: "starred", label: t("星标"), icon: "star" },
       { key: "cleanup", label: t("nav|清理"), icon: "layers" },
       // Newly added, pending organization (organize on import): suggestions waiting, never something done.

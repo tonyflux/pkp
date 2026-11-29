@@ -88,6 +88,13 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	}
 	defer s.running.Unlock()
 
+	rebuild, err := s.store.Meta("rebuild")
+	if err != nil {
+		return s.finish(err)
+	}
+	if rebuild != "" {
+		return s.finish(s.walkAndReconcile(ctx, "", true))
+	}
 	cursor, err := s.store.Meta(MetaCursor)
 	if err != nil {
 		return s.finish(err)
@@ -118,12 +125,12 @@ func (s *Syncer) walkAndReconcile(ctx context.Context, pageToken string, full bo
 	return s.reconcileTrash(ctx, result)
 }
 
-// Rebuild empties the index and walks the whole tree again. Unlike Sync it
-// waits for a running walk rather than skipping: the user asked for it.
+// Rebuild walks the whole tree again, keeping the existing index until it
+// converges. Unlike Sync it waits for a running walk rather than skipping.
 func (s *Syncer) Rebuild(ctx context.Context) error {
 	s.running.Lock()
 	defer s.running.Unlock()
-	if err := s.store.Clear(); err != nil {
+	if err := s.store.startRebuild(); err != nil {
 		return s.finish(err)
 	}
 	return s.finish(s.walkAndReconcile(ctx, "", true))
@@ -278,10 +285,9 @@ func (s *Syncer) fullDue() bool {
 
 // snapshot builds a Progress from the store's current state.
 func (s *Syncer) snapshot(phase string, done int, errMsg string) Progress {
-	fullAt, _ := s.store.Meta(MetaFullAt)
 	syncedAt, _ := s.store.Meta(MetaSyncedAt)
 	count, _ := s.store.Count()
-	return Progress{Phase: phase, Done: done, Ready: fullAt != "", Count: count, Error: errMsg, SyncedAt: syncedAt}
+	return Progress{Phase: phase, Done: done, Ready: s.Ready(), Count: count, Error: errMsg, SyncedAt: syncedAt}
 }
 
 func (s *Syncer) publish(phase string, done int, errMsg string) {

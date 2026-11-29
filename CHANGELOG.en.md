@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+## 1.0.3 · 2026-11-30
+
+- Add “Recently added” to browse the current account's indexed files outside the trash by creation time, with filtering, preview and folder location; the list appears after the initial index is ready. The index syncs every two minutes and after operations, refreshing the page automatically. A per-account sidebar badge counts newly discovered unviewed files, excluding files present during the initial index build; a successful page load or refresh while open marks them viewed, and counts persist across restarts.
+
 - Fix choosing a new download location on Windows when the previous folder is unavailable; show an error if the folder picker fails.
 
 - AI Assistant now reads Agent Skills on demand and connects user-configured stdio or Streamable HTTP MCP servers. Extension data is disclosed separately, each MCP call requires confirmation, and credentials use the system vault.

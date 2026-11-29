@@ -136,6 +136,7 @@ const searchPlaceholder = computed(() => {
   if (ui.route === "sync") return t("搜索同步文件夹");
   if (ui.route === "shares") return t("搜索分享");
   if (ui.route === "transfers") return t("搜索传输任务");
+  if (ui.view === "recent") return t("搜索整个云盘的文件");
   if (ui.view === "all" && ui.scope === "accounts") return t("搜索所有账号的文件");
   if (ui.view === "all" && ui.scope === "drive") return t("搜索整个云盘的文件");
   return accounts.list.length > 1 ? t("搜索当前账号的文件") : t("搜索文件或文件夹");
@@ -376,7 +377,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
           <div v-if="dropChips.length" class="drop-chips" aria-hidden="true">
             <span v-for="c in dropChips" :key="c.key">{{ c.label }}</span>
           </div>
-          <p v-if="!indexReady" class="drop-note">{{ t("本地索引建立中，当前仅支持按名称筛选此文件夹") }}</p>
+          <p v-if="!indexReady" class="drop-note">{{ ui.view === 'recent' ? t("本地索引尚未就绪，最近添加将在索引就绪后显示。") : t("本地索引建立中，当前仅支持按名称筛选此文件夹") }}</p>
           <p v-else-if="dropLoading && !dropHits.length" class="drop-note">{{ t("正在本地索引中查找…") }}</p>
           <p v-else-if="!dropHits.length" class="drop-note">{{ t("无即时匹配结果，按回车键在全部文件中筛选") }}</p>
           <div

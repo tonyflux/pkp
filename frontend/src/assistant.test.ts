@@ -163,6 +163,7 @@ function entry(id: string, name: string, parentId: string, folder = false): Entr
     kind: folder ? "drive#folder" : "drive#file",
     mimeType: folder ? "" : "video/x-matroska",
     size: folder ? 0 : 1_000_000_000,
+    createdTime: "",
     modifiedTime: "2026-10-01T00:00:00Z",
     thumbnail: "",
     folder,

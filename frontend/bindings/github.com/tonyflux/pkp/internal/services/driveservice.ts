@@ -117,6 +117,13 @@ export function Accounts(): $CancellablePromise<$models.Account[] | null> {
 }
 
 /**
+ * AcknowledgeRecent marks entries through the snapshot sequence as viewed.
+ */
+export function AcknowledgeRecent(account: string, through: number): $CancellablePromise<void> {
+    return $Call.ByID(3199754336, account, through);
+}
+
+/**
  * ActiveTasks lists an account's offline downloads that are still pending
  * or running, every page of them: what the transfer list polls while a task
  * is moving. The server filters by phase, so this is one short page (65 ms
@@ -517,7 +524,7 @@ export function Language(): $CancellablePromise<$models.LanguageState> {
 
 /**
  * List returns one page of the browser: from the index once a full walk
- * has completed, from the server before that.
+ * has completed, from the server before that, except recent which needs the index.
  */
 export function List(req: $models.ListRequest): $CancellablePromise<$models.ListPage> {
     return $Call.ByID(2360139345, req);
@@ -819,12 +826,26 @@ export function RecentPlays(limit: number): $CancellablePromise<$models.RecentPl
 }
 
 /**
+ * RecentUnread reports the account's live, unseen newly indexed files.
+ */
+export function RecentUnread(account: string): $CancellablePromise<$models.RecentUnreadSnapshot> {
+    return $Call.ByID(1136080253, account);
+}
+
+/**
  * RegenerateAccessToken replaces the token of a personal-token session with a
  * new one; everything still using the old token stops working. A zero
  * lifetime keeps the old token's.
  */
 export function RegenerateAccessToken(sessionID: string, lifetime: number): $CancellablePromise<$models.AccessToken> {
     return $Call.ByID(3233724602, sessionID, lifetime);
+}
+
+/**
+ * RelevantRecentIDs reads which requested files still match the recent listing.
+ */
+export function RelevantRecentIDs(account: string, ids: string[] | null, category: string, query: string): $CancellablePromise<string[] | null> {
+    return $Call.ByID(3116998743, account, ids, category, query);
 }
 
 /**

@@ -49,6 +49,12 @@ export default {
   我的文件: { tw: "我的檔案", en: "My Files", ja: "マイファイル", ko: "내 파일" },
   // The nav rail's labels (FloatingNav): Japanese gets shorter words there.
   "nav|全部文件": { tw: "全部檔案", en: "All Files", ja: "全ファイル", ko: "모든 파일" },
+  "最近添加，{n} 个新文件": {
+    tw: "最近新增，{n} 個新檔案",
+    en: (p) => (p.n === "1" ? "Recently added, 1 new file" : `Recently added, ${p.n} new files`),
+    ja: "最近追加、新しいファイル {n} 件",
+    ko: "최근 추가, 새 파일 {n}개",
+  },
   "nav|清理": { tw: "清理", en: "Cleanup", ja: "容量の整理", ko: "클린업" },
   "nav|AI 助手": { tw: "AI 助理", en: "AI Assistant", ja: "アシスタント", ko: "AI 어시스턴트" },
   清理: { tw: "清理", en: "Cleanup", ja: "クリーンアップ", ko: "클린업" },

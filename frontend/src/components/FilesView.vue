@@ -93,6 +93,7 @@ const workspaceNarrow = useMedia(WORKSPACE_QUERY);
 // for any single entry), so play, preview, star and links are not offered
 // there; opening an entry selects it, which brings up Restore and Delete permanently.
 const inBin = computed(() => ui.view === "trash");
+const recent = computed(() => ui.view === "recent");
 const mediaGrid = computed(() => !inBin.value && (ui.category === "image" || ui.category === "video"));
 
 const chips: { key: CategoryFilter; label: string }[] = [
@@ -118,6 +119,7 @@ const sortLabel = computed(() => sorts.find((s) => s.key === ui.sortKey)?.label 
 const heading = computed(() => {
   const query = ui.query.trim();
   if (aggregate.value) return { title: query ? t("搜索结果") : t("全部文件"), sub: t("所有账号") };
+  if (recent.value) return { title: t("最近添加"), sub: query ? t("“{query}” · 全盘", { query }) : "" };
   if (query && indexReady.value) return { title: t("搜索结果"), sub: t("“{query}” · 全盘", { query }) };
   if (ui.view === "starred") return { title: t("星标"), sub: t("你标记过的文件与文件夹") };
   if (ui.view === "trash") return { title: t("回收站"), sub: t("删除的内容会保留一段时间") };
@@ -130,11 +132,12 @@ const folderPath = computed(() => ui.view === "all" && drive.trail.length > 0 &&
 
 // Rows that carry where they live (search, the whole drive from the
 // index) show it in place of the date.
-const located = computed(() => !drive.live && (wholeDrive.value || (!!ui.query.trim() && indexReady.value)));
+const located = computed(() => !recent.value && !drive.live && (wholeDrive.value || (!!ui.query.trim() && indexReady.value)));
 
 // Search results come from the whole drive, so each row says where it
 // lives instead of when it changed.
 const emptyText = computed(() => {
+  if (recent.value) return ui.query.trim() ? t("没有匹配的文件") : ui.category === "all" ? t("云盘里还没有文件") : t("云盘里没有这类文件");
   if (wholeDrive.value && !ui.query) return ui.category === "all" ? t("云盘里还没有文件") : t("云盘里没有这类文件");
   if (!ui.query) return t("这里还没有内容");
   if (drive.live) return wholeDrive.value ? t("索引建立中，只能筛选已读取的文件") : t("索引建立中，暂时只能筛选当前文件夹");
@@ -144,6 +147,7 @@ const emptyText = computed(() => {
 // An indexed page knows the whole view's size; a live page only its own.
 const countText = computed(() => {
   if (drive.listLoading && !drive.entries.length) return t("正在加载…");
+  if (recent.value && drive.listError) return t("列表加载失败，请刷新重试");
   if (wholeDrive.value) {
     if (!drive.live && drive.total >= 0) return t("整个云盘 · {n} 个文件", { n: drive.total });
     return t("已读取 {n} 个文件 · 结果可能不完整", { n: drive.entries.length });
@@ -159,6 +163,7 @@ const countText = computed(() => {
 // bin, when the server will clear it — its delete_time, never a fixed
 // number of days. A card spells that out; the list's column says it.
 function when(entry: Entry, spelled = false): string {
+  if (recent.value) return day(entry.createdTime);
   if (inBin.value) return spelled ? t("预计 {date} 清理", { date: stamp(entry.deleteTime) }) : stamp(entry.deleteTime);
   return entry.path ? shownPath(entry.path) : day(entry.modifiedTime);
 }
@@ -925,13 +930,13 @@ watch(
           {{ chip.label }}
         </button>
       </div>
-      <div v-if="ui.category === 'video' && !inBin" v-slide class="segments glass-well video-layout" role="group" :aria-label="t('视频视图')">
+      <div v-if="ui.category === 'video' && !inBin && !recent" v-slide class="segments glass-well video-layout" role="group" :aria-label="t('视频视图')">
         <button :class="{ on: !videoWorksShown }" :aria-pressed="!videoWorksShown" @click="setVideoLayout('files')">{{ t("按文件") }}</button>
         <button :class="{ on: videoWorksShown }" :aria-pressed="videoWorksShown" @click="setVideoLayout('works')">{{ t("按作品") }}</button>
       </div>
 
       <span class="spacer" />
-      <SaveSearch v-if="ui.query.trim() && indexReady && ui.view !== 'trash'" />
+      <SaveSearch v-if="ui.query.trim() && indexReady && ui.view !== 'trash' && !recent" />
 
       <div v-if="!videoWorksShown" class="view-options">
         <div v-slide class="segments compact glass-well">
@@ -943,7 +948,7 @@ watch(
           </button>
         </div>
 
-        <div class="sort glass-well">
+        <div v-if="!recent" class="sort glass-well">
           <SelectMenu
             v-model="ui.sortKey"
             class="picker"
@@ -1013,7 +1018,7 @@ watch(
 
       <div v-if="firstLoad" class="scroll ghost late" aria-busy="true" :aria-label="t('正在加载')">
         <!-- The whole drive lays out files only. -->
-        <template v-if="!wholeDrive">
+        <template v-if="!wholeDrive && !recent">
         <div class="skel ghost-h2" />
         <div v-if="ui.layout === 'grid'" class="folders">
           <div v-for="i in ghosts.folders" :key="i" class="folder ghost-folder" :style="{ '--i': i }">
@@ -1057,7 +1062,7 @@ watch(
       </div>
 
       <div v-else ref="scroller" class="scroll" :class="{ stale: refreshing, selecting: multi }" @scroll.passive="onScroll" @contextmenu.prevent="openCanvasMenu">
-        <template v-if="visibleFolders.length">
+        <template v-if="visibleFolders.length && !(recent && !indexReady)">
           <h2>{{ t("section|文件夹") }} <span class="count">({{ visibleFolders.length }})</span></h2>
           <div v-if="ui.layout === 'grid'" class="folders">
             <button
@@ -1146,7 +1151,7 @@ watch(
           </table>
         </template>
 
-        <template v-if="visibleFiles.length">
+        <template v-if="visibleFiles.length && !(recent && !indexReady)">
           <h2>{{ t("section|文件") }} <span class="count">({{ visibleFiles.length }})</span></h2>
 
           <div v-if="ui.layout === 'grid'" class="grid" :class="{ 'media-grid': mediaGrid }">
@@ -1183,7 +1188,11 @@ watch(
                   <strong :title="file.name">{{ file.name }}</strong>
                 </div>
                 <!-- The whole drive: the line under the name says where it lives. -->
-                <small v-if="wholeDrive && file.path" class="path" :title="shownPath(file.path)">{{ shownPath(file.path) }}</small>
+                <template v-if="recent">
+                  <small>{{ t("保存时间") }} · {{ day(file.createdTime) }}</small>
+                  <small v-if="file.path" class="path" :title="shownPath(file.path)">{{ shownPath(file.path) }}</small>
+                </template>
+                <small v-else-if="wholeDrive && file.path" class="path" :title="shownPath(file.path)">{{ shownPath(file.path) }}</small>
                 <small v-else :title="file.path">{{ bytes(file.size) }} · {{ when(file, true) }}</small>
                 <button v-if="!inBin && file.playable" class="quiet icon play" :title="t('播放')" :aria-label="t('播放')" @click.stop="play(file)" @dblclick.stop>
                   <Icon name="play" :size="15" filled />
@@ -1210,7 +1219,7 @@ watch(
 
           <table v-else class="rows" :class="{ located, bin: inBin }">
             <thead>
-              <tr><th>{{ t("名称") }}</th><th class="num">{{ t("大小") }}</th><th class="dim">{{ inBin ? t("预计清理时间") : located ? t("column|位置") : t("修改时间") }}</th><th class="actions"></th></tr>
+              <tr><th>{{ t("名称") }}</th><th class="num">{{ t("大小") }}</th><th class="dim">{{ recent ? t("保存时间") : inBin ? t("预计清理时间") : located ? t("column|位置") : t("修改时间") }}</th><th class="actions"></th></tr>
             </thead>
             <tbody>
               <tr
@@ -1232,7 +1241,11 @@ watch(
                       <Icon :name="player.state.paused ? 'play' : 'pause'" :size="13" filled />
                     </span>
                     <Icon v-else :name="file.category" :size="18" />
-                    <span class="label" :title="file.name">{{ file.name }}</span>
+                    <span v-if="recent" class="recent-name">
+                      <span class="label" :title="file.name">{{ file.name }}</span>
+                      <small v-if="file.path" :title="shownPath(file.path)">{{ shownPath(file.path) }}</small>
+                    </span>
+                    <span v-else class="label" :title="file.name">{{ file.name }}</span>
                   </div>
                 </td>
                 <td class="num">{{ bytes(file.size) }}</td>
@@ -1276,9 +1289,13 @@ watch(
           </table>
         </template>
 
-        <p v-if="!visibleFolders.length && !visibleFiles.length && !drive.listLoading" class="empty">
+        <p v-if="recent && !indexReady" class="empty" role="status">
+          <Icon name="clock" :size="28" />
+          {{ t("本地索引尚未就绪，最近添加将在索引就绪后显示。") }}
+        </p>
+        <p v-else-if="!visibleFolders.length && !visibleFiles.length && !drive.listLoading" class="empty">
           <Icon name="folder" :size="28" />
-          {{ emptyText }}
+          {{ recent && drive.listError ? t("列表加载失败，请刷新重试") : emptyText }}
           <small v-if="ui.view === 'all' && ui.scope === 'folder' && !ui.query">{{ t("用左侧「新建」上传或新建文件夹，也可以把文件直接拖进来") }}</small>
         </p>
 
@@ -2693,6 +2710,21 @@ h2 + .folders + h2,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.rows .recent-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rows .recent-name small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-dim);
+  font-size: 12px;
+  font-weight: 400;
 }
 
 .rows .num {

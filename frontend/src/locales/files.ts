@@ -6,6 +6,9 @@ const folders = (n: string) => (n === "1" ? "1 folder" : `${n} folders`);
 
 export default {
   // FilesView: filters, headings, states
+  最近添加: { tw: "最近加入", en: "Recently added", ja: "最近追加", ko: "최근 추가" },
+  "列表加载失败，请刷新重试": { tw: "清單載入失敗，請重新整理再試", en: "Could not load the list. Refresh to try again.", ja: "一覧を読み込めませんでした。更新して再試行してください", ko: "목록을 불러오지 못했습니다. 새로고침하여 다시 시도하세요" },
+  "本地索引尚未就绪，最近添加将在索引就绪后显示。": { tw: "本機索引尚未就緒，最近加入會在索引就緒後顯示。", en: "The local index is not ready. Recently added will appear when it is ready.", ja: "ローカルインデックスの準備ができ次第、最近追加したファイルを表示します。", ko: "로컬 인덱스가 준비되면 최근 추가한 파일이 표시됩니다." },
   全部: { tw: "全部", en: "All", ja: "すべて", ko: "전체" },
   // The Type chips: ja short words, so six fit one well beside the right panel.
   "chip|音频": { tw: "音訊", en: "Audio", ja: "音声", ko: "오디오" },

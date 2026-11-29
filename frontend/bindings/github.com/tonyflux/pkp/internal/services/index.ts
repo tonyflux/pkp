@@ -145,6 +145,7 @@ export type {
     QualityState,
     QuotaInfo,
     RecentPlay,
+    RecentUnreadSnapshot,
     RemoveProgress,
     RemoveReport,
     RemoveResult,

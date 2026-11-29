@@ -51,7 +51,7 @@ function placeOf(entry: { path: string }): string {
   if (entry.path) return shownPath(entry.path);
   if (ui.view === "starred") return t("星标");
   if (inBin.value) return t("回收站");
-  if (wholeDrive.value) return t("本地索引建立后显示");
+  if (wholeDrive.value || ui.view === "recent") return t("本地索引建立后显示");
   return folderPath.value;
 }
 
@@ -73,7 +73,7 @@ const shown = computed(() => detail.value ?? entry.value);
 const typeLabel = computed(() => (shown.value ? kindLabel(shown.value) : ""));
 // Where the folder is not the page itself, the entry can be
 // shown in its direct parent.
-const canLocate = computed(() => !!entry.value && !inBin.value && (!!entry.value.path || wholeDrive.value));
+const canLocate = computed(() => !!entry.value && !inBin.value && (!!entry.value.path || wholeDrive.value || ui.view === "recent"));
 
 // Media gets its real thumbnail at 16:9; anything else a type glyph beside
 // the name. Folder thumbnails from the server are strips of their contents
@@ -136,12 +136,15 @@ const LISTED = 6;
 
 const folderTitle = computed(() => {
   if (searching.value) return t("搜索结果");
+  if (ui.view === "recent") return t("最近添加");
   if (ui.view === "starred") return t("星标");
   if (inBin.value) return t("回收站");
   if (wholeDrive.value) return t("整个云盘");
   return drive.trail.at(-1)?.name ?? t("全部文件");
 });
 const loadedText = computed(() => {
+  if (ui.view === "recent" && drive.listError) return t("列表加载失败，请刷新重试");
+  if (ui.view === "recent" && (drive.live || drive.total < 0)) return t("已读取 {n} 个文件 · 结果可能不完整", { n: drive.entries.length });
   if (!drive.live && drive.total >= 0) return t("共 {n} 项", { n: drive.total });
   const n = drive.entries.length;
   return drive.nextPageToken ? t("已加载 {n} 项，还有更多", { n }) : t("{n} 项", { n });
@@ -298,9 +301,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onEscape, true));
       </div>
       <div v-if="!shown.folder">
         <dt>{{ t("保存时间") }}</dt>
-        <dd v-if="detail?.createdTime">{{ day(detail.createdTime) }}</dd>
+        <dd v-if="detail?.createdTime || entry?.createdTime">{{ day(detail?.createdTime || entry?.createdTime) }}</dd>
         <dd v-else-if="drive.detailLoading" class="skel pending" style="width: 96px" />
-        <dd v-else class="missing">{{ t("未获取") }}</dd>
+        <dd v-else class="missing">{{ ui.view === 'recent' ? '—' : t("未获取") }}</dd>
       </div>
       <div v-if="shown.modifiedTime">
         <dt>{{ t("修改时间") }}</dt>
@@ -442,7 +445,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onEscape, true));
 
   <!-- ---------- nothing picked ---------- -->
   <div v-else class="details">
-    <p class="kicker">{{ wholeDrive ? t("浏览范围") : t("当前文件夹") }}</p>
+    <p class="kicker">{{ wholeDrive || ui.view === 'recent' ? t("浏览范围") : t("当前文件夹") }}</p>
     <div class="heading">
       <span class="glyph folder"><Icon :name="searching ? 'search' : ui.view === 'starred' ? 'star' : inBin ? 'trash' : 'folder'" :size="26" :filled="!searching && ui.view === 'all'" /></span>
       <div class="heading-text">

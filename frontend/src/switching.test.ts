@@ -79,6 +79,7 @@ function pageOf(id: string): ListPage {
     kind: "drive#file",
     mimeType: "video/mp4",
     size: 1,
+    createdTime: "",
     modifiedTime: "",
     thumbnail: "",
     folder: false,
@@ -132,6 +133,112 @@ async function settle() {
 const shownFiles = () => drive.entries.map((e) => e.id);
 
 describe("switching accounts", () => {
+  it.each(["progress first", "list first"])("restores an indexed search when %s", async (order) => {
+    backend.state.current = "a";
+    drive.status = statusOf("a");
+    ui.route = "files"; ui.view = "all"; ui.query = ""; ui.category = "all"; ui.scope = "folder";
+    await switchAccount("b");
+    await switchAccount("a");
+    ui.route = "files"; ui.view = "all"; ui.query = "needle"; ui.category = "all"; ui.scope = "folder";
+    await switchAccount("b");
+    const requests: Array<{ account: string; view: string; query: string }> = [];
+    backend.answers.set("IndexProgress", () => ({ account: backend.state.current, ready: true, phase: "idle", syncedAt: "" }));
+    backend.answers.set("List", (value) => {
+      const request = value as ListRequest;
+      requests.push({ account: backend.state.current, view: request.view, query: request.query });
+      return pageOf(request.view === "search" ? "indexed" : "folder");
+    });
+    hold("List", "IndexProgress");
+    try {
+      const switched = switchAccount("a");
+      await settle();
+      expect(ui.query).toBe("needle");
+      expect(requests).toEqual([{ account: "a", view: "all", query: "needle" }]);
+      if (order === "progress first") {
+        release("IndexProgress");
+        await settle();
+        expect(requests).toEqual([
+          { account: "a", view: "all", query: "needle" },
+          { account: "a", view: "search", query: "needle" },
+        ]);
+        const pages = backend.state.held.get("List")!;
+        pages.pop()!();
+        await settle();
+        expect(shownFiles()).toEqual(["indexed-file"]);
+        release("List");
+      } else {
+        release("List");
+        await settle();
+        expect(shownFiles()).toEqual(["folder-file"]);
+        answerLater("List");
+        release("IndexProgress");
+      }
+      expect(await switched).toBe(true);
+      expect(requests).toEqual([
+        { account: "a", view: "all", query: "needle" },
+        { account: "a", view: "search", query: "needle" },
+      ]);
+      expect(shownFiles()).toEqual(["indexed-file"]);
+    } finally {
+      answerLater("List", "IndexProgress");
+      release("List");
+      release("IndexProgress");
+      backend.answers.delete("IndexProgress");
+      backend.answers.set("List", () => pageOf(backend.state.current));
+      ui.query = "";
+    }
+  });
+
+  it("does not restore an old query after navigating while index progress is pending", async () => {
+    backend.state.current = "a";
+    drive.status = statusOf("a");
+    ui.route = "files"; ui.view = "all"; ui.query = ""; ui.category = "all"; ui.scope = "folder";
+    await switchAccount("b");
+    await switchAccount("a");
+    ui.query = "needle";
+    await switchAccount("b");
+    backend.answers.set("IndexProgress", () => ({ account: backend.state.current, ready: true, phase: "idle", syncedAt: "" }));
+    hold("IndexProgress");
+    try {
+      const switched = switchAccount("a");
+      await settle();
+      await openView("starred");
+      release("IndexProgress");
+      expect(await switched).toBe(true);
+      expect(ui.view).toBe("starred");
+      expect(ui.query).toBe("");
+      expect(shownFiles()).toEqual(["a-file"]);
+    } finally {
+      answerLater("IndexProgress");
+      release("IndexProgress");
+      backend.answers.delete("IndexProgress");
+    }
+  });
+
+  it("retains the new account's first folder page when its index becomes ready first", async () => {
+    backend.state.current = "a";
+    drive.status = statusOf("a");
+    await switchAccount("b");
+    await switchAccount("a");
+    ui.route = "files"; ui.view = "all"; ui.query = ""; ui.category = "all"; ui.scope = "folder";
+    backend.answers.set("IndexProgress", () => ({ account: backend.state.current, ready: true, phase: "idle", syncedAt: "" }));
+    hold("List");
+    try {
+      const switched = switchAccount("b");
+      await settle();
+      expect(drive.status?.accountId).toBe("b");
+      expect(drive.indexProgress?.ready).toBe(true);
+      expect(drive.listLoading).toBe(true);
+      release("List");
+      expect(await switched).toBe(true);
+      expect(shownFiles()).toEqual(["b-file"]);
+    } finally {
+      answerLater("List");
+      release("List");
+      backend.answers.delete("IndexProgress");
+    }
+  });
+
   it("drops the late answers of the accounts left behind", async () => {
     backend.state.current = "a";
     drive.status = statusOf("a");
@@ -228,6 +335,23 @@ describe("file navigation", () => {
     await openView("trash");
     await openView("all");
     expect(drive.trail).toEqual([{ id: "a-folder", name: "A" }]);
+  });
+
+  it("restores each account's recent view without showing another account's files", async () => {
+    backend.answers.set("IndexProgress", () => ({ account: backend.state.current, ready: true, phase: "idle", syncedAt: "" }));
+    try {
+      await switchAccount("a");
+      drive.indexProgress = { account: "a", ready: true } as IndexProgress;
+      await openView("recent");
+      expect(shownFiles()).toEqual(["a-file"]);
+      await switchAccount("b");
+      expect(shownFiles()).toEqual(["b-file"]);
+      await switchAccount("a");
+      expect(ui.view).toBe("recent");
+      expect(shownFiles()).toEqual(["a-file"]);
+    } finally {
+      backend.answers.delete("IndexProgress");
+    }
   });
 
   it.each([true, false])("opens a starred folder's unstarred children and real parent (index ready: %s)", async (ready) => {

@@ -94,7 +94,6 @@ type AIAggregate struct {
 type AISearchHit struct {
 	// Entry.Path is the containing folder, "All Files / Documentaries / Ocean".
 	Entry
-	CreatedTime string `json:"createdTime"`
 	// Position, Duration (seconds) and PlayedAt (RFC 3339 UTC) come from the
 	// account's plays; zero and "" when it has none.
 	Position float64 `json:"position"`
@@ -265,7 +264,7 @@ func (d *DriveService) SearchIndex(account string, q AIQuery) (AISearchResult, e
 		if err != nil {
 			return AISearchResult{}, err
 		}
-		hit := AISearchHit{Entry: toEntry(rowToFile(row)), CreatedTime: row.CreatedTime}
+		hit := AISearchHit{Entry: toEntry(rowToFile(row))}
 		hit.Path = folderPath(crumbs)
 		out.Hits = append(out.Hits, hit)
 	}

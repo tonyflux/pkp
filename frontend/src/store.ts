@@ -219,7 +219,7 @@ export const inMenuBarWindow = new URLSearchParams(location.search).get("window"
 export const inViewerWindow = new URLSearchParams(location.search).get("window") === "viewer";
 
 export type Route = "files" | "transfers" | "player" | "shares" | "settings" | "viewer" | "assistant" | "cleanup" | "sync" | "history" | "lan";
-export type LibraryView = "all" | "starred" | "trash";
+export type LibraryView = "all" | "recent" | "starred" | "trash";
 export type CategoryFilter = "all" | "video" | "image" | "document" | "audio" | "other";
 /** All Files's Browse Scope: one folder, one drive, or every signed-in account. */
 export type FilesScope = "folder" | "drive" | "accounts";
@@ -452,6 +452,7 @@ export const drive = reactive({
   // which panel should draw a skeleton, and survive an empty answer so the
   // empty state is never mistaken for the loading state.
   listLoading: false,
+  listError: false,
   loadingMore: false,
   detailLoading: false,
   // Why FileDetail failed for the entry on show; said in the column.
@@ -686,7 +687,7 @@ export function setLayout(layout: "grid" | "list") {
   localStorage.setItem("pkp.layout", layout);
 }
 
-export const videoWorksShown = computed(() => ui.view !== "trash" && !(ui.view === "all" && ui.scope === "accounts") && ui.category === "video" && ui.videoLayout === "works" && !localSearchShown.value);
+export const videoWorksShown = computed(() => ui.view !== "trash" && ui.view !== "recent" && !(ui.view === "all" && ui.scope === "accounts") && ui.category === "video" && ui.videoLayout === "works" && !localSearchShown.value);
 
 export function setVideoLayout(layout: "files" | "works"): void {
   if (layout === ui.videoLayout) return;
@@ -1487,6 +1488,7 @@ async function loadAccountData() {
   void loadTasks();
   void loadPlays();
   await Promise.all([reload(true), loadQuota(), loadIndexProgress()]);
+  if (ui.view === "recent" && ui.route === "files" && indexReady.value) await refreshRecentPage();
   await nextTick();
   filesPlace.restore(anchor);
 }
@@ -2073,6 +2075,7 @@ function clearSession() {
   drive.live = false;
   drive.nextPageToken = "";
   drive.listLoading = false;
+  drive.listError = false;
   drive.loadingMore = false;
   drive.indexProgress = null;
   drive.quota = null;
@@ -2479,12 +2482,12 @@ const listQuery = computed(() => (searchParse.value.filtered ? searchParse.value
 function listRequest(offset: number, pageToken: string): ListRequest {
   const query = listQuery.value;
   return {
-    view: query && indexReady.value ? "search" : ui.view === "all" && ui.scope === "drive" ? "files" : ui.view,
+    view: ui.view === "recent" ? "recent" : query && indexReady.value ? "search" : ui.view === "all" && ui.scope === "drive" ? "files" : ui.view,
     parentId: drive.trail.at(-1)?.id ?? "",
     query,
     category: ui.category,
-    sort: ui.sortKey,
-    asc: ui.sortAsc,
+    sort: ui.view === "recent" ? "created" : ui.sortKey,
+    asc: ui.view === "recent" ? false : ui.sortAsc,
     offset,
     pageToken,
   };
@@ -2499,6 +2502,7 @@ function clearDriveList() {
   drive.offset = 0;
   drive.nextPageToken = "";
   drive.listLoading = false;
+  drive.listError = false;
 }
 
 /** setScope switches All Files between the folder on screen and every file of the drive. */
@@ -2517,6 +2521,154 @@ export async function setScope(scope: FilesScope) {
 }
 
 let listSerial = 0;
+let listContextVersion = 0;
+let recentRefreshVersion = 0;
+let recentRefreshPromise: Promise<boolean> | null = null;
+let pendingMore: Promise<void> | null = null;
+let moreFetching = false;
+let overlayPlace: { context: number; anchor: FilesAnchor; changed: boolean } | null = null;
+const workspaceQuery = window.matchMedia(WORKSPACE_QUERY);
+const workspaceNarrow = ref(workspaceQuery.matches);
+workspaceQuery.addEventListener("change", (event) => { workspaceNarrow.value = event.matches; });
+
+// The badge belongs to the account currently on screen; stale reads cannot
+// overwrite a later refresh or an account switch.
+const recentCounts = reactive(new Map<string, number>());
+export const recentUnread = computed(() => recentCounts.get(currentId.value) ?? 0);
+let recentReadSerial = 0;
+
+const recentOnScreen = computed(() =>
+  ui.route === "files" && ui.view === "recent" && !localSearchShown.value && !accounts.switching &&
+  !drive.status?.needsPassword && !appLocked.value && !ui.query.trim() && ui.category === "all" &&
+  !(workspaceNarrow.value && ui.workspace === "info"),
+);
+
+async function readRecentUnread(account: string, forPage = false) {
+  if (!forPage && recentRefreshPromise) return undefined;
+  const serial = ++recentReadSerial;
+  try {
+    const snapshot = await DriveService.RecentUnread(account);
+    if (serial !== recentReadSerial || account !== currentId.value || accounts.switching) return undefined;
+    recentCounts.set(account, snapshot.count);
+    return snapshot;
+  } catch {
+    return serial !== recentReadSerial || account !== currentId.value || accounts.switching ? undefined : null;
+  }
+}
+function recentListAvailable(): boolean {
+  return ui.route === "files" || (ui.route === "viewer" && viewer.returnRoute === "files") ||
+    (ui.route === "player" && (player.returnRoute === "files" || (player.returnRoute === "viewer" && viewer.returnRoute === "files")));
+}
+
+function captureRecentOverlayPlace() {
+  if (inViewerWindow || inPlayerWindow || inMenuBarWindow || ui.route !== "files" || ui.view !== "recent" || localSearchShown.value) return;
+  const anchor = filesPlace.save();
+  if (anchor) overlayPlace = { context: listContextVersion, anchor, changed: false };
+  else if (overlayPlace?.context !== listContextVersion) overlayPlace = null;
+}
+
+function refreshRecentPage(fresh = false): Promise<boolean> {
+  if (!recentListAvailable() || ui.view !== "recent" || !indexReady.value || localSearchShown.value) return Promise.resolve(false);
+  clearTimeout(queryTimer);
+  const version = ++recentRefreshVersion;
+  const context = listContextVersion;
+  const account = currentId.value;
+  let serial = listSerial;
+  const more = moreFetching ? pendingMore : null;
+  if (fresh) {
+    drive.entries = [];
+    drive.total = -1;
+    drive.offset = 0;
+    drive.nextPageToken = "";
+  }
+  drive.listLoading = true;
+  drive.listError = false;
+  const current = () => version === recentRefreshVersion && context === listContextVersion && account === currentId.value && !accounts.switching && indexReady.value && recentListAvailable();
+  const work = async (): Promise<boolean> => {
+    try {
+      if (more) await more;
+      if (!current()) return false;
+      serial = ++listSerial;
+      const snapshot = await readRecentUnread(account, true);
+      if (snapshot === undefined || !current() || serial !== listSerial) return false;
+      const visible = recentOnScreen.value && document.visibilityState === "visible";
+      const anchor = fresh ? null : (ui.route === "files" ? filesPlace.save() : null) ?? (overlayPlace?.context === context ? overlayPlace.anchor : null);
+      const loaded = fresh ? 0 : drive.entries.length;
+      const loadedIds = new Set(drive.entries.map((entry) => entry.id));
+      const request = listRequest(0, "");
+      let offset = 0;
+      let token = "";
+      let total = -1;
+      let live = false;
+      const entries: Entry[] = [];
+      const found = new Set<string>();
+      const checked = new Set<string>();
+      const relevant = new Set<string>();
+      do {
+        const page = await run(t("加载列表"), () => DriveService.List({ ...request, offset, pageToken: token }));
+        if (!current() || serial !== listSerial) return false;
+        if (!page) {
+          drive.listError = true;
+          return false;
+        }
+        const rows = page.entries ?? [];
+        entries.push(...rows);
+        for (const row of rows) found.add(row.id);
+        total = page.total;
+        offset = page.offset + rows.length;
+        token = page.nextPageToken;
+        live = page.live;
+        if (!rows.length || offset <= page.offset) break;
+        if (entries.length >= loaded) {
+          while (true) {
+            const place = fresh ? null : (ui.route === "files" ? filesPlace.save() : null) ?? (overlayPlace?.context === context ? overlayPlace.anchor : null) ?? anchor;
+            const wanted = [...new Set([...drive.picked, drive.pickAnchor, ...(place?.id ? [place.id] : [])])].filter((id) => loadedIds.has(id) && !found.has(id));
+            const ids = wanted.filter((id) => !checked.has(id)).slice(0, 200);
+            if (!ids.length) break;
+            const matches = await run(t("加载列表"), () => DriveService.RelevantRecentIDs(account, ids, request.category, request.query));
+            if (!current() || serial !== listSerial) return false;
+            if (!matches) {
+              drive.listError = true;
+              return false;
+            }
+            for (const id of ids) checked.add(id);
+            for (const id of matches) relevant.add(id);
+          }
+          const place = fresh ? null : (ui.route === "files" ? filesPlace.save() : null) ?? (overlayPlace?.context === context ? overlayPlace.anchor : null) ?? anchor;
+          const wanted = [...drive.picked, drive.pickAnchor, ...(place?.id ? [place.id] : [])];
+          if (!wanted.some((id) => !found.has(id) && relevant.has(id))) break;
+        }
+      } while (live ? !!token : offset < total);
+      const place = fresh ? null : (ui.route === "files" ? filesPlace.save() : null) ?? anchor ?? (overlayPlace?.context === context ? overlayPlace.anchor : null);
+      drive.entries = entries;
+      drive.total = total;
+      drive.offset = offset;
+      drive.nextPageToken = token;
+      drive.live = live;
+      if (place) {
+        if (ui.route === "files") filesPlace.restore(place);
+        else if (overlayPlace?.context === context) overlayPlace.changed = true;
+      }
+      if (snapshot && visible && current() && serial === listSerial && recentOnScreen.value && document.visibilityState === "visible") {
+        try {
+          await DriveService.AcknowledgeRecent(account, snapshot.through);
+        } catch {
+          // Keep the badge until the acknowledgement can be saved.
+        } finally {
+          if (current() && serial === listSerial) await readRecentUnread(account, true);
+        }
+      }
+      return current() && serial === listSerial;
+    } finally {
+      if (version === recentRefreshVersion && context === listContextVersion && serial === listSerial) drive.listLoading = false;
+    }
+  };
+  const promise = work();
+  recentRefreshPromise = promise;
+  void promise.finally(() => { if (recentRefreshPromise === promise) recentRefreshPromise = null; });
+  return promise;
+}
+
 
 /**
  * reload fetches the first page of the current view. `fresh` is for
@@ -2525,6 +2677,8 @@ let listSerial = 0;
  * A plain refresh keeps the rows and only dims them.
  */
 export async function reload(fresh = false): Promise<boolean> {
+  recentRefreshVersion++;
+  recentRefreshPromise = null;
   const serial = ++listSerial;
   if (fresh) {
     drive.entries = [];
@@ -2533,11 +2687,24 @@ export async function reload(fresh = false): Promise<boolean> {
     drive.offset = 0;
   }
   drive.listLoading = true;
+  drive.listError = false;
+  if (ui.view === "recent" && !indexReady.value) {
+    drive.entries = [];
+    drive.total = -1;
+    drive.offset = 0;
+    drive.nextPageToken = "";
+    drive.listLoading = false;
+    return false;
+  }
   try {
     const page = await run(t("加载列表"), () => DriveService.List(listRequest(0, "")));
     // A slower answer for a folder the user already left must not replace
     // the one they are looking at.
-    if (serial !== listSerial || !page) return false;
+    if (serial !== listSerial) return false;
+    if (!page) {
+      drive.listError = true;
+      return false;
+    }
     drive.entries = page.entries ?? [];
     drive.total = page.total;
     drive.offset = page.offset + drive.entries.length;
@@ -2550,23 +2717,48 @@ export async function reload(fresh = false): Promise<boolean> {
 }
 
 /** Whether another page exists for the current view. */
-export const hasMore = computed(() => (drive.live ? !!drive.nextPageToken : drive.offset < drive.total));
+export const hasMore = computed(() => !drive.listError && !(ui.view === "recent" && !indexReady.value) && (drive.live ? !!drive.nextPageToken : drive.offset < drive.total));
 
-export async function loadMore() {
-  if (!hasMore.value || drive.loadingMore) return;
-  const serial = listSerial;
+export function loadMore(): Promise<void> {
+  if (!hasMore.value || drive.loadingMore) return Promise.resolve();
+  const context = listContextVersion;
+  const refresh = recentRefreshPromise;
+  const initialSerial = listSerial;
   drive.loadingMore = true;
-  try {
-    const page = await run(t("加载列表"), () => DriveService.List(listRequest(drive.offset, drive.nextPageToken)));
-    if (serial !== listSerial || !page) return;
-    const rows = page.entries ?? [];
-    drive.entries = [...drive.entries, ...rows];
-    drive.total = page.total;
-    drive.offset = page.offset + rows.length;
-    drive.nextPageToken = page.nextPageToken;
-  } finally {
-    drive.loadingMore = false;
-  }
+  const work = async () => {
+    try {
+      let waiting = refresh;
+      while (waiting) {
+        const completed = await waiting;
+        if (context !== listContextVersion) return;
+        if (recentRefreshPromise && recentRefreshPromise !== waiting) {
+          waiting = recentRefreshPromise;
+          continue;
+        }
+        if (!completed) return;
+        break;
+      }
+      if (context !== listContextVersion || (!refresh && initialSerial !== listSerial) || !hasMore.value) return;
+      const serial = listSerial;
+      moreFetching = true;
+      const page = await run(t("加载列表"), () => DriveService.List(listRequest(drive.offset, drive.nextPageToken)));
+      if (serial !== listSerial || context !== listContextVersion || !page) return;
+      const rows = page.entries ?? [];
+      drive.entries = [...drive.entries, ...rows];
+      drive.total = page.total;
+      drive.offset = page.offset + rows.length;
+      drive.nextPageToken = page.nextPageToken;
+    } finally {
+      if (pendingMore === promise) {
+        moreFetching = false;
+        pendingMore = null;
+        drive.loadingMore = false;
+      }
+    }
+  };
+  const promise = work();
+  pendingMore = promise;
+  return promise;
 }
 
 /**
@@ -2608,7 +2800,8 @@ export async function refresh() {
     await loadMediaLibrary(currentId.value);
     return;
   }
-  await reload(false);
+  if (ui.view === "recent" && !localSearchShown.value) await refreshRecentPage();
+  else await reload(false);
   if (localSearchShown.value) await runLocalSearch();
 }
 
@@ -2641,10 +2834,16 @@ export async function loadIndexProgress() {
   const account = accountKey();
   const progress = await DriveService.IndexProgress().catch(() => null);
   if (!progress || account !== accountKey()) return;
+  const previousView = listRequest(0, "").view;
   drive.indexProgress = progress;
   accountPhases.set(progress.account, progress.phase);
   wasReady = progress.ready;
   lastPhase = "";
+  if (progress.ready && ui.view === "recent" && ui.route === "files" && (drive.total < 0 || drive.live) && !drive.listLoading) await refreshRecentPage();
+  else {
+    if (progress.ready && previousView !== listRequest(0, "").view && !localSearchShown.value && !(ui.view === "all" && ui.scope === "accounts")) await reload(false);
+    if (progress.ready && currentId.value) void readRecentUnread(currentId.value);
+  }
 }
 
 let wasReady = false;
@@ -2663,6 +2862,7 @@ function applyIndexProgress(progress: IndexProgress) {
   if (ui.view === "all" && ui.scope === "accounts" && accountPassDone) aggregateRefresh.value++;
   if (progress.account !== currentId.value || !drive.status?.configured) return;
   drive.indexProgress = progress;
+  if (!progress.ready && ui.view === "recent" && ui.route === "files") void reload(true);
   const becameReady = progress.ready && !wasReady;
   wasReady = progress.ready;
   // A pass that just finished is when the split of the storage by kind can
@@ -2671,11 +2871,28 @@ function applyIndexProgress(progress: IndexProgress) {
   lastPhase = progress.phase;
   if (passDone) refreshQuotaSoon();
   if (becameReady) {
-    // First full walk done: swap the live page for the indexed one.
-    if (!(ui.view === "all" && ui.scope === "accounts")) void reload(false);
+    refreshPending = false;
+    if (ui.view === "recent") {
+      if (recentListAvailable() && !localSearchShown.value) void refreshRecentPage();
+      else void readRecentUnread(progress.account);
+    } else {
+      if (!(ui.view === "all" && ui.scope === "accounts")) void reload(false);
+      void readRecentUnread(progress.account);
+    }
   } else if (progress.phase === "idle" && refreshPending && progress.ready) {
     refreshPending = false;
-    void reload(false).then(pickPending);
+    if (ui.view === "recent") {
+      if (recentListAvailable() && !localSearchShown.value) void refreshRecentPage().then(pickPending);
+      else void readRecentUnread(progress.account);
+    } else {
+      void reload(false).then(pickPending);
+      void readRecentUnread(progress.account);
+    }
+  } else if (passDone && !progress.error) {
+    if (ui.view === "recent" && recentListAvailable() && !localSearchShown.value) void refreshRecentPage();
+    else void readRecentUnread(progress.account);
+  } else if (progress.phase === "idle" && progress.ready && !progress.error) {
+    void readRecentUnread(progress.account);
   }
 }
 
@@ -2683,7 +2900,9 @@ export async function openView(view: LibraryView) {
   const fromSearch = !!savedHistory.id || localSearch.force || (ui.route === "files" && localSearchShown.value);
   if (!leaveSavedHistory(() => void openView(view))) return;
   if (view === ui.view && !fromSearch) {
+    const returning = ui.route !== "files";
     ui.route = "files";
+    if (view === "recent" && returning) await refreshRecentPage();
     return;
   }
   clearTimeout(queryTimer);
@@ -2698,6 +2917,7 @@ export async function openView(view: LibraryView) {
   void nextTick(() => (restoring = false));
   clearSelection();
   if (view === "all" && ui.scope === "accounts") clearDriveList();
+  else if (view === "recent" && indexReady.value) await refreshRecentPage(true);
   else await reload(true);
 }
 
@@ -2747,8 +2967,11 @@ export const currentFolderName = computed(() =>
 // Category, sort and search are the backend's job once the index answers.
 // Before that the server still gets the sort (it honours order), while the
 // category and the query are applied to the fetched page by `visible`.
-watch([() => ui.category, () => ui.sortKey, () => ui.sortAsc], () => {
-  if (drive.status?.configured && !restoring && !(ui.view === "all" && ui.scope === "accounts")) void reload(false);
+watch([() => ui.category, () => ui.sortKey, () => ui.sortAsc], ([category], [previousCategory]) => {
+  if (!drive.status?.configured || restoring || (ui.view === "all" && ui.scope === "accounts")) return;
+  if (category !== previousCategory && recentOnScreen.value && indexReady.value && document.visibilityState === "visible" && !enteringAccount && (previousCategory !== "all" || !!recentRefreshPromise)) return;
+  if (ui.view === "recent" && ui.route === "files" && indexReady.value && !localSearchShown.value) void refreshRecentPage();
+  else void reload(false);
 });
 
 // The sort is a preference (Settings · General), so it outlives the session.
@@ -2761,10 +2984,16 @@ watch(
 // (FilesSearch answers them from the index, see below).
 let queryTimer: number | undefined;
 watch(listQuery, () => {
-  if (!drive.status?.configured || !indexReady.value || restoring || (ui.view === "all" && ui.scope === "accounts")) return;
   clearTimeout(queryTimer);
+  if (!drive.status?.configured || !indexReady.value || restoring || (ui.view === "all" && ui.scope === "accounts")) return;
+  const serial = listSerial;
+  const context = listContextVersion;
+  const version = recentRefreshVersion;
   queryTimer = setTimeout(() => {
-    void reload(false);
+    if (serial !== listSerial || context !== listContextVersion) return;
+    if (ui.view === "recent" && ui.route === "files" && !localSearchShown.value) {
+      if (version === recentRefreshVersion && !recentRefreshPromise) void refreshRecentPage();
+    } else void reload(false);
   }, 250);
 });
 
@@ -2789,6 +3018,83 @@ export const localSearch = reactive({
   range: null as { account: string; ids?: string[]; folderId?: string; under: string } | null,
   force: false,
 });
+
+watch(() => {
+  const request = listRequest(0, "");
+  const query = indexReady.value || ui.view === "recent";
+  if (!query) request.query = "";
+  return JSON.stringify([currentId.value, accounts.switching, ui.scope, request, localSearchShown.value && (ui.view === "recent" || !!request.query)]);
+}, () => {
+  overlayPlace = null;
+  listContextVersion++;
+  recentReadSerial++;
+  listSerial++;
+  recentRefreshVersion++;
+  recentRefreshPromise = null;
+  pendingMore = null;
+  moreFetching = false;
+  drive.listLoading = false;
+  drive.loadingMore = false;
+}, { flush: "sync" });
+
+watch(() => ui.route, (route, previous) => {
+  const wasAvailable = previous === "files" || previous === "viewer" || previous === "player";
+  if (!wasAvailable || ui.view !== "recent" || recentListAvailable()) return;
+  recentReadSerial++;
+  listSerial++;
+  recentRefreshVersion++;
+  recentRefreshPromise = null;
+  pendingMore = null;
+  moreFetching = false;
+  drive.listLoading = false;
+  drive.loadingMore = false;
+}, { flush: "sync" });
+
+watch(() => ui.route, (route, previous) => {
+  if (route === "files" && (previous === "viewer" || previous === "player") && overlayPlace?.changed) {
+    const saved = overlayPlace;
+    void nextTick(() => {
+      if (overlayPlace === saved && saved.context === listContextVersion && ui.route === "files") filesPlace.restore(saved.anchor);
+      if (overlayPlace === saved) overlayPlace = null;
+    });
+  } else if (route !== "files" && route !== "viewer" && route !== "player") {
+    overlayPlace = null;
+  }
+}, { flush: "sync" });
+
+let advancedList: { account: string; view: LibraryView } | null = null;
+watch(localSearchShown, (shown) => {
+  if (shown) advancedList = { account: currentId.value, view: ui.view };
+}, { flush: "sync" });
+
+watch(localSearchShown, (shown, was) => {
+  if (shown || !was || advancedList?.account !== currentId.value || advancedList.view !== ui.view || !listQuery.value || !indexReady.value || restoring || enteringAccount || !drive.status?.configured || accounts.switching || (ui.view === "all" && ui.scope === "accounts")) return;
+  clearTimeout(queryTimer);
+  if (ui.view === "recent") {
+    if (recentListAvailable()) void refreshRecentPage();
+  } else void reload(false);
+});
+
+
+
+
+watch(indexReady, (ready) => {
+  if (ready || ui.view !== "recent") return;
+  listContextVersion++;
+  recentReadSerial++;
+  listSerial++;
+  recentRefreshVersion++;
+  recentRefreshPromise = null;
+  pendingMore = null;
+  moreFetching = false;
+  drive.listLoading = false;
+  drive.loadingMore = false;
+}, { flush: "sync" });
+
+watch(recentOnScreen, (on, was) => {
+  if (on && !was && indexReady.value && document.visibilityState === "visible" && !restoring && !enteringAccount) void refreshRecentPage();
+});
+
 
 watch([videoWorksShown, () => ui.route], ([shown, route]) => {
   if (!shown || route !== "files") cancelMediaLibraryLoad();
@@ -3425,8 +3731,6 @@ export function setPanelOpen(open: boolean) {
   localStorage.setItem("pkp.panel", open ? "1" : "0");
 }
 
-// The width under which the files and the column take turns.
-const workspaceQuery = window.matchMedia(WORKSPACE_QUERY);
 
 /**
  * showInfo is View Info and ⌘/Ctrl-I: the column comes back if it was put
@@ -7940,6 +8244,7 @@ export async function openComic(entry: Entry) {
 
 export async function openViewer(entry: Entry, siblings?: Entry[]): Promise<boolean> {
   if (entry.folder) return false;
+  captureRecentOverlayPlace();
   const account = currentId.value;
   const newFolder = !viewer.entry || viewer.folderId !== entry.parentId;
   if (ui.route !== "viewer") {
@@ -8070,6 +8375,7 @@ export function restoreViewer(request: ViewerReturnRequest): Promise<unknown> {
       if (currentId.value !== request.account || accounts.switching || drive.status?.needsPassword) return;
       if (player.presentation === "immersive") collapsePlayer();
       if (viewer.entry) closeViewer();
+      captureRecentOverlayPlace();
       viewer.returnRoute = ui.route;
       viewer.openedId = request.state.entry.id;
       ui.workspace = "files";
@@ -9497,6 +9803,7 @@ function playSource(entry: Entry): string {
 }
 
 function showImmersive() {
+  captureRecentOverlayPlace();
   if (ui.route !== "player") player.returnRoute = ui.route;
   player.presentation = "immersive";
   ui.route = "player";
@@ -9903,6 +10210,9 @@ export async function bootstrap() {
       if (!player.state.eof) eofHandled = false;
     });
     Events.On(IndexProgressEvent, (event: { data: IndexProgress }) => applyIndexProgress(event.data));
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && recentOnScreen.value && indexReady.value) void refreshRecentPage();
+    });
     Events.On(UploadStateEvent, (event: { data: UploadTask }) => applyUpload(event.data));
     Events.On(DownloadStateEvent, (event: { data: DownloadTask }) => applyDownload(event.data));
     // The separate player window: requests from its page, its closing, and

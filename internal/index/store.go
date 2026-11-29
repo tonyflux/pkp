@@ -91,7 +91,7 @@ type Query struct {
 	ParentID string // ScopeFolder only; "" = root
 	Needle   string // ScopeSearch (required) and ScopeFiles; case-insensitive substring of the name
 	Category string // "" | "video" | "image" | "document" | "audio" | "other" (every file none of the others takes; folders count here in ScopeFolder)
-	Sort     string // "modified" | "name" | "size"
+	Sort     string // "modified" | "created" | "name" | "size"
 	Asc      bool
 	Offset   int
 	Limit    int // clamped to maxLimit; <= 0 means maxLimit
@@ -99,6 +99,14 @@ type Query struct {
 
 // Store is the SQLite-backed index.
 type Store struct{ db *sql.DB }
+
+// Split whole seconds from the fraction: SQLite's date functions round to
+// milliseconds, while the server may supply finer precision and offsets.
+const createdSecond = `CAST(strftime('%s', substr(created_time, 1, 19) || CASE
+  WHEN instr(created_time, '+') > 0 THEN substr(created_time, instr(created_time, '+'))
+  WHEN instr(substr(created_time, 20), '-') > 0 THEN substr(created_time, 19 + instr(substr(created_time, 20), '-'))
+  ELSE 'Z' END) AS INTEGER)`
+const createdFraction = `CASE WHEN substr(created_time, 20, 1) = '.' THEN CAST('0' || substr(created_time, 20) AS REAL) ELSE 0 END`
 
 const schema = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -116,9 +124,18 @@ CREATE INDEX IF NOT EXISTS files_starred ON files(starred) WHERE starred = 1;
 CREATE INDEX IF NOT EXISTS files_trashed ON files(trashed) WHERE trashed = 1;
 CREATE INDEX IF NOT EXISTS files_name ON files(name_lower);
 CREATE INDEX IF NOT EXISTS files_modified ON files(modified_time, id);
+CREATE INDEX IF NOT EXISTS files_created ON files(` + createdSecond + ` DESC, ` + createdFraction + ` DESC, id) WHERE trashed = 0;
 CREATE INDEX IF NOT EXISTS files_size ON files(size, id);
 CREATE INDEX IF NOT EXISTS files_library ON files(id) WHERE trashed = 0 AND kind != 'drive#folder' AND category = 'video' AND phase = 'PHASE_TYPE_COMPLETE';
 CREATE TABLE IF NOT EXISTS walk_seen (id TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS rebuild_baseline (id TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS recent_unread (seq INTEGER PRIMARY KEY AUTOINCREMENT, file_id TEXT NOT NULL UNIQUE);
+CREATE TRIGGER IF NOT EXISTS recent_deleted AFTER DELETE ON files
+WHEN NOT EXISTS (SELECT 1 FROM meta WHERE key = 'recent_clearing')
+BEGIN DELETE FROM recent_unread WHERE file_id = old.id; END;
+CREATE TRIGGER IF NOT EXISTS recent_trashed AFTER UPDATE ON files
+WHEN new.trashed != 0 OR new.kind = 'drive#folder'
+BEGIN DELETE FROM recent_unread WHERE file_id = new.id; END;
 `
 
 // Open creates or opens the index at path. A schema mismatch rebuilds the
@@ -256,6 +273,16 @@ func (s *Store) upsert(rows []Row, seen bool) error {
 		return fmt.Errorf("index: upsert: %w", err)
 	}
 	defer stmt.Close()
+	unread, err := tx.Prepare(`INSERT OR IGNORE INTO recent_unread(file_id)
+		SELECT ? WHERE ? != ? AND ? = 0
+		AND (EXISTS (SELECT 1 FROM meta WHERE key = 'full_at' AND value != '')
+		 OR EXISTS (SELECT 1 FROM meta WHERE key = 'rebuild_ready'))
+		AND NOT EXISTS (SELECT 1 FROM files WHERE id = ?)
+		AND NOT EXISTS (SELECT 1 FROM rebuild_baseline WHERE id = ?)`)
+	if err != nil {
+		return fmt.Errorf("index: upsert: %w", err)
+	}
+	defer unread.Close()
 	var mark *sql.Stmt
 	if seen {
 		if mark, err = tx.Prepare("INSERT OR IGNORE INTO walk_seen(id) VALUES(?)"); err != nil {
@@ -264,6 +291,9 @@ func (s *Store) upsert(rows []Row, seen bool) error {
 		defer mark.Close()
 	}
 	for _, r := range rows {
+		if _, err := unread.Exec(r.ID, r.Kind, KindFolder, r.Trashed, r.ID, r.ID); err != nil {
+			return fmt.Errorf("index: upsert %s: %w", r.ID, err)
+		}
 		if _, err := stmt.Exec(
 			r.ID, r.ParentID, r.Kind, r.Name, strings.ToLower(r.Name), r.MimeType, r.FileExtension, r.Size,
 			r.Starred, r.Trashed, r.DeleteTime, r.Phase, r.CreatedTime, r.ModifiedTime, r.ThumbnailLink, r.Hash, r.FolderType, r.Category,
@@ -278,6 +308,27 @@ func (s *Store) upsert(rows []Row, seen bool) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("index: upsert: %w", err)
+	}
+	return nil
+}
+
+// RecentUnread returns the count and greatest sequence of currently live unread files.
+func (s *Store) RecentUnread() (int, int64, error) {
+	var count int
+	var through int64
+	err := s.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(r.seq), 0)
+		FROM recent_unread r JOIN files f ON f.id = r.file_id
+		WHERE f.trashed = 0 AND f.kind != ?`, KindFolder).Scan(&count, &through)
+	if err != nil {
+		return 0, 0, fmt.Errorf("index: recent unread: %w", err)
+	}
+	return count, through, nil
+}
+
+// AcknowledgeRecent removes only unread entries included in a prior snapshot.
+func (s *Store) AcknowledgeRecent(through int64) error {
+	if _, err := s.db.Exec("DELETE FROM recent_unread WHERE seq <= ?", through); err != nil {
+		return fmt.Errorf("index: acknowledge recent: %w", err)
 	}
 	return nil
 }
@@ -384,6 +435,35 @@ func (s *Store) DeleteTree(ids []string) (int, error) {
 	return total, nil
 }
 
+// startRebuild preserves the first ready index's identities across retries.
+func (s *Store) startRebuild() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("index: start rebuild: %w", err)
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`INSERT OR IGNORE INTO rebuild_baseline(id)
+		 SELECT id FROM files WHERE EXISTS (SELECT 1 FROM meta WHERE key = 'full_at' AND value != '')
+		 AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'rebuild')`,
+		`INSERT OR IGNORE INTO meta(key, value)
+		 SELECT 'rebuild_ready', '1' WHERE EXISTS (SELECT 1 FROM meta WHERE key = 'full_at' AND value != '')
+		 AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'rebuild')`,
+		"INSERT OR IGNORE INTO meta(key, value) VALUES('rebuild', '1')",
+		"DELETE FROM walk_seen",
+		"DELETE FROM meta WHERE key = 'full_at'",
+		"DELETE FROM meta WHERE key = 'walk'",
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return fmt.Errorf("index: start rebuild: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("index: start rebuild: %w", err)
+	}
+	return nil
+}
+
 // BeginWalk starts a full walk's record of what it saw from nothing.
 func (s *Store) BeginWalk() error {
 	if _, err := s.db.Exec("DELETE FROM walk_seen"); err != nil {
@@ -416,8 +496,15 @@ func (s *Store) FinishWalk(fullAt string) (int, error) {
 		return 0, fmt.Errorf("index: finish walk: %w", err)
 	}
 	gone, _ := res.RowsAffected()
+	if _, err := tx.Exec(`DELETE FROM recent_unread WHERE file_id NOT IN
+		(SELECT id FROM files WHERE trashed = 0 AND kind != 'drive#folder')`); err != nil {
+		return 0, fmt.Errorf("index: finish walk: %w", err)
+	}
 	for _, q := range []string{
 		"DELETE FROM walk_seen",
+		"DELETE FROM rebuild_baseline",
+		"DELETE FROM meta WHERE key = 'rebuild'",
+		"DELETE FROM meta WHERE key = 'rebuild_ready'",
 		"DELETE FROM meta WHERE key = '" + MetaWalk + "'",
 	} {
 		if _, err := tx.Exec(q); err != nil {
@@ -457,12 +544,19 @@ func (s *Store) idsNotIn(selectIDs string, keep map[string]struct{}) ([]string, 
 }
 
 // Clear empties the files table and forgets the walk state, a full walk
-// under way included; the schema and account markers stay. Only a schema
-// upgrade, an account change and Rebuild call it: a cleared index makes the
-// drive look empty until the next full walk completes.
+// under way included; the schema and account markers stay. A cleared index
+// makes the drive look empty until the next full walk completes.
 func (s *Store) Clear() error {
-	_, err := s.db.Exec("DELETE FROM files; DELETE FROM walk_seen; DELETE FROM meta WHERE key IN ('cursor', 'destroy', 'full_at', 'synced_at', 'walk')")
+	tx, err := s.db.Begin()
 	if err != nil {
+		return fmt.Errorf("index: clear: %w", err)
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec("INSERT INTO meta(key, value) VALUES('recent_clearing', '1'); DELETE FROM files; DELETE FROM walk_seen; DELETE FROM rebuild_baseline; DELETE FROM meta WHERE key IN ('cursor', 'destroy', 'full_at', 'synced_at', 'walk', 'rebuild', 'rebuild_ready', 'recent_clearing')")
+	if err != nil {
+		return fmt.Errorf("index: clear: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("index: clear: %w", err)
 	}
 	return nil
@@ -612,6 +706,55 @@ func escapeLike(needle string) string {
 	return r.Replace(needle)
 }
 
+func categoryFilter(category string) (string, []any) {
+	switch category {
+	case "", "all":
+		return "", nil
+	case "other":
+		return "category NOT IN ('video', 'image', 'document', 'audio')", nil
+	default:
+		return "category = ?", []any{category}
+	}
+}
+
+// RelevantFileIDs returns the IDs still matching a whole-drive file listing.
+func (s *Store) RelevantFileIDs(ids []string, category, needle string) ([]string, error) {
+	if len(ids) == 0 {
+		return []string{}, nil
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return nil, fmt.Errorf("index: encode file ids: %w", err)
+	}
+	where := []string{"trashed = 0", "kind != ?", "id IN (SELECT value FROM json_each(?))"}
+	args := []any{KindFolder, string(encoded)}
+	if needle = strings.TrimSpace(needle); needle != "" {
+		where = append(where, `name_lower LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+escapeLike(strings.ToLower(needle))+"%")
+	}
+	if filter, values := categoryFilter(category); filter != "" {
+		where = append(where, filter)
+		args = append(args, values...)
+	}
+	rows, err := s.db.Query("SELECT id FROM files WHERE "+strings.Join(where, " AND "), args...)
+	if err != nil {
+		return nil, fmt.Errorf("index: relevant files: %w", err)
+	}
+	defer rows.Close()
+	out := make([]string, 0, len(ids))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("index: relevant file: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("index: relevant files: %w", err)
+	}
+	return out, nil
+}
+
 // Query returns one page and the total number of rows matching the same
 // conditions. Folders always precede files because the UI renders them as
 // two sections and pagination must finish one before starting the other.
@@ -642,13 +785,9 @@ func (s *Store) Query(q Query) ([]Row, int, error) {
 	default:
 		return nil, 0, fmt.Errorf("index: unknown scope %q", q.Scope)
 	}
-	switch q.Category {
-	case "":
-	case "other":
-		where = append(where, "category NOT IN ('video', 'image', 'document', 'audio')")
-	default:
-		where = append(where, "category = ?")
-		args = append(args, q.Category)
+	if filter, values := categoryFilter(q.Category); filter != "" {
+		where = append(where, filter)
+		args = append(args, values...)
 	}
 	cond := " WHERE " + strings.Join(where, " AND ")
 
@@ -669,10 +808,15 @@ func (s *Store) Query(q Query) ([]Row, int, error) {
 		key = "name_lower"
 	case "size":
 		key = "size"
+	case "created":
+		key = createdSecond
 	}
 	dir := "DESC"
 	if q.Asc {
 		dir = "ASC"
+	}
+	if q.Sort == "created" {
+		key += " " + dir + ", " + createdFraction
 	}
 	limit := q.Limit
 	if limit <= 0 || limit > maxLimit {

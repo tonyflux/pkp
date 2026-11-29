@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -308,6 +309,140 @@ func TestRebuildClearsThenWalks(t *testing.T) {
 	}
 	if !s.Progress().Ready {
 		t.Error("rebuild completes a full walk")
+	}
+}
+
+func TestRebuildPreservesUnreadAcrossFailureAndRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rebuild.sqlite")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { store.Close() }()
+	lister := &fakeLister{pages: map[string]*drive.FileList{
+		"":       {Files: []drive.File{df("old", "", "old", false)}, SyncTime: "T1"},
+		"trash:": {},
+	}, errs: map[string]error{}}
+	s := NewSyncer(store, lister, rowOf, nil, quiet())
+	if err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) int64 {
+		t.Helper()
+		count, through, err := store.RecentUnread()
+		if err != nil || count != want {
+			t.Fatalf("unread = %d, %d, %v; want %d", count, through, err, want)
+		}
+		return through
+	}
+	check(0)
+	if err := store.Upsert([]Row{rowOf(df("prior", "", "prior", false))}); err != nil {
+		t.Fatal(err)
+	}
+	before := check(1)
+	if err := store.Upsert([]Row{rowOf(df("prior2", "", "prior2", false))}); err != nil {
+		t.Fatal(err)
+	}
+	lister.pages[""] = &drive.FileList{Files: []drive.File{
+		df("old", "", "old", false), df("prior", "", "prior", false), df("prior2", "", "prior2", false), df("pending", "", "pending", false),
+	}, NextPageToken: "p2", SyncTime: "T2"}
+	lister.errs["p2"] = errors.New("offline")
+	if err := s.Rebuild(context.Background()); err == nil {
+		t.Fatal("expected interrupted rebuild")
+	}
+	if s.Ready() || s.Progress().Ready {
+		t.Fatal("interrupted rebuild must not be ready")
+	}
+	check(3)
+	if err := store.AcknowledgeRecent(before); err != nil {
+		t.Fatal(err)
+	}
+	check(2)
+	// A restart must not promote newly seen files into the original baseline.
+	if err := store.Delete([]string{"old"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.Rebuild(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled rebuild: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = NewSyncer(store, lister, rowOf, nil, quiet())
+	delete(lister.errs, "p2")
+	lister.pages["p2"] = &drive.FileList{Files: []drive.File{
+		df("later", "", "later", false), df("trash", "", "trash", true),
+	}, SyncTime: "T3"}
+	lister.pages["trash:"] = &drive.FileList{Files: []drive.File{df("trash", "", "trash", true)}}
+	if err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Ready() {
+		t.Fatal("completed rebuild must be ready")
+	}
+	check(3)
+	if err := store.Delete([]string{"pending"}); err != nil {
+		t.Fatal(err)
+	}
+	check(2)
+	trashed := true
+	if err := store.Patch("later", Patch{Trashed: &trashed}); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+}
+
+func TestRebuildResumesCheckpointAndClearDiscardsBaseline(t *testing.T) {
+	lister := &fakeLister{pages: map[string]*drive.FileList{
+		"":       {Files: []drive.File{df("old", "", "old", false)}, SyncTime: "T1"},
+		"trash:": {},
+	}, errs: map[string]error{}}
+	s, store, _ := newSyncer(t, lister)
+	if err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lister.pages[""] = &drive.FileList{Files: []drive.File{df("old", "", "old", false), df("new1", "", "new1", false)}, NextPageToken: "p2", SyncTime: "T2"}
+	lister.errs["p2"] = errors.New("offline")
+	if err := s.Rebuild(context.Background()); err == nil {
+		t.Fatal("expected interrupted rebuild")
+	}
+	delete(lister.errs, "p2")
+	lister.pages["p2"] = &drive.FileList{Files: []drive.File{df("new2", "", "new2", false)}, SyncTime: "T3"}
+	if err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if count, _, err := store.RecentUnread(); err != nil || count != 2 {
+		t.Fatalf("resumed unread = %d, %v; want 2", count, err)
+	}
+	if _, ok, err := store.Get("old"); err != nil || !ok {
+		t.Fatalf("checkpoint lost old row: %v, %v", ok, err)
+	}
+	if err := s.store.startRebuild(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.BeginWalk(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertWalk([]Row{rowOf(df("old", "", "old", false))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.FinishWalk("ready"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Upsert([]Row{rowOf(df("new2", "", "new2", false))}); err != nil {
+		t.Fatal(err)
+	}
+	if count, _, err := store.RecentUnread(); err != nil || count != 1 {
+		t.Fatalf("after clear unread = %d, %v; want 1", count, err)
 	}
 }
 

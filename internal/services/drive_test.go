@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -180,6 +182,143 @@ func TestFilesViewLiveWalksTheTreeWithoutFolders(t *testing.T) {
 	}
 	if queries[0].Get("parent_id") != "*" || !strings.Contains(queries[0].Get("filters"), `"trashed":{"eq":false}`) {
 		t.Errorf("first request = %v, want the live whole tree", queries[0])
+	}
+}
+
+func TestRecentWaitsForTheIndex(t *testing.T) {
+	var requests atomic.Int64
+	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if !authAndTokenRoutes(w, r) {
+			requests.Add(1)
+			io.WriteString(w, `{"files":[]}`)
+		}
+	})
+	if _, err := svc.List(ListRequest{View: "recent"}); !errors.Is(err, errIndexNotReady) {
+		t.Fatalf("recent before indexing: %v, want errIndexNotReady", err)
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("recent made %d requests without an index", requests.Load())
+	}
+}
+
+func TestRecentUnreadAccountsAndSnapshot(t *testing.T) {
+	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if !authAndTokenRoutes(w, r) {
+			io.WriteString(w, `{"files":[]}`)
+		}
+	})
+	a := svc.current
+	if _, err := svc.RecentUnread(a.key); !errors.Is(err, errIndexNotReady) {
+		t.Fatalf("unready: %v", err)
+	}
+	if err := svc.AcknowledgeRecent(a.key, 0); !errors.Is(err, errIndexNotReady) {
+		t.Fatalf("unready ack: %v", err)
+	}
+	if err := a.index().store.SetMeta(index.MetaFullAt, "ready"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.index().store.Upsert([]index.Row{{ID: "one", Kind: drive.KindFile}}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := svc.RecentUnread(a.key)
+	if err != nil || snapshot.Count != 1 || snapshot.Through == 0 {
+		t.Fatalf("snapshot: %+v, %v", snapshot, err)
+	}
+	b := seedSession(t, svc, "other@example.com")
+	if err := b.index().store.SetMeta(index.MetaFullAt, "ready"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.index().store.Upsert([]index.Row{{ID: "other", Kind: drive.KindFile}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.index().store.Upsert([]index.Row{{ID: "two", Kind: drive.KindFile}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AcknowledgeRecent(a.key, snapshot.Through); err != nil {
+		t.Fatal(err)
+	}
+	for _, account := range []string{a.key, b.key, ""} {
+		got, err := svc.RecentUnread(account)
+		if err != nil || got.Count != 1 {
+			t.Fatalf("account %q: %+v, %v", account, got, err)
+		}
+	}
+}
+
+func TestRecentIndexedSortFilterAndPagination(t *testing.T) {
+	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if !authAndTokenRoutes(w, r) {
+			t.Errorf("unexpected server request: %s", r.URL)
+		}
+	})
+	s := activeIndex(svc)
+	rows := []index.Row{
+		{ID: "dir", Kind: drive.KindFolder, Name: "Folder", CreatedTime: "2030-01-01T00:00:00Z"},
+		{ID: "deleted", Kind: drive.KindFile, Name: "clip deleted", Category: "video", Trashed: true, CreatedTime: "2030-01-01T00:00:00Z"},
+		{ID: "new", ParentID: "dir", Kind: drive.KindFile, Name: "clip new", Category: "video", CreatedTime: "2026-01-01T10:00:00.123456789-05:00", ModifiedTime: "2020-01-01T00:00:00Z"},
+		{ID: "tie-a", Kind: drive.KindFile, Name: "clip a", Category: "video", CreatedTime: "2026-01-01T16:00:00+01:00", ModifiedTime: "2030-01-01T00:00:00Z"},
+		{ID: "tie-b", Kind: drive.KindFile, Name: "clip b", Category: "video", CreatedTime: "2026-01-01T15:00:00Z"},
+		{ID: "doc", Kind: drive.KindFile, Name: "clip doc", Category: "document", CreatedTime: "2026-01-01T14:00:00Z"},
+		{ID: "missing", Kind: drive.KindFile, Name: "missing", Category: "video"},
+	}
+	if err := s.store.Upsert(rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.SetMeta(index.MetaFullAt, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	page, err := svc.List(ListRequest{View: "recent", Sort: "name", Asc: true})
+	if err != nil || page.Live || page.Total != 5 || len(page.Entries) != 5 {
+		t.Fatalf("recent page = %+v, err=%v", page, err)
+	}
+	for i, id := range []string{"new", "tie-a", "tie-b", "doc", "missing"} {
+		if page.Entries[i].ID != id {
+			t.Errorf("entry %d = %s, want %s", i, page.Entries[i].ID, id)
+		}
+	}
+	if page.Entries[0].CreatedTime != rows[2].CreatedTime || page.Entries[0].Path != "全部文件 / Folder" || page.Entries[4].CreatedTime != "" {
+		t.Errorf("entry details = %+v, %+v", page.Entries[0], page.Entries[4])
+	}
+	page, err = svc.List(ListRequest{View: "recent", Query: " CLIP ", Category: "video", Offset: 1, Sort: "size", Asc: true})
+	if err != nil || page.Total != 3 || len(page.Entries) != 2 || page.Entries[0].ID != "tie-a" || page.Entries[1].ID != "tie-b" {
+		t.Errorf("filtered page = %+v, err=%v", page, err)
+	}
+
+	matching, err := svc.RelevantRecentIDs("", []string{"new", "tie-a", "dir", "deleted", "doc", "missing"}, "video", " CLIP ")
+	slices.Sort(matching)
+	if err != nil || len(matching) != 2 || matching[0] != "new" || matching[1] != "tie-a" {
+		t.Errorf("matching recent IDs = %v, %v", matching, err)
+	}
+	matching, err = svc.RelevantRecentIDs("", []string{"missing", "doc", "dir"}, "other", "")
+	if err != nil || len(matching) != 0 {
+		t.Errorf("other recent IDs = %v, %v", matching, err)
+	}
+}
+
+func TestRecentIndexedPageBoundary(t *testing.T) {
+	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if !authAndTokenRoutes(w, r) {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+	})
+	s := activeIndex(svc)
+	rows := make([]index.Row, listPageSize+2)
+	for i := range rows {
+		rows[i] = index.Row{ID: fmt.Sprintf("%03d", i), Kind: drive.KindFile, CreatedTime: "2026-01-01T00:00:00Z"}
+	}
+	if err := s.store.Upsert(rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.SetMeta(index.MetaFullAt, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	first, err := svc.List(ListRequest{View: "recent"})
+	if err != nil || first.Total != len(rows) || len(first.Entries) != listPageSize || first.Entries[listPageSize-1].ID != "199" {
+		t.Fatalf("first page = %+v, err=%v", first, err)
+	}
+	second, err := svc.List(ListRequest{View: "recent", Offset: listPageSize})
+	if err != nil || second.Total != len(rows) || len(second.Entries) != 2 || second.Entries[0].ID != "200" || second.Entries[1].ID != "201" {
+		t.Fatalf("second page = %+v, err=%v", second, err)
 	}
 }
 
@@ -402,6 +541,14 @@ func TestFileDetailLiftsMediaFacts(t *testing.T) {
 	}
 	if detail.CreatedTime == "" || detail.Hash != "ABC" {
 		t.Errorf("created/hash = %q/%q", detail.CreatedTime, detail.Hash)
+	}
+	encoded, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(encoded, &payload); err != nil || payload["createdTime"] != "2026-10-01T10:00:00.000Z" {
+		t.Errorf("detail JSON = %s, err=%v", encoded, err)
 	}
 }
 

@@ -56,6 +56,7 @@ const ROUTE_LABELS: Partial<Record<Route, string>> = {
 const from = computed(() => {
   if (viewer.returnRoute !== "files") return t(ROUTE_LABELS[viewer.returnRoute] ?? N_("文件"));
   if (ui.query.trim()) return t("搜索结果");
+  if (ui.view === "recent") return t("最近添加");
   if (ui.view === "starred") return t("星标");
   if (ui.view === "trash") return t("回收站");
   if (wholeDrive.value) return t("整个云盘");

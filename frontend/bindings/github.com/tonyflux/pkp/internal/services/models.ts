@@ -230,6 +230,7 @@ export interface AISearchHit {
     "kind": string;
     "mimeType": string;
     "size": number;
+    "createdTime": string;
     "modifiedTime": string;
     "thumbnail": string;
     "folder": boolean;
@@ -260,7 +261,6 @@ export interface AISearchHit {
      * delete_time); "" for live ones. The recycle bin shows it as is.
      */
     "deleteTime": string;
-    "createdTime": string;
 
     /**
      * Position, Duration (seconds) and PlayedAt (RFC 3339 UTC) come from the
@@ -1206,6 +1206,7 @@ export interface Entry {
     "kind": string;
     "mimeType": string;
     "size": number;
+    "createdTime": string;
     "modifiedTime": string;
     "thumbnail": string;
     "folder": boolean;
@@ -1365,6 +1366,7 @@ export interface FileDetail {
     "kind": string;
     "mimeType": string;
     "size": number;
+    "createdTime": string;
     "modifiedTime": string;
     "thumbnail": string;
     "folder": boolean;
@@ -1401,7 +1403,6 @@ export interface FileDetail {
      * delete_time); "" for live ones. The recycle bin shows it as is.
      */
     "deleteTime": string;
-    "createdTime": string;
     "width": number;
     "height": number;
     "hash": string;
@@ -1650,7 +1651,7 @@ export interface ListPage {
  */
 export interface ListRequest {
     /**
-     * "all" | "starred" | "trash" | "search" | "files" (every file of the drive)
+     * "all" | "starred" | "trash" | "search" | "files" | "recent"
      */
     "view": string;
 
@@ -1660,7 +1661,7 @@ export interface ListRequest {
     "parentId": string;
 
     /**
-     * View == "search" (required) | "files"
+     * View == "search" (required) | "files" | "recent"
      */
     "query": string;
 
@@ -2643,6 +2644,14 @@ export interface RecentPlay {
 }
 
 /**
+ * RecentUnreadSnapshot describes the unread files in one index snapshot.
+ */
+export interface RecentUnreadSnapshot {
+    "count": number;
+    "through": number;
+}
+
+/**
  * RemoveProgress is the payload of EventRemoveProgress.
  */
 export interface RemoveProgress {
@@ -2737,6 +2746,7 @@ export interface ShareEntry {
     "kind": string;
     "mimeType": string;
     "size": number;
+    "createdTime": string;
     "modifiedTime": string;
     "thumbnail": string;
     "folder": boolean;

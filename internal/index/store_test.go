@@ -3,6 +3,7 @@ package index
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -262,6 +263,27 @@ func TestQueryFilesSpansTheDriveWithoutFolders(t *testing.T) {
 	got, _, _ = s.Query(Query{Scope: ScopeFiles, Needle: "CLIP", Sort: "size", Asc: true})
 	if !sameIDs(ids(got), "f1", "f2", "f4") {
 		t.Errorf("needle = %v", ids(got))
+	}
+	if err := s.Upsert([]Row{file("f6", "", `Budget 100%_2026`, 6)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		category, needle string
+		want             []string
+	}{
+		{"all", "clip", []string{"f1", "f2", "f4"}},
+		{"video", "deep clip", []string{"f2"}},
+		{"document", "clip", nil},
+		{"all", "%_", []string{"f6"}},
+	} {
+		found, err := s.RelevantFileIDs([]string{"f1", "f2", "f3", "f4", "f5", "f6", "d1", "absent"}, tc.category, tc.needle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(found)
+		if !sameIDs(found, tc.want...) {
+			t.Errorf("category %q needle %q: got %v, want %v", tc.category, tc.needle, found, tc.want)
+		}
 	}
 }
 
@@ -672,5 +694,105 @@ func TestFoldersAtAndNamed(t *testing.T) {
 	}
 	if got, _ := s.FoldersNamed("%", true, 10); len(got) != 0 {
 		t.Errorf("%% matched %v", ids(got))
+	}
+}
+
+func TestRecentUnreadLifecycle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recent.sqlite")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Close() }()
+	check := func(want int) int64 {
+		t.Helper()
+		count, through, err := s.RecentUnread()
+		if err != nil || count != want {
+			t.Fatalf("unread = %d, %d, %v; want %d", count, through, err, want)
+		}
+		return through
+	}
+	initial := []Row{file("old", "", "old", 0), folder("dir", "", "dir")}
+	if err := s.BeginWalk(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertWalk(initial); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishWalk("ready"); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	rows := make([]Row, 250)
+	for i := range rows {
+		rows[i] = file(fmt.Sprintf("new%d", i), "", "new", 0)
+	}
+	trash := file("trash", "", "trash", 0)
+	trash.Trashed = true
+	if err := s.Upsert(append(rows, initial[0], initial[1], trash)); err != nil {
+		t.Fatal(err)
+	}
+	through := check(250)
+	if err := s.Upsert([]Row{rows[0], file("later", "", "later", 0)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AcknowledgeRecent(through); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AcknowledgeRecent(through); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := s.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BeginWalk(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertWalk(append(initial, file("later", "", "later", 0), file("history", "", "history", 0))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishWalk("ready again"); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := s.Delete([]string{"later"}); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	if err := s.Upsert([]Row{file("new-trash", "", "x", 0)}); err != nil {
+		t.Fatal(err)
+	}
+	trashed := true
+	if err := s.Patch("new-trash", Patch{Trashed: &trashed}); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	trashed = false
+	if err := s.Patch("new-trash", Patch{Trashed: &trashed}); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	if err := s.Upsert([]Row{file("gone", "", "gone", 0)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete([]string{"gone"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Upsert([]Row{file("gone", "", "gone", 0)}); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	other := openTemp(t)
+	if count, _, err := other.RecentUnread(); err != nil || count != 0 {
+		t.Fatalf("other store unread = %d, %v", count, err)
 	}
 }
