@@ -8482,14 +8482,19 @@ export async function setDownloadThreads(n: number) {
 
 /** pickDownloadDir asks for the folder Download to Computer saves into, on this computer. */
 export async function pickDownloadDir() {
-  const path = await Dialogs.OpenFile({
+  const path = await run(t("选择下载位置"), () => Dialogs.OpenFile({
     Title: t("选择下载位置"),
     CanChooseFiles: false,
     CanChooseDirectories: true,
     CanCreateDirectories: true,
     ButtonText: t("选择"),
-    Directory: connections.local?.downloadDir,
-  });
+    // A disconnected or moved download folder must not prevent choosing a new one on Windows.
+    Directory: onWindows ? undefined : connections.local?.downloadDir,
+  }).catch((err: unknown) => {
+    // Wails v3 reports a cancelled Windows folder dialog as an error.
+    if (onWindows && err instanceof Error && err.message.endsWith(": cancelled by user")) return "";
+    throw err;
+  }));
   if (!path) return;
   const ok = await run(t("更改下载位置"), async () => {
     await DriveService.SetDownloadDir(path);

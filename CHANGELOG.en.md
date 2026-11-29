@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Fix choosing a new download location on Windows when the previous folder is unavailable; show an error if the folder picker fails.
+
 - AI Assistant now reads Agent Skills on demand and connects user-configured stdio or Streamable HTTP MCP servers. Extension data is disclosed separately, each MCP call requires confirmation, and credentials use the system vault.
 
 - Add per-account PKP cloud configuration checks and explicit enabling, binding `/.pkp/account.json` to the real PikPak user ID without uploading credentials or local settings. Existing content is verified read-only; conflicts or uncertain results stop writes. This does not grant paid access.
