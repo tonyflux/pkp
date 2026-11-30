@@ -1892,8 +1892,8 @@ watch(
 .scroll {
   flex: 1;
   overflow-y: auto;
-  margin: 0 -8px;
-  padding: 0 8px 20px;
+  margin: 0 -24px;
+  padding: 0 24px 24px;
   /* Short fade instead of a hard cut. */
   mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 14px), transparent 100%);
   transition: opacity var(--dur) var(--ease);

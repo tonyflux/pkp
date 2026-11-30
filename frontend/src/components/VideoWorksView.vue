@@ -266,6 +266,8 @@ useCommand("back", () => { if (ui.route === "files" && videoWorksShown.value && 
   flex-direction: column;
   flex: 1;
   min-width: 0;
+  margin: 0 -24px;
+  padding: 0 24px;
   overflow: hidden;
   min-height: 0;
   position: relative;
@@ -278,7 +280,7 @@ useCommand("back", () => { if (ui.route === "files" && videoWorksShown.value && 
 .history-note { color: var(--t3); font-size: 11px; line-height: 1.7; margin: 0 0 10px; }
 .works-summary { margin-bottom: 16px; color: var(--t3); font-size: 12px; }
 .seasons .on { background: var(--accent-soft); color: var(--accent); }
-.scroll { overflow: auto; min-height: 0; flex: 1; padding-bottom: 40px; scrollbar-gutter: stable; }
+.scroll { overflow: auto; min-height: 0; flex: 1; margin: 0 -24px; padding: 0 24px 40px; scrollbar-gutter: stable; }
 .works { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 20px; padding: 0; margin: 0; }
 .works > li { min-width: 0; }
 .work-card { display: block; text-align: left; padding: 0; width: 100%; overflow: hidden; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); box-shadow: none; color: var(--t1); }

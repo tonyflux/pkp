@@ -1735,7 +1735,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: 20px 28px 12px;
+  padding: 20px 28px 0;
   overflow: hidden;
 }
 
@@ -1757,13 +1757,22 @@ onBeforeUnmount(() => {
   width: 200px;
   flex: none;
   display: flex;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
   flex-direction: column;
   gap: 3px;
-  padding: 0 12px 0 0;
+  padding: 0 12px 20px 0;
   border-right: 1px solid var(--line);
 }
 
+.rail::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
 .rail button {
+  flex-shrink: 0;
   justify-content: flex-start;
   gap: 10px;
   min-height: 40px;
@@ -1794,7 +1803,8 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding: 0 8px 24px 0;
+  margin-right: -28px;
+  padding: 0 28px 28px 0;
 }
 
 .main h2 {
@@ -3063,6 +3073,11 @@ onBeforeUnmount(() => {
   .rail button {
     min-height: 40px;
     padding: 0 10px;
+  }
+
+  .main {
+    margin-inline: -28px;
+    padding: 0 28px 24px;
   }
 
   .main h2 {

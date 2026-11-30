@@ -186,7 +186,7 @@ watch([currentId, () => ui.route], async ([id, route], previous) => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 22px 20px 10px;
+  padding: 22px 20px 0;
 }
 .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .head > div { min-width: 0; }
@@ -209,7 +209,7 @@ h1 { margin: 0; font-size: 28px; font-weight: 600; line-height: 36px; }
 .error > :first-child { flex: none; }
 .sync-status { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; color: var(--fg-dim); font-size: 12px; line-height: 1.6; }
 .sync-status > :first-child { flex: none; }
-.scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 2px 18px; scrollbar-gutter: stable; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -20px; padding: 2px 20px 24px; scrollbar-gutter: stable; }
 .records { list-style: none; margin: 0; padding: 0; }
 .records.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); gap: 18px; }
 .record { min-width: 0; }

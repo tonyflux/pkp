@@ -580,7 +580,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: 22px 20px 10px;
+  padding: 22px 20px 0;
   overflow: hidden;
 }
 
@@ -634,7 +634,8 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding-bottom: 20px;
+  margin: 0 -20px;
+  padding: 0 20px 24px;
 }
 
 /* Match the file rows: an 18px ring with a 40px target beside the thumbnail. */
