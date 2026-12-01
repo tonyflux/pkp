@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tonyflux/pkp/internal/i18n"
 	"golang.org/x/sys/unix"
 )
 
@@ -47,6 +48,56 @@ func Trash(path string) error {
 		return pathError(parent.Path, err)
 	}
 	defer from.Close()
+	return linuxTrash(absolute, from, info, func() error { return Validate(parent) })
+}
+
+func trashSkill(root, name string, expectedRoot, expectedItem os.FileInfo) error {
+	from, err := openNoFollow(root)
+	if err != nil {
+		return pathError(root, err)
+	}
+	defer from.Close()
+	rootInfo, err := from.Stat()
+	if err != nil {
+		return pathError(root, err)
+	}
+	if !rootInfo.IsDir() || !os.SameFile(rootInfo, expectedRoot) {
+		return ErrRootChanged
+	}
+	fd, err := unix.Openat(int(from.Fd()), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return pathError(filepath.Join(root, name), err)
+	}
+	item := os.NewFile(uintptr(fd), name)
+	defer item.Close()
+	info, err := item.Stat()
+	if err != nil {
+		return pathError(filepath.Join(root, name), err)
+	}
+	if !os.SameFile(info, expectedItem) || info.Mode().Type() != expectedItem.Mode().Type() {
+		return ErrUnstable
+	}
+	if !info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+		return ErrUnsafePath
+	}
+	return linuxTrash(filepath.Join(root, name), from, info, func() error {
+		current, err := openNoFollow(root)
+		if err != nil {
+			return pathError(root, err)
+		}
+		defer current.Close()
+		currentInfo, err := current.Stat()
+		if err != nil {
+			return pathError(root, err)
+		}
+		if !os.SameFile(currentInfo, expectedRoot) {
+			return ErrRootChanged
+		}
+		return nil
+	})
+}
+
+func linuxTrash(absolute string, from *os.File, info os.FileInfo, validate func() error) error {
 	trash, original, err := linuxTrashDir(absolute, info.Sys().(*syscall.Stat_t).Dev)
 	if err != nil {
 		return err
@@ -86,7 +137,7 @@ func Trash(path string) error {
 	if err = meta.Sync(); err != nil {
 		return pathError(trash, err)
 	}
-	if err = Validate(parent); err != nil {
+	if err = validate(); err != nil {
 		return err
 	}
 	var current unix.Stat_t
@@ -109,10 +160,12 @@ func Trash(path string) error {
 	}
 	if current.Ino != st.Ino || current.Dev != st.Dev {
 		// A concurrent final-component substitution must not discard either file.
-		if unix.Renameat2(int(files.Fd()), name, int(from.Fd()), filepath.Base(absolute), unix.RENAME_NOREPLACE) == nil {
+		if rollbackErr := unix.Renameat2(int(files.Fd()), name, int(from.Fd()), filepath.Base(absolute), unix.RENAME_NOREPLACE); rollbackErr == nil {
 			moved = false
+			return ErrUnstable
+		} else {
+			return i18n.Errorf("操作未完成，项目可能位于 %s 或系统回收站：%w", filepath.Join(trash, "files", name), errors.Join(ErrUnstable, rollbackErr))
 		}
-		return ErrUnstable
 	}
 	if err = files.Sync(); err != nil {
 		return pathError(trash, err)
@@ -150,7 +203,7 @@ func privateTrashDir(path string) (*os.File, error) {
 		return nil, pathError(path, err)
 	}
 	st := info.Sys().(*syscall.Stat_t)
-	if !info.IsDir() || st.Uid != uint32(os.Getuid()) || info.Mode().Perm() & 0077 != 0 {
+	if !info.IsDir() || st.Uid != uint32(os.Getuid()) || info.Mode().Perm()&0077 != 0 {
 		f.Close()
 		return nil, ErrUnsafePath
 	}
@@ -186,7 +239,7 @@ func linuxTrashDir(path string, device uint64) (string, string, error) {
 	for {
 		info, e := os.Lstat(ancestor)
 		if e == nil {
-			if info.Mode() & os.ModeSymlink != 0 {
+			if info.Mode()&os.ModeSymlink != 0 {
 				return "", "", ErrUnsafePath
 			}
 			if info.Sys().(*syscall.Stat_t).Dev == device {
