@@ -302,12 +302,14 @@ type DriveService struct {
 	dups  map[string]*dupScan
 	// aiCalls holds the cancel of each AIComplete in flight, by the
 	// caller's id, for AICancel.
-	aiCallsMu sync.Mutex
-	aiCalls   map[string]context.CancelFunc
-	mcpMu     sync.Mutex
-	mcpClosed bool
-	mcpActive map[*mcpActive]struct{}
-	mcpWG     sync.WaitGroup
+	aiCallsMu       sync.Mutex
+	aiCalls         map[string]context.CancelFunc
+	mcpMu           sync.Mutex
+	mcpClosed       bool
+	mcpActive       map[*mcpActive]struct{}
+	mcpWG           sync.WaitGroup
+	mcpOAuthGates   map[string]chan struct{} // per-server grant operations, guarded by mcpMu
+	mcpOAuthOpenURL func(string) error       // nil uses the desktop system browser
 	// tmdb is TMDB's client and the credential as read from the keychain.
 	tmdb *tmdbState
 	// convMu serialises the AI assistant's conversation files.
