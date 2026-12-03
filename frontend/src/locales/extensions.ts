@@ -1,15 +1,7 @@
 import type { Messages } from "./types";
 
 export default {
-  "Agent Skills 技能": { tw: "Agent Skills 技能", en: "Agent Skills", ja: "Agent Skills スキル", ko: "Agent Skills 스킬" },
-  "技能的说明和引用文件会按需发送给模型；不会执行技能脚本。": { tw: "技能的說明和參考檔案會按需傳送給模型；不會執行技能指令碼。", en: "Skill instructions and references are sent to the model on demand; skill scripts are not executed.", ja: "スキルの指示と参照ファイルは必要に応じてモデルに送信されます。スキルのスクリプトは実行されません。", ko: "스킬 지침과 참조 파일은 필요할 때 모델로 전송되며 스킬 스크립트는 실행되지 않습니다." },
   技能根目录: { tw: "技能根目錄", en: "Skills root folder", ja: "スキルのルートフォルダー", ko: "스킬 루트 폴더" },
-  "目录中的每个技能应包含自己的 SKILL.md；留空可禁用。": { tw: "目錄中的每個技能應包含自己的 SKILL.md；留空可停用。", en: "Each skill in this folder should contain its own SKILL.md. Leave blank to disable.", ja: "各スキルのフォルダーに SKILL.md を置いてください。空欄にすると無効になります。", ko: "각 스킬 폴더에 SKILL.md가 있어야 합니다. 비워 두면 비활성화됩니다." },
-  已发现的技能: { tw: "已發現的技能", en: "Discovered skills", ja: "検出されたスキル", ko: "발견된 스킬" },
-  "没有发现技能。": { tw: "沒有發現技能。", en: "No skills found.", ja: "スキルが見つかりません。", ko: "발견된 스킬이 없습니다." },
-  "AI 的 MCP 服务器": { tw: "AI 的 MCP 伺服器", en: "MCP servers for AI", ja: "AI 用 MCP サーバー", ko: "AI용 MCP 서버" },
-  "启用 stdio 服务器会以当前用户权限运行本地代码。MCP 工具可能读取、更改数据或将数据发送到外部；每次工具调用都需要您批准。": { tw: "啟用 stdio 伺服器會以目前使用者權限執行本機程式碼。MCP 工具可能讀取、變更資料或將資料傳送至外部；每次工具呼叫都需要您核准。", en: "Enabling a stdio server runs local code with your user privileges. MCP tools may read or change data or send it externally; every tool call requires your approval.", ja: "stdio サーバーを有効にすると、現在のユーザー権限でローカルコードが実行されます。MCP ツールはデータの読み取り、変更、外部送信が可能です。ツールの呼び出しには毎回承認が必要です。", ko: "stdio 서버를 활성화하면 현재 사용자 권한으로 로컬 코드가 실행됩니다. MCP 도구는 데이터를 읽거나 변경하거나 외부로 보낼 수 있으며, 도구 호출마다 승인이 필요합니다." },
-  "启用服务器即授权在后续对话中连接服务器或启动其命令。请只启用信任的服务器。": { tw: "啟用伺服器即授權在後續對話中連接伺服器或啟動其命令。請只啟用信任的伺服器。", en: "Enabling a server authorizes connecting to it or starting its command in subsequent conversations. Enable only servers you trust.", ja: "サーバーを有効にすると、以後の会話での接続またはコマンドの起動を許可します。信頼できるサーバーのみ有効にしてください。", ko: "서버를 활성화하면 이후 대화에서 서버에 연결하거나 명령을 실행하도록 허용합니다. 신뢰하는 서버만 활성화하세요." },
   "参数必须是字符串组成的 JSON 数组。": { tw: "參數必須是由字串組成的 JSON 陣列。", en: "Arguments must be a JSON array of strings.", ja: "引数は文字列の JSON 配列で指定してください。", ko: "인수는 문자열로 구성된 JSON 배열이어야 합니다." },
   "确定删除此 MCP 服务器及其凭据吗？": { tw: "確定刪除此 MCP 伺服器及其憑證嗎？", en: "Delete this MCP server and its credentials?", ja: "この MCP サーバーと認証情報を削除しますか？", ko: "이 MCP 서버와 자격 증명을 삭제할까요?" },
   "添加 MCP 服务器": { tw: "新增 MCP 伺服器", en: "Add MCP server", ja: "MCP サーバーを追加", ko: "MCP 서버 추가" },

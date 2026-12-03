@@ -106,10 +106,12 @@ import {
   setLanguage,
 } from "../store";
 
-type Tab = "basic" | "notify" | "privacy" | "accounts" | "transfer" | "ai" | "network" | "connect" | "keys" | "updates";
+type Tab = "basic" | "notify" | "privacy" | "accounts" | "transfer" | "ai" | "ai-extensions" | "network" | "connect" | "keys" | "updates";
 type Panel = "" | "webdav" | "mcp" | "pat" | "apps";
 
 const tab = ref<Tab>("basic");
+const extensionTab = ref<"skills" | "mcp">("skills");
+const extensionInstalling = ref(false);
 const panel = ref<Panel>("");
 const main = ref<HTMLElement>();
 const systemReduceTransparency = useMedia("(prefers-reduced-transparency: reduce)");
@@ -124,6 +126,7 @@ const tabs: { key: Tab; label: string; icon: string }[] = [
   { key: "accounts", label: N_("账号管理"), icon: "user" },
   { key: "transfer", label: N_("传输"), icon: "transfer" },
   { key: "ai", label: "AI", icon: "spark" },
+  { key: "ai-extensions", label: N_("AI 扩展"), icon: "chip" },
   { key: "network", label: N_("tab|网络与代理"), icon: "shield" },
   { key: "connect", label: N_("tab|连接与集成"), icon: "link" },
   { key: "keys", label: N_("快捷键"), icon: "keyboard" },
@@ -166,17 +169,21 @@ const extra = computed(() => {
 });
 
 function select(next: Tab) {
+  if (extensionInstalling.value && next !== "ai-extensions") return;
   tab.value = next;
   if (next !== "connect") panel.value = "";
   if (next === "updates") void nextTick(() => { if (main.value) main.value.scrollTop = 0; });
 }
 
-// Manage account / Configure AI from elsewhere lands here, on mount or while open.
+// A settings link can target either extension panel, including while settings is open.
 watch(
   () => settingsFocus.tab,
-  (t) => {
-    if (!t) return;
-    select(t);
+  (target) => {
+    if (!target) return;
+    if (target === "ai-extensions" || target === "ai-mcp") {
+      extensionTab.value = target === "ai-mcp" ? "mcp" : "skills";
+      select("ai-extensions");
+    } else select(target);
     settingsFocus.tab = "";
   },
   { immediate: true },
@@ -625,6 +632,7 @@ onBeforeUnmount(() => {
           :class="{ on: tab === item.key }"
           :title="t(item.label)"
           :aria-current="tab === item.key ? 'page' : undefined"
+          :disabled="extensionInstalling && item.key !== 'ai-extensions'"
           @click="select(item.key)"
         >
           <Icon :name="item.icon" :size="20" />
@@ -1446,7 +1454,13 @@ onBeforeUnmount(() => {
               </div>
             </section>
           </div>
-          <AIExtensionsSettings />
+        </template>
+
+        <!-- ---------- AI extensions ---------- -->
+        <template v-else-if="tab === 'ai-extensions'">
+          <h2>{{ t("AI 扩展") }}</h2>
+          <p class="lead">{{ t("配置可供 AI 助手使用的技能和 MCP 服务器。") }}</p>
+          <AIExtensionsSettings v-model="extensionTab" @installing="extensionInstalling = $event" />
         </template>
 
         <!-- ---------- Network & proxy ---------- -->

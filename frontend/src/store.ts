@@ -7,6 +7,7 @@
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { Browser, Clipboard, Dialogs, Events, Window } from "@wailsio/runtime";
 import { applyLanguage, i18n, isLocale, N_, t, type LanguagePref } from "./i18n";
+import { pickLocalDirectory } from "./folderdialog";
 import { enqueueFileTask, fileTasks, settleFileTask, stopFileTask, taskCounts, taskFinished, type FileTask, type FileTaskItemState } from "./filetasks";
 import { playFinished } from "./plays";
 import { closeShareImport, openShareImport, shareImport, shareImportBusy, shareImportPending } from "./shareimport";
@@ -359,10 +360,10 @@ export const syncDraft = reactive({ pending: false, busy: false, discard: null a
  * The Settings tab a page sends the user to — Manage Accounts opens Account Management. The page
  * reads it when it mounts or when it changes, and clears it.
  */
-export const settingsFocus = reactive({ tab: "" as "" | "accounts" | "ai" | "network" | "keys" | "updates" | "privacy", request: 0 });
+export const settingsFocus = reactive({ tab: "" as "" | "accounts" | "ai" | "ai-extensions" | "ai-mcp" | "network" | "keys" | "updates" | "privacy", request: 0 });
 
 /** openSettings is Settings (⌘,), on `tab` when one is named. */
-export function openSettings(tab: "" | "accounts" | "ai" | "network" | "keys" | "updates" | "privacy" = "") {
+export function openSettings(tab: "" | "accounts" | "ai" | "ai-extensions" | "ai-mcp" | "network" | "keys" | "updates" | "privacy" = "") {
   if (!leaveSavedHistory(() => openSettings(tab))) return;
   ui.accountsOpen = false;
   settingsFocus.tab = tab;
@@ -8788,19 +8789,8 @@ export async function setDownloadThreads(n: number) {
 
 /** pickDownloadDir asks for the folder Download to Computer saves into, on this computer. */
 export async function pickDownloadDir() {
-  const path = await run(t("选择下载位置"), () => Dialogs.OpenFile({
-    Title: t("选择下载位置"),
-    CanChooseFiles: false,
-    CanChooseDirectories: true,
-    CanCreateDirectories: true,
-    ButtonText: t("选择"),
-    // A disconnected or moved download folder must not prevent choosing a new one on Windows.
-    Directory: onWindows ? undefined : connections.local?.downloadDir,
-  }).catch((err: unknown) => {
-    // Wails v3 reports a cancelled Windows folder dialog as an error.
-    if (onWindows && err instanceof Error && err.message.endsWith(": cancelled by user")) return "";
-    throw err;
-  }));
+  const title = t("选择下载位置");
+  const path = await run(title, () => pickLocalDirectory({ Title: title, Directory: connections.local?.downloadDir }));
   if (!path) return;
   const ok = await run(t("更改下载位置"), async () => {
     await DriveService.SetDownloadDir(path);

@@ -132,6 +132,28 @@ afterEach(() => {
   applyLanguage("zh-Hans", "zh-Hans");
 });
 
+describe("AI extension settings navigation", () => {
+  it("opens the appropriate panel and supports keyboard tab navigation", async () => {
+    backend.answers.set("AIInspectSkills", () => ({ path: "", skills: [], problems: [] }));
+    backend.answers.set("AIMCPServers", () => []);
+    await mount(false);
+    await click(host, "AI 扩展");
+    expect(host.textContent).toContain(t("尚未安装技能。"));
+    const skills = host.querySelector<HTMLButtonElement>("#extensions-tab-skills")!;
+    skills.focus();
+    skills.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await settle();
+    expect(host.querySelector("#extensions-tab-mcp")?.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement?.id).toBe("extensions-tab-mcp");
+    settingsFocus.tab = "ai-extensions";
+    await settle();
+    expect(host.querySelector("#extensions-tab-skills")?.getAttribute("aria-selected")).toBe("true");
+    settingsFocus.tab = "ai-mcp";
+    await settle();
+    expect(host.querySelector("#extensions-tab-mcp")?.getAttribute("aria-selected")).toBe("true");
+  });
+});
+
 describe("account cloud configuration in Settings", () => {
   it("does not check or initialize on mount, account management visits, or account switches", async () => {
     await mount(false);

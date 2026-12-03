@@ -343,11 +343,45 @@ export interface AISettings {
 export interface AISkill {
     "name": string;
     "description": string;
+    "enabled": boolean;
+    "source": string;
+    "revision": string;
+    "change": string;
+}
+
+export interface AISkillCatalogEntry {
+    "source": string;
+    "name": string;
+    "installs": number;
+    "origin": string;
+}
+
+export interface AISkillCatalogPreview {
+    "token": string;
+    "source": string;
+    "name": string;
+    "description": string;
+    "instructions": string;
+    "files": string[] | null;
+    "license": string;
+    "sourceURL": string;
+    "revision": string;
+    "targetPath": string;
+    "targetStatus": string;
+    "targetSkillName": string;
+}
+
+export interface AISkillRemovalPreview {
+    "token": string;
+    "name": string;
+    "path": string;
+    "link": boolean;
 }
 
 export interface AISkillsConfig {
     "path": string;
     "skills": AISkill[] | null;
+    "problems": string[] | null;
 }
 
 /**
@@ -1908,6 +1942,15 @@ export interface LockThrottle {
     "until"?: number;
 }
 
+export interface MCPImportPreview {
+    "name": string;
+    "transport": string;
+    "executable": string;
+    "origin": string;
+    "argumentCount": number;
+    "hasCredential": boolean;
+}
+
 export interface MCPServerConfig {
     "name": string;
     "transport": string;
@@ -1917,6 +1960,20 @@ export interface MCPServerConfig {
     "enabled": boolean;
     "hasSecret": boolean;
     "hasEnvironment": boolean;
+}
+
+export interface MCPServerInfo {
+    "name": string;
+    "transport": string;
+    "command": string;
+    "args": string[] | null;
+    "url": string;
+    "enabled": boolean;
+    "hasSecret": boolean;
+    "hasEnvironment": boolean;
+    "version": string;
+    "hasOAuth": boolean;
+    "oauthAvailable": boolean;
 }
 
 export interface MCPTool {

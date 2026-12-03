@@ -1,6 +1,7 @@
 // Stand-in for @wailsio/runtime under vitest: the store imports it at module
 // level, and the real one talks to the host window.
 export const Events = { On: () => () => {}, Emit: () => {} };
+export const System = { IsDesktop: () => false };
 export const Window = { Get: () => ({}) };
 export const Clipboard = { SetText: async () => {} };
 export const Browser = { OpenURL: async () => {} };

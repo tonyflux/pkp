@@ -6,9 +6,13 @@ import type { Messages } from "./types";
 import accounts from "./accounts";
 import ai from "./ai";
 import assistant from "./assistant";
+import assistantextensions from "./assistantextensions";
 import cleanup from "./cleanup";
 import core from "./core";
 import extensions from "./extensions";
+import skillcatalog from "./skillcatalog";
+import skillsettings from "./skillsettings";
+import mcpsettings from "./mcpsettings";
 import files from "./files";
 import filetasks from "./filetasks";
 import history from "./history";
@@ -35,7 +39,7 @@ import lan from "./lan";
 import shareimport from "./shareimport";
 import crashfeedback from "./crashfeedback";
 
-const areas: Messages[] = [core, shell, accounts, store, settings, ai, assistant, extensions, search, files, filetasks, history, player, transfers, panels, cleanup, shares, sync, updates, readerCore, readerBook, readerComic, readerTable, readerOffice, readerPdf, readerTimed, savedsearches, medialibrary, lan, shareimport, crashfeedback];
+const areas: Messages[] = [core, shell, accounts, store, settings, ai, assistant, assistantextensions, extensions, skillcatalog, skillsettings, mcpsettings, search, files, filetasks, history, player, transfers, panels, cleanup, shares, sync, updates, readerCore, readerBook, readerComic, readerTable, readerOffice, readerPdf, readerTimed, savedsearches, medialibrary, lan, shareimport, crashfeedback];
 
 const catalog: Messages = Object.assign({}, ...areas);
 
