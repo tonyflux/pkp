@@ -17,6 +17,7 @@ import type {
   AIChatReply,
   AIDelta,
   AISkillsConfig,
+  MCPServerConfig,
   MCPTool,
   AIReply,
   AISearchHit,
@@ -4696,6 +4697,11 @@ export async function setAIConsent(account: string, level: "metadata" | "content
   const entry = accounts.list.find((a) => a.id === account);
   if (entry && level === "metadata") entry.aiConsent = always;
   else if (entry) entry.aiContentConsent = always;
+  if (level === "metadata" && !always) {
+    for (const key of extensionConsents.keys()) {
+      if (key.startsWith(`${account}\0`)) extensionConsents.delete(key);
+    }
+  }
   return true;
 }
 
@@ -4925,6 +4931,8 @@ export const assistant = reactive({
   busy: "",
   consent: null as ConsentSheet | null,
   externalApproval: null as { server: string; tool: string; arguments: string } | null,
+  extensionSelection: null as null | { skills: string[]; servers: string[] },
+  extensionFailure: null as null | { kind: "skill" | "skills" | "mcp" | "servers"; name: string; error: string },
   /** The turn in progress. */
   live: null as null | { turnId: string; user: string; scope?: AskScope; text: string; traces: Trace[]; cards: Card[]; resultGroups?: SearchResultGroup[] },
   connect: null as ConnectSheet | null,
@@ -4957,17 +4965,20 @@ let requestId = "";
 let turnAbort: AbortController | null = null;
 let consentAnswer: ((go: boolean, remember: boolean) => void) | null = null;
 let externalAnswer: ((go: boolean) => void) | null = null;
+let extensionAnswer: ((choice: "retry" | "skip" | "cancel") => void) | null = null;
 /** Where ai:delta text of the request in flight goes. */
 let deltaTo: { id: string; push: (text: string) => void } | null = null;
 /** The open conversation's handles; snapshotted into it when saved. */
 let handles = new Handles();
 /** Draft plans of the open conversation's cards, by plan id. */
 const drafts = new Map<string, AssistantPlan>();
+/** Per-conversation consent fingerprint for turns using skills or MCP tools. */
+const extensionConsents = new Map<string, string>();
 /** The confirmed card owns its account and receipt until submission ends. */
 let cardRun: { card: Card; account: string; stop: boolean } | null = null;
 /** What the connect sheet holds back until a model is connected. */
 type Held =
-  | { kind: "turn"; text: string; scope?: AskScope; plan: AssistantPlan | null; card: FilesCard | null }
+  | { kind: "turn"; text: string; scope?: AskScope; selection: { skills: string[]; servers: string[] } | null; plan: AssistantPlan | null; card: FilesCard | null }
   | { kind: "refine"; text: string; review: boolean }
   | { kind: "identify" };
 let held: Held | null = null;
@@ -4998,12 +5009,13 @@ function dropTask() {
   assistant.consent = null;
   answer?.(false, false);
   answerExternalTool(false);
+  answerExtensionFailure("cancel");
 }
 
 /** What the AI Assistant holds that a switch would drop, "" for nothing. */
 function assistantPending(): string {
   if (assistant.account !== currentId.value) return "";
-  if (assistant.live || assistant.consent || assistant.connect || (assistant.busy && !assistant.running)) return t("AI 助手的任务");
+  if (assistant.live || assistant.consent || assistant.connect || assistant.externalApproval || assistant.extensionFailure || (assistant.busy && !assistant.running)) return t("AI 助手的任务");
   if (assistant.plan?.touched && assistant.screen === "plan" && !assistant.running) return t("整理计划");
   return "";
 }
@@ -5015,10 +5027,12 @@ function resetAssistant() {
   assistant.screen = "home";
   assistant.prompt = "";
   assistant.scope = {};
+  assistant.extensionSelection = null;
   assistant.conversation = null;
   assistant.conversations = [];
   handles = new Handles();
   drafts.clear();
+  extensionConsents.clear();
   assistant.plan = null;
   assistant.confirming = false;
   if (!assistant.running) {
@@ -5045,7 +5059,7 @@ export function openAssistant() {
 
 /** Whether a new task may start: nothing waits on the model, the user or a run. */
 function idle(): boolean {
-  return !assistant.busy && !assistant.consent && !assistant.connect && !assistant.live && !assistant.running;
+  return !assistant.busy && !assistant.consent && !assistant.connect && !assistant.live && !assistant.running && !assistant.externalApproval && !assistant.extensionFailure;
 }
 
 /** 「Send to DeepSeek · deepseek-chat」 / 「Send to OpenAI-Compatible Service (<host>) · <model>」 */
@@ -5068,22 +5082,29 @@ function modelLine(): string {
  * Allow saves the account's metadata level first. A task dropped meanwhile
  * counts as Don't Send.
  */
-function askConsent(sheet: Pick<ConsentSheet, "title" | "lede" | "sends" | "estimate" | "limit"> & Partial<Pick<ConsentSheet, "notSends" | "extensions">>): Promise<boolean> {
+function askConsent(
+  sheet: Pick<ConsentSheet, "title" | "lede" | "sends" | "estimate" | "limit"> &
+    Partial<Pick<ConsentSheet, "notSends" | "extensions">> & { onRemember?: () => void },
+): Promise<boolean> {
   const account = assistant.account;
   const serial = taskSerial;
+  const { onRemember, ...view } = sheet;
   assistant.consent = {
     accountName: accountName(account),
     level: "metadata",
     notSends: t("工具查询不会主动读取并发送文件内容、字幕、账号凭据、下载或分享链接、提取码、本地路径或 TMDB 资料（除非您在提问中主动提供）。"),
     to: modelLine(),
-    ...sheet,
+    ...view,
   };
   return new Promise((resolve) => {
     consentAnswer = (go, remember) => {
       consentAnswer = null;
       assistant.consent = null;
       void (async () => {
-        if (go && remember) await setAIConsent(account, "metadata", true);
+        if (go && remember && serial === taskSerial) {
+          if (onRemember) onRemember();
+          else await setAIConsent(account, "metadata", true);
+        }
         resolve(go && serial === taskSerial);
       })();
     };
@@ -5101,6 +5122,31 @@ export function answerExternalTool(go: boolean) {
   externalAnswer = null;
   assistant.externalApproval = null;
   answer?.(go);
+}
+
+export function answerExtensionFailure(choice: "retry" | "skip" | "cancel") {
+  const answer = extensionAnswer;
+  extensionAnswer = null;
+  assistant.extensionFailure = null;
+  answer?.(choice);
+}
+
+function askExtensionFailure(failure: NonNullable<typeof assistant.extensionFailure>, signal: AbortSignal): Promise<"retry" | "skip" | "cancel"> {
+  if (signal.aborted) return Promise.resolve("cancel");
+  assistant.extensionFailure = failure;
+  // Older supported WebKit releases do not provide Promise.withResolvers.
+  return new Promise((resolve) => {
+    const dismiss = () => answerExtensionFailure("cancel");
+    extensionAnswer = (choice) => { signal.removeEventListener("abort", dismiss); resolve(choice); };
+    signal.addEventListener("abort", dismiss, { once: true });
+    if (signal.aborted) dismiss();
+  });
+}
+
+export function manageAssistantExtensions() {
+  const mcp = assistant.extensionFailure?.kind === "mcp" || assistant.extensionFailure?.kind === "servers";
+  answerExtensionFailure("cancel");
+  openSettings(mcp ? "ai-mcp" : "ai-extensions");
 }
 
 async function callExternalTool(tool: ExternalTool, args: string, signal?: AbortSignal): Promise<string> {
@@ -5172,6 +5218,7 @@ export function cancelAssistantTask() {
   if (assistant.running) return;
   if (turnAbort) {
     turnAbort.abort();
+    if (consentAnswer) answerConsent(false, false);
     if (requestId) void DriveService.AICancel(requestId).catch(() => undefined);
     return;
   }
@@ -5244,8 +5291,10 @@ export function newConversation() {
   assistant.account = currentId.value;
   assistant.conversation = null;
   assistant.scope = {};
+  assistant.extensionSelection = null;
   handles = new Handles();
   drafts.clear();
+  extensionConsents.clear();
   assistant.plan = null;
   assistant.screen = "home";
   say("");
@@ -5273,6 +5322,7 @@ export async function openConversation(id: string) {
   assistant.account = account;
   assistant.conversation = view;
   assistant.scope = snapshotScope(view.scope ?? view.turns.at(-1)?.scope ?? {});
+  assistant.extensionSelection = null;
   handles = new Handles(view.handles);
   drafts.clear();
   assistant.plan = null;
@@ -5289,7 +5339,25 @@ export async function deleteConversation(id: string) {
   });
   if (!ok || account !== currentId.value) return;
   assistant.conversations = assistant.conversations.filter((c) => c.id !== id);
+  extensionConsents.delete(`${account}\0${id}`);
+  extensionConsents.delete(`${assistant.account}\0${id}`);
   if (assistant.conversation?.id === id) newConversation();
+}
+
+function extensionConsentFingerprint(
+  account: string,
+  s: AISettings,
+  skills: { name: string; description?: string }[],
+  tools: MCPTool[],
+): string {
+  return JSON.stringify({
+    account,
+    preset: presetOf(s).id,
+    baseUrl: s.baseUrl,
+    model: s.model,
+    skills: skills.map((item) => [item.name, item.description ?? ""]).sort((a, b) => a[0].localeCompare(b[0])),
+    tools: tools.map((item) => [item.server, item.tool, item.revision ?? ""]).sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1])),
+  });
 }
 
 /* ---------- a turn ---------- */
@@ -5353,12 +5421,15 @@ export async function submitComposer() {
 }
 
 /** startTurn runs one turn of the conversation through agent.ts; without a model, the local fallback. */
-async function startTurn(text: string, range: AskScope = assistant.scope) {
+async function startTurn(text: string, range: AskScope = assistant.scope, retrySelection?: { skills: string[]; servers: string[] } | null) {
   const scope = snapshotScope(range);
   const account = currentId.value;
   if (!account || !idle()) return;
+  const chosen = retrySelection === undefined ? assistant.extensionSelection : retrySelection;
+  const selection = chosen ? { skills: [...chosen.skills], servers: [...chosen.servers] } : null;
+  assistant.extensionSelection = null;
   if (!aiReady.value) {
-    await localFallback(text, scope);
+    await localFallback(text, scope, selection);
     return;
   }
   if (!assistant.conversation || assistant.account !== account) {
@@ -5387,36 +5458,87 @@ async function startTurn(text: string, range: AskScope = assistant.scope) {
   const s = aiSettings.value!;
   const context = contextLine(scope);
   const extra = scope?.entries?.length ? t("另外会发送你从文件页带来的 {n} 项名称。", { n: scope.entries.length }) : "";
-  let skillConfig: AISkillsConfig;
-  let externalTools: MCPTool[] | null;
-  const discoveryId = `mcp-${++aiRequestSerial}`;
-  requestId = discoveryId;
-  const cancelDiscovery = () => void DriveService.AICancel(discoveryId).catch(() => undefined);
-  abort.signal.addEventListener("abort", cancelDiscovery);
-  if (abort.signal.aborted) cancelDiscovery();
-  try {
-    [skillConfig, externalTools] = await Promise.all([DriveService.AISkillsSettings(), DriveService.AIMCPTools(discoveryId)]);
-  } catch (err) {
+  let skillConfig: AISkillsConfig = { path: "", skills: [], problems: [] };
+  const externalTools: MCPTool[] = [];
+  const discoveredServers: string[] = [];
+  const selectedSkills = selection ? new Set(selection.skills) : null;
+  const selectedServers = selection ? new Set(selection.servers) : null;
+  const omittedSkills = new Set<string>();
+  const selected = (names: Set<string> | null, name: string) => names === null || names.has(name);
+  const recover = (kind: "skill" | "skills" | "mcp" | "servers", name: string, err: unknown) =>
+    askExtensionFailure({ kind, name, error: kind === "mcp" && String(err).includes("MCP OAuth authorization required") ? t("需要 OAuth 授权。请在桌面应用中检查授权设置。") : errorText(err) }, abort.signal);
+  let discoveryCancelled = false;
+  while (!abort.signal.aborted) {
+    if (selectedSkills?.size === 0) break;
+    try {
+      skillConfig = await DriveService.AISkillsSettings();
+    } catch (err) {
+      const choice = await recover("skills", "", err);
+      if (choice === "retry") continue;
+      skillConfig = { path: "", skills: [], problems: [] };
+      if (choice === "cancel") discoveryCancelled = true;
+      break;
+    }
+    const problem = (skillConfig.problems ?? []).find((name) => selected(selectedSkills, name) && !omittedSkills.has(name));
+    if (!problem) break;
+    const choice = await recover("skill", problem, new Error(t("技能说明无效或无法读取。")));
+    if (choice === "cancel") { discoveryCancelled = true; break; }
+    if (choice === "skip") omittedSkills.add(problem);
+  }
+  skillConfig.skills = (skillConfig.skills ?? []).filter((skill) => skill.enabled && selected(selectedSkills, skill.name) && !omittedSkills.has(skill.name) && !(skillConfig.problems ?? []).includes(skill.name));
+  let servers: MCPServerConfig[] = [];
+  while (!abort.signal.aborted && !discoveryCancelled && selectedServers?.size !== 0) {
+    try {
+      servers = (await DriveService.AIMCPServers()) ?? [];
+      break;
+    } catch (err) {
+      const choice = await recover("servers", "", err);
+      if (choice === "retry") continue;
+      if (choice === "cancel") discoveryCancelled = true;
+      break;
+    }
+  }
+  for (const server of servers ?? []) {
+    if (abort.signal.aborted || discoveryCancelled) break;
+    if (!server.enabled || !selected(selectedServers, server.name)) continue;
+    let transport = server.transport;
+    while (!abort.signal.aborted) {
+      const id = `mcp-${++aiRequestSerial}`;
+      requestId = id;
+      const cancel = () => void DriveService.AICancel(id).catch(() => undefined);
+      abort.signal.addEventListener("abort", cancel, { once: true });
+      try {
+        const tools = (await DriveService.AIMCPServerTools(id, server.name, false, transport)) ?? [];
+        if (externalTools.length + tools.length > 256) throw new Error(t("启用的 MCP 工具过多。"));
+        externalTools.push(...tools);
+        discoveredServers.push(server.name);
+        break;
+      } catch (err) {
+        const choice = await recover("mcp", server.name, err);
+        if (choice === "cancel") discoveryCancelled = true;
+        if (choice !== "retry") break;
+        try { transport = (await DriveService.AIMCPServers())?.find((item) => item.name === server.name && item.enabled)?.transport ?? transport; }
+        catch { /* The next discovery reports the failure without skipping this server. */ }
+      } finally {
+        abort.signal.removeEventListener("abort", cancel);
+        if (requestId === id) requestId = "";
+      }
+    }
+  }
+  if (abort.signal.aborted || discoveryCancelled || serial !== taskSerial) {
     if (turnAbort === abort) turnAbort = null;
     if (serial === taskSerial) {
       assistant.live = null;
       assistant.prompt = text;
-      say(abort.signal.aborted ? t("已取消，没有执行任何操作。") : t("无法加载 AI 扩展：{error}", { error: errorText(err) }), abort.signal.aborted ? "info" : "error");
-    }
-    return;
-  } finally {
-    abort.signal.removeEventListener("abort", cancelDiscovery);
-    if (requestId === discoveryId) requestId = "";
-  }
-  if (abort.signal.aborted || serial !== taskSerial) {
-    if (turnAbort === abort) turnAbort = null;
-    if (serial === taskSerial) {
-      assistant.live = null;
-      assistant.prompt = text;
-      say(t("已取消，没有执行任何操作。"));
+      assistant.extensionSelection = selection;
+      say(t("本轮尚未发送给模型，你的输入会保留。"));
     }
     return;
   }
+  const hasExtensions = !!skillConfig.skills?.length || !!externalTools?.length;
+  const extKey = `${account}\0${conv.id}`;
+  const extFingerprint = hasExtensions ? extensionConsentFingerprint(account, s, skillConfig.skills ?? [], externalTools) : "";
+  const extensionRemembered = hasExtensions && extensionConsents.get(extKey) === extFingerprint;
   const turn = await runTurn(
     {
       chat,
@@ -5429,12 +5551,13 @@ async function startTurn(text: string, range: AskScope = assistant.scope) {
       consent: (d: TurnDisclosure) =>
         askConsent({
           title: t("这一轮，要把哪些信息发给模型？"),
-          lede: skillConfig.skills?.length || externalTools?.length ? t("本轮将使用已启用的 AI 扩展；请检查发送范围。每次第三方工具调用还会单独确认。") : t("本轮仅确认这一次：AI 查询本地文件的结果也将一并发送，不会逐步弹窗确认。"),
+          lede: hasExtensions ? t("本轮将使用已启用的 AI 扩展；请检查发送范围。每次第三方工具调用还会单独确认。") : t("本轮仅确认这一次：AI 查询本地文件的结果也将一并发送，不会逐步弹窗确认。"),
           sends: d.sends + extra,
           notSends: d.notSent,
-          extensions: !!skillConfig.skills?.length || !!externalTools?.length,
+          extensions: hasExtensions,
           estimate: d.estimate,
           limit: conv.usage.limit,
+          onRemember: hasExtensions ? () => { extensionConsents.set(extKey, extFingerprint); } : undefined,
         }),
       budget: Math.max(0, tokensLeft(conv.usage.limit, conv.usage.used)),
       describe: errorText,
@@ -5443,7 +5566,7 @@ async function startTurn(text: string, range: AskScope = assistant.scope) {
     text,
     {
       mode: s.tools === "no" ? "json" : "tools",
-      alwaysAllow: alwaysAllowed() && !skillConfig.skills?.length && !externalTools?.length,
+      alwaysAllow: hasExtensions ? extensionRemembered : alwaysAllowed(),
       stream: s.stream !== "no",
       signal: abort.signal,
       context,
@@ -5474,6 +5597,7 @@ async function startTurn(text: string, range: AskScope = assistant.scope) {
   if (serial !== taskSerial || assistant.conversation?.id !== conv.id) return;
   if (turn.denied) turn.notice = t("未发送：保留本地结果。");
   turn.scope = scopeSnapshot;
+  turn.extensionSelection = { skills: (skillConfig.skills ?? []).map((skill) => skill.name), servers: discoveredServers };
   conv.turns.push(turn);
   conv.usage.used += turn.usage.input + turn.usage.output + spent.tools;
   assistant.live = null;
@@ -5495,7 +5619,7 @@ export async function retryTurn(turnId: string) {
   if (indexBlocked(last) && !indexReady.value) return;
   const scope = last.scope ?? {};
   conv.turns.pop();
-  await startTurn(last.user, scope);
+  await startTurn(last.user, scope, last.extensionSelection ?? null);
 }
 
 /* ---------- the turn's tools ---------- */
@@ -6250,7 +6374,7 @@ export async function openPlanCard(cardId: string) {
  * sheet offers both. Nothing goes to any model before the user connects
  * one and agrees.
  */
-async function localFallback(text: string, scope: AskScope = {}) {
+async function localFallback(text: string, scope: AskScope, selection: { skills: string[]; servers: string[] } | null) {
   const account = currentId.value;
   const serial = taskSerial;
   assistant.account = account;
@@ -6281,7 +6405,7 @@ async function localFallback(text: string, scope: AskScope = {}) {
   }
   if (serial !== taskSerial) return;
   assistant.busy = "";
-  held = { kind: "turn", text, scope, plan, card };
+  held = { kind: "turn", text, scope, selection, plan, card };
   assistant.connect = {
     found,
     organizable: plan ? active(plan.changes).length : null,
@@ -6375,7 +6499,7 @@ export async function connectModel(presetId: string, key: string, baseUrl?: stri
   }
   const h = held;
   closeConnect();
-  if (h?.kind === "turn") await startTurn(h.text, h.scope);
+  if (h?.kind === "turn") await startTurn(h.text, h.scope, h.selection);
   else if (h?.kind === "refine") await refinePlan(h.text, h.review);
   else if (h?.kind === "identify") await identifyRemaining();
   return true;
@@ -7371,10 +7495,12 @@ export function assistantHome() {
   dropTask();
   assistant.account = currentId.value;
   assistant.scope = {};
+  assistant.extensionSelection = null;
   assistant.screen = "home";
   assistant.conversation = null;
   handles = new Handles();
   drafts.clear();
+  extensionConsents.clear();
   assistant.plan = null;
   assistant.receipt = null;
   assistant.confirming = false;

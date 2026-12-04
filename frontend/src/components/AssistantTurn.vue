@@ -103,6 +103,7 @@ const ending = computed(() => {
 
 // Successful searches live in the collapsed process, not repeated status chips.
 const shownTraces = computed(() => props.traces.filter((step) => step.tool !== "search_files" || step.state !== "done"));
+const hasMCP = computed(() => props.traces.some((step) => step.tool.startsWith("mcp_")));
 const shown = computed(() => {
   const hasPlan = props.cards.some((card) => card.kind === "plan");
   return props.cards.filter((card) => card.kind !== "files" || (!hasPlan && card.query == null));
@@ -133,9 +134,9 @@ const shown = computed(() => {
           <span v-for="(step, i) in shownTraces" :key="i" :class="step.state" :title="step.detail || undefined">
             <Orbit v-if="step.state === 'running'" :size="11" />
             <Icon v-else :name="step.state === 'failed' ? 'alert' : 'check'" :size="12" />
-            {{ step.label }}
+            {{ step.label }}<template v-if="step.detail && (step.tool === 'read_skill' || step.tool.startsWith('mcp_'))"> · {{ step.detail }}</template>
           </span>
-          <span class="untouched">{{ t("未修改云盘") }}</span>
+          <span class="untouched">{{ hasMCP ? t("第三方工具可能影响外部数据") : t("未修改云盘") }}</span>
         </div>
 
         <AssistantSearchResults :cards="cards" :result-groups="resultGroups" :live="live" :turn-id="turnId" />

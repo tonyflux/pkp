@@ -356,6 +356,8 @@ export interface Turn {
   user: string;
   /** Local range snapshot; real ids are never serialized into model history. */
   scope?: AssistantScope;
+  /** Extensions actually available to this turn, kept locally for retry. */
+  extensionSelection?: { skills: string[]; servers: string[] };
   /** The assistant's text, every step's words joined. */
   text: string;
   traces: Trace[];
@@ -1766,7 +1768,7 @@ export async function runTurn(deps: AgentDeps, state: ConversationState, userTex
   const execute = async (name: string, args: unknown): Promise<string> => {
     const externalTool = externalByName.get(name);
     if (externalTool || (name === "read_skill" && skills.length)) {
-      const trace: Trace = { tool: name, label: t("正在使用扩展工具"), state: "running", detail: externalTool ? `${externalTool.server} / ${externalTool.tool}` : "Skill" };
+      const trace: Trace = { tool: name, label: t("正在使用扩展工具"), state: "running", detail: externalTool ? `${externalTool.server} / ${externalTool.tool}` : "" };
       turn.traces.push(trace);
       publish();
       try {
@@ -1777,18 +1779,20 @@ export async function runTurn(deps: AgentDeps, state: ConversationState, userTex
           if (encoded.length > 65536) throw new ModelOutputError(t("工具参数过长"));
           result = await deps.callExternal!(externalTool, encoded, options.signal);
         } else {
-          if (typeof parsed.name !== "string" || typeof parsed.path !== "string" || !skills.some((s) => s.name === parsed.name)) {
+          const skillPath = parsed.path === undefined || parsed.path === null ? "" : parsed.path;
+          if (typeof parsed.name !== "string" || typeof skillPath !== "string" || !skills.some((s) => s.name === parsed.name)) {
             throw new ModelOutputError(t("技能名称或路径无效"));
           }
-          result = await deps.readSkill!(parsed.name, parsed.path);
+          trace.detail = skillPath ? `${parsed.name} / ${skillPath}` : parsed.name;
+          result = await deps.readSkill!(parsed.name, skillPath);
         }
         trace.state = "done";
-        trace.label = t("已使用扩展工具");
+        trace.label = result.length > RESULT_CHARS && !externalTool ? t("技能内容已截断") : t("已使用扩展工具");
         publish();
         return cut(result);
       } catch (err) {
         trace.state = "failed";
-        trace.detail = describe(err);
+        trace.detail = trace.detail ? `${trace.detail} · ${describe(err)}` : describe(err);
         publish();
         return `Tool execution failed:${trace.detail}`;
       }

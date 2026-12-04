@@ -160,6 +160,7 @@ describe("runTurn · extensions", () => {
     expect(readSkill).toHaveBeenCalledWith("media", "");
     expect(callExternal).toHaveBeenCalledWith(tool, '{"query":"films"}', undefined);
     expect(chat.requests[2].messages.some((m) => m.role === "tool" && m.content === "Found films")).toBe(true);
+    expect(turn.traces.map((trace) => trace.detail)).toEqual(["media", "demo / lookup"]);
     expect(turn.stop).toBe("end");
     expect(deps.consent.mock.calls[0][0].sends).toContain("技能");
   });
@@ -176,6 +177,30 @@ describe("runTurn · extensions", () => {
     expect(callExternal).toHaveBeenCalledTimes(1);
     expect(turn.traces.map((trace) => trace.state)).toEqual(["failed", "failed"]);
     expect(chat.requests[1].messages.some((m) => m.role === "tool" && m.content.includes("denied"))).toBe(true);
+  });
+
+  it("indicates when a skill resource is truncated before reaching the model", async () => {
+    const chat = fakeChat([reply("", [["read_skill", { name: "media", path: "" }]]), reply("Done")]);
+    const turn = await runTurn(makeDeps({ chat: chat.fn, skills: [{ name: "media", description: "Media" }], readSkill: async () => "x".repeat(12001) }), fresh(), "Find", opts());
+    expect(turn.traces[0]).toMatchObject({ detail: "media", label: t("技能内容已截断"), state: "done" });
+    expect(chat.requests[1].messages.find((message) => message.role === "tool")?.content).toContain("Result too long; truncated");
+  });
+
+  it("accepts omitted or null path for read_skill while rejecting non-string paths", async () => {
+    const chat = fakeChat([
+      reply("", [
+        ["read_skill", { name: "media" }],
+        ["read_skill", { name: "media", path: null }],
+        ["read_skill", { name: "media", path: 123 }],
+      ]),
+      reply("Done"),
+    ]);
+    const readSkill = vi.fn(async () => "Instructions");
+    const turn = await runTurn(makeDeps({ chat: chat.fn, skills: [{ name: "media", description: "Media" }], readSkill }), fresh(), "Find", opts());
+    expect(readSkill).toHaveBeenCalledTimes(2);
+    expect(readSkill).toHaveBeenNthCalledWith(1, "media", "");
+    expect(readSkill).toHaveBeenNthCalledWith(2, "media", "");
+    expect(turn.traces.map((trace) => trace.state)).toEqual(["done", "done", "failed"]);
   });
 
   it("keeps extensions available when falling back to JSON mode", async () => {
@@ -616,6 +641,16 @@ describe("runTurn · limits", () => {
 });
 
 describe("runTurn · streaming and history", () => {
+  it("never includes saved extension selections in model history", async () => {
+    const state = fresh();
+    const prior = await runTurn(makeDeps({ chat: fakeChat([reply("done")]).fn }), state, "first", opts());
+    prior.extensionSelection = { skills: ["private-skill-selection"], servers: ["private-server-selection"] };
+    const chat = fakeChat([reply("done")]);
+    await runTurn(makeDeps({ chat: chat.fn }), { ...state, turns: [prior] }, "next", opts());
+    expect(JSON.stringify(chat.requests[0].messages)).not.toContain("private-skill-selection");
+    expect(JSON.stringify(chat.requests[0].messages)).not.toContain("private-server-selection");
+  });
+
   it("publishes the text as it streams", async () => {
     const chat = fakeChat([reply("山海纪行")]);
     const seen: string[] = [];

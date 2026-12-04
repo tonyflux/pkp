@@ -47,9 +47,10 @@ function allow() {
         </div>
       </div>
     </div>
-    <label v-if="!assistant.consent.extensions" class="remember">
+    <label class="remember">
       <input v-model="remember" type="checkbox" />
-      {{ t("以后{who}的元数据始终允许", { who: assistant.consent.accountName === t("原账号") ? assistant.consent.accountName : t("「{name}」", { name: assistant.consent.accountName }) }) }}
+      <template v-if="assistant.consent.extensions">{{ t("本对话中不再提示（已启用扩展与模型未变化时）") }}</template>
+      <template v-else>{{ t("以后{who}的元数据始终允许", { who: assistant.consent.accountName === t("原账号") ? assistant.consent.accountName : t("「{name}」", { name: assistant.consent.accountName }) }) }}</template>
     </label>
     <p class="sheet-small">
       {{ t("字幕内容单独设置，不受此项影响 · 本次预计 {n} tokens", { n: formatTokens(assistant.consent.estimate) }) }}
@@ -59,7 +60,7 @@ function allow() {
     <div class="sheet-actions">
       <button class="sheet-btn" type="button" @click="deny">{{ t("不发送") }}</button>
       <button class="sheet-btn primary" type="button" data-autofocus @click="allow">
-        {{ remember ? t("发送并始终允许") : t("发送一次") }}
+        {{ remember ? (assistant.consent.extensions ? t("发送，本对话不再提示") : t("发送并始终允许")) : t("发送一次") }}
         <Icon name="arrowRight" :size="15" />
       </button>
     </div>

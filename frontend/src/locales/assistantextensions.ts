@@ -1,0 +1,26 @@
+import type { Messages } from "./types";
+
+export default {
+  "本轮扩展": { tw: "本輪擴充", en: "Extensions this turn", ja: "このターンの拡張機能", ko: "이번 차례의 확장" },
+  "AI 扩展": { tw: "AI 擴充", en: "AI extensions", ja: "AI 拡張機能", ko: "AI 확장" },
+  "配置可供 AI 助手使用的技能和 MCP 服务器。": { tw: "設定可供 AI 助手使用的技能與 MCP 伺服器。", en: "Configure skills and MCP servers available to the AI assistant.", ja: "AI アシスタントが使用するスキルと MCP サーバーを設定します。", ko: "AI 어시스턴트가 사용할 스킬과 MCP 서버를 설정합니다." },
+  "MCP 服务器": { tw: "MCP 伺服器", en: "MCP servers", ja: "MCP サーバー", ko: "MCP 서버" },
+  "默认使用所有已启用的扩展。取消勾选只影响本轮，不会停用扩展。": { tw: "預設使用所有已啟用的擴充。取消勾選只影響本輪，不會停用擴充。", en: "All enabled extensions are selected by default. Uncheck one to skip it for this turn without disabling it.", ja: "既定では有効な拡張機能がすべて選択されます。チェックを外すと、無効にせずに今回だけ使用しません。", ko: "기본적으로 활성화된 확장이 모두 선택됩니다. 선택을 해제해도 비활성화되지 않고 이번 전송에서만 제외됩니다." },
+  "发现工具时，助手可能先连接所选服务器或启动本地命令。之后每次调用工具仍需批准。": { tw: "探索工具時，助理可能先連線至所選伺服器或啟動本機指令。之後每次呼叫工具仍須核准。", en: "To discover tools, the assistant may first connect to a selected server or start its local command. Each subsequent tool call needs your approval.", ja: "ツールを検出するため、選択したサーバーへの接続やローカルコマンドの起動が先に行われることがあります。その後のツール呼び出しには毎回承認が必要です。", ko: "도구를 찾기 위해 먼저 선택한 서버에 연결하거나 로컬 명령을 시작할 수 있습니다. 이후 도구 호출에는 매번 승인이 필요합니다." },
+  "无法读取扩展配置；发送时可以重试或明确跳过。": { tw: "無法讀取擴充設定；傳送時可重試或明確略過。", en: "Could not read extension settings; retry or explicitly skip when sending.", ja: "拡張機能の設定を読み取れません。送信時に再試行するか明示的にスキップできます。", ko: "확장 설정을 읽을 수 없습니다. 전송 시 재시도하거나 명시적으로 건너뛸 수 있습니다." },
+  "没有启用的技能。": { tw: "沒有啟用的技能。", en: "No skills enabled.", ja: "有効なスキルはありません。", ko: "활성화된 스킬이 없습니다." },
+  "没有启用的 MCP 服务器。": { tw: "沒有啟用的 MCP 伺服器。", en: "No MCP servers enabled.", ja: "有効な MCP サーバーはありません。", ko: "활성화된 MCP 서버가 없습니다." },
+  "技能资料和第三方工具结果可能发送给模型。": { tw: "技能資料和第三方工具結果可能傳送給模型。", en: "Skill materials and third-party tool results may be sent to the model.", ja: "スキル資料とサードパーティツールの結果はモデルに送信される場合があります。", ko: "스킬 자료와 타사 도구 결과가 모델로 전송될 수 있습니다." },
+  "启用的 MCP 工具过多。": { tw: "啟用的 MCP 工具過多。", en: "Too many MCP tools are enabled.", ja: "有効な MCP ツールが多すぎます。", ko: "활성화된 MCP 도구가 너무 많습니다." },
+  "技能说明无效或无法读取。": { tw: "技能說明無效或無法讀取。", en: "The skill instructions are invalid or unreadable.", ja: "スキルの説明が無効か読み取れません。", ko: "스킬 설명이 올바르지 않거나 읽을 수 없습니다." },
+  "管理扩展": { tw: "管理擴充", en: "Manage extensions", ja: "拡張機能を管理", ko: "확장 관리" },
+  "前往设置": { tw: "前往設定", en: "Open settings", ja: "設定を開く", ko: "설정으로 이동" },
+  "发送前 · 扩展不可用": { tw: "傳送前 · 擴充無法使用", en: "Before sending · Extension unavailable", ja: "送信前 · 拡張機能を利用できません", ko: "전송 전 · 확장 사용 불가" },
+  "无法加载扩展「{name}」": { tw: "無法載入擴充「{name}」", en: "Could not load extension ‘{name}’", ja: "拡張機能「{name}」を読み込めません", ko: "확장 ‘{name}’을 불러올 수 없습니다" },
+  "无法加载 AI 扩展": { tw: "無法載入 AI 擴充", en: "Could not load AI extensions", ja: "AI 拡張機能を読み込めません", ko: "AI 확장을 불러올 수 없습니다" },
+  "本轮尚未发送给模型，你的输入会保留。": { tw: "本輪尚未傳送給模型，你的輸入會保留。", en: "Nothing has been sent to the model; your input is retained.", ja: "このターンはまだモデルに送信されていません。入力内容は保持されます。", ko: "이번 차례는 아직 모델에 전송되지 않았으며 입력 내용은 유지됩니다." },
+  "可以重试，或本轮不使用此扩展；不会更改全局设置。": { tw: "可以重試，或本輪不使用此擴充；不會變更全域設定。", en: "Retry, or continue this turn without this extension. Global settings will not change.", ja: "再試行するか、今回この拡張機能を使わずに続行できます。全体設定は変わりません。", ko: "재시도하거나 이번 차례에 이 확장을 사용하지 않고 계속할 수 있습니다. 전체 설정은 변경되지 않습니다." },
+  "本次跳过并继续": { tw: "本次略過並繼續", en: "Skip this turn and continue", ja: "今回はスキップして続行", ko: "이번에는 건너뛰고 계속" },
+  "第三方工具可能影响外部数据": { tw: "第三方工具可能影響外部資料", en: "Third-party tools may affect external data", ja: "サードパーティのツールは外部データに影響する場合があります", ko: "타사 도구가 외부 데이터에 영향을 줄 수 있습니다" },
+  "技能内容已截断": { tw: "技能內容已截斷", en: "Skill content truncated", ja: "スキルの内容は途中で切り詰められました", ko: "스킬 내용이 잘렸습니다" },
+} satisfies Messages;

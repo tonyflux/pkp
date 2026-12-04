@@ -660,6 +660,12 @@ export default {
     ja: "今後{who}のメタデータは常に許可",
     ko: "앞으로 {who}의 메타데이터는 항상 허용",
   },
+  "本对话中不再提示（已启用扩展与模型未变化时）": {
+    tw: "本對話中不再提示（已啟用擴充功能與模型未變更時）",
+    en: "Don't ask again in this conversation unless enabled extensions or the model change",
+    ja: "この会話では次回から確認しない（有効な拡張機能とモデルが変わらない場合）",
+    ko: "활성화된 확장 기능과 모델이 바뀌지 않으면 이 대화에서 다시 묻지 않기",
+  },
   "字幕内容单独设置，不受此项影响 · 本次预计 {n} tokens": {
     tw: "字幕內容單獨設定，不受此項影響 · 本次預計 {n} tokens",
     en: "Subtitle content is set separately and not affected · {n} tokens this time",
@@ -669,6 +675,7 @@ export default {
   "本对话上限 {n}": { tw: "本對話上限 {n}", en: "conversation limit {n}", ja: "この会話の上限 {n}", ko: "이 대화 한도 {n}" },
   不发送: { tw: "不傳送", en: "Don't send", ja: "送信しない", ko: "보내지 않음" },
   发送并始终允许: { tw: "傳送並一律允許", en: "Send and always allow", ja: "送信して常に許可", ko: "보내고 항상 허용" },
+  "发送，本对话不再提示": { tw: "傳送，本對話不再提示", en: "Send, don't ask again in chat", ja: "送信してこの会話では次回から確認しない", ko: "보내고 이 대화에서 다시 묻지 않기" },
   发送一次: { tw: "傳送一次", en: "Send once", ja: "今回だけ送信", ko: "한 번 보내기" },
   "继续说，例如：特别篇先保持原样": {
     tw: "繼續說，例如：特別篇先保持原樣",
@@ -875,7 +882,6 @@ export default {
   "已使用扩展工具": { tw: "已使用擴充工具", en: "Extension tool used", ja: "拡張ツールを使用しました", ko: "확장 도구 사용 완료" },
   "工具参数过长": { tw: "工具參數過長", en: "Tool arguments are too long", ja: "ツールの引数が長すぎます", ko: "도구 인수가 너무 깁니다" },
   "技能名称或路径无效": { tw: "技能名稱或路徑無效", en: "Invalid skill name or path", ja: "スキル名またはパスが無効です", ko: "스킬 이름 또는 경로가 잘못되었습니다" },
-  "无法加载 AI 扩展：{error}": { tw: "無法載入 AI 擴充：{error}", en: "Could not load AI extensions: {error}", ja: "AI 拡張を読み込めません：{error}", ko: "AI 확장을 불러올 수 없습니다: {error}" },
   "确认第三方工具调用": { tw: "確認第三方工具呼叫", en: "Confirm third-party tool call", ja: "外部ツールの呼び出しを確認", ko: "외부 도구 호출 확인" },
   "此工具可能访问或修改数据，或将数据发送到外部。请核对服务器、工具和完整参数；批准仅适用于本次调用。": { tw: "此工具可能存取或修改資料，或將資料傳送到外部。請核對伺服器、工具和完整參數；核准僅適用於本次呼叫。", en: "This tool may access or modify data or send it externally. Review the server, tool and complete arguments; approval applies only to this call.", ja: "このツールはデータへのアクセス・変更・外部送信が可能です。サーバー、ツール、すべての引数を確認してください。承認は今回のみ有効です。", ko: "이 도구는 데이터에 접근하거나 변경하거나 외부로 보낼 수 있습니다. 서버, 도구 및 전체 인수를 확인하세요. 승인은 이번 호출에만 적용됩니다." },
   "工具的结果会发送给模型，请勿批准包含敏感信息的不可信调用。": { tw: "工具的結果會傳送給模型，請勿核准包含敏感資訊的不可信呼叫。", en: "The tool result will be sent to the model. Do not approve untrusted calls involving sensitive information.", ja: "ツールの結果はモデルに送信されます。機密情報を含む信頼できない呼び出しは承認しないでください。", ko: "도구 결과는 모델로 전송됩니다. 민감한 정보가 포함된 신뢰할 수 없는 호출은 승인하지 마세요." },

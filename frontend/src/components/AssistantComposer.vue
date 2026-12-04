@@ -4,12 +4,13 @@
 // sends. While a turn, a step or a run is in flight it does not send; the
 // live turn's Stop sits beside it then.
 import { computed } from "vue";
+import AssistantExtensions from "./AssistantExtensions.vue";
 import Icon from "./Icon.vue";
 import SelectMenu, { type SelectOption } from "./SelectMenu.vue";
 import { t } from "../i18n";
 import { accountName, assistant, assistantScopeLabel, cancelAssistantTask, currentId, drive, pickedEntries, setAssistantScope, submitComposer } from "../store";
 
-const busy = computed(() => !!assistant.busy || !!assistant.live || assistant.running || !!assistant.consent || !!assistant.connect);
+const busy = computed(() => !!assistant.busy || !!assistant.live || assistant.running || !!assistant.consent || !!assistant.connect || !!assistant.extensionFailure || !!assistant.externalApproval);
 const canSend = computed(() => !busy.value && !!assistant.prompt.trim());
 const account = computed(() => accountName(assistant.account || currentId.value));
 const scopeKind = computed(() => assistant.scope.entries ? "selection" : assistant.scope.folder?.length ? "folder" : "drive");
@@ -46,6 +47,7 @@ function submit() {
       <SelectMenu :model-value="scopeKind" :options="scopeOptions" :label="t('助手范围')" :disabled="busy" @update:model-value="setAssistantScope">
         <span class="scope" :title="`${account} · ${assistantScopeLabel(assistant.scope)}`"><Icon name="folder" :size="14" /><span>{{ account }} · {{ assistantScopeLabel(assistant.scope) }}</span></span>
       </SelectMenu>
+      <AssistantExtensions :disabled="busy" />
       <span class="hint">{{ t("输入内容仅在你同意后发给模型") }}</span>
       <button v-if="assistant.live" class="stop" type="button" @click="cancelAssistantTask()">
         <Icon name="stop" :size="14" />
@@ -125,7 +127,7 @@ function submit() {
 }
 
 .hint {
-  flex: none;
+  flex: 1 1 auto;
   margin-left: auto;
   font-size: 11px;
   color: var(--fg-dim);
@@ -176,6 +178,7 @@ function submit() {
 
   .hint {
     display: none;
+    min-width: 0;
   }
 
   .stop {

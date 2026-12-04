@@ -10,6 +10,7 @@ import AssistantComposer from "./AssistantComposer.vue";
 import AssistantConfirmSheet from "./AssistantConfirmSheet.vue";
 import AssistantConnectSheet from "./AssistantConnectSheet.vue";
 import AssistantConsentSheet from "./AssistantConsentSheet.vue";
+import AssistantExtensionFailure from "./AssistantExtensionFailure.vue";
 import AssistantHome from "./AssistantHome.vue";
 import AssistantPlan from "./AssistantPlan.vue";
 import AssistantMCPApproval from "./AssistantMCPApproval.vue";
@@ -58,6 +59,7 @@ onMounted(() => void loadAISettings());
     <AssistantConsentSheet />
     <AssistantConnectSheet />
     <AssistantConfirmSheet />
+    <AssistantExtensionFailure />
     <AssistantMCPApproval />
   </section>
 </template>

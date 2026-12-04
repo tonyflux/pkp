@@ -92,6 +92,10 @@ export function readConversation(body: string, id: string): ConversationView | n
   const usage = isObject(o.usage) ? o.usage : {};
   const handles = isObject(o.handles) && Array.isArray(o.handles.records) ? (o.handles as unknown as HandleSnapshot) : { records: [] };
   const turns = (o.turns as unknown[]).filter((turn): turn is Turn => isObject(turn) && typeof turn.id === "string" && Array.isArray(turn.cards) && Array.isArray(turn.traces));
+  if (turns.some((turn) => turn.extensionSelection !== undefined &&
+    (!isObject(turn.extensionSelection) || !Array.isArray(turn.extensionSelection.skills) ||
+      !turn.extensionSelection.skills.every((name) => typeof name === "string") ||
+      !Array.isArray(turn.extensionSelection.servers) || !turn.extensionSelection.servers.every((name) => typeof name === "string")))) return null;
   if (turns.some((turn) => turn.cards.some((card) => !storedCard(card)))) return null;
   for (const turn of turns) for (const card of turn.cards) {
     if (["operation", "offline", "download", "share"].includes(card.kind) && card.state === "running") {

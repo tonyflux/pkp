@@ -58,11 +58,14 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => ({
 }));
 
 import {
+  answerExtensionFailure,
   answerExternalTool,
   accounts,
   aiSettings,
   answerConsent,
   assistant,
+  manageAssistantExtensions,
+  settingsFocus,
   askAssistant,
   setAssistantScope,
   organizeAssistantResults,
@@ -70,6 +73,7 @@ import {
   planCleanupEntries,
   planBackTo,
   openConversation,
+  newConversation,
   openPlanCard,
   openAssistantSearch,
   localSearch,
@@ -245,8 +249,9 @@ backend.answers.set("SetAIConsent", (id, level, always) => {
   consent[String(id)][level === "content" ? "content" : "metadata"] = !!always;
 });
 backend.answers.set("AISettings", () => aiSettings.value);
-backend.answers.set("AISkillsSettings", () => ({ path: "", skills: [] }));
-backend.answers.set("AIMCPTools", () => []);
+backend.answers.set("AISkillsSettings", () => ({ path: "", skills: [], problems: [] }));
+backend.answers.set("AIMCPServers", () => []);
+backend.answers.set("AIMCPServerTools", () => []);
 backend.answers.set("AIChat", () => (chatScript.shift() ?? (() => reply("好的。")))());
 answer("AIComplete", (_id: string, request: AIRequest) => identifyAnswer(request));
 backend.answers.set("FolderTree", (_account, folder) => (folder === "dl" ? below : [inbox0, ...below]));
@@ -614,7 +619,8 @@ describe("AI assistant · Scope and execution set", () => {
 describe("AI assistant · Per-turn authorization", () => {
   it("requires fresh data consent and separate approval for each MCP call", async () => {
     const tool = { name: "mcp_demo_lookup", server: "demo", tool: "lookup", description: "Lookup", schema: '{"type":"object"}', revision: "rev-1" };
-    backend.answers.set("AIMCPTools", () => [tool]);
+    backend.answers.set("AIMCPServers", () => [{ name: "demo", enabled: true, transport: "http" }]);
+    backend.answers.set("AIMCPServerTools", () => [tool]);
     backend.answers.set("AICallMCPTool", () => "result");
     consent.a.metadata = true;
     accounts.list.find((a) => a.id === "a")!.aiConsent = true;
@@ -632,9 +638,65 @@ describe("AI assistant · Per-turn authorization", () => {
     expect(assistant.conversation?.turns.at(-1)?.text).toBe("done");
   });
 
+  it("remembers extension consent within the same conversation until extensions, model, or conversation change", async () => {
+    let revision = "rev-1";
+    const makeTool = () => ({ name: "mcp_demo_lookup", server: "demo", tool: "lookup", description: "Lookup", schema: '{"type":"object"}', revision });
+    backend.answers.set("AIMCPServers", () => [{ name: "demo", enabled: true, transport: "http" }]);
+    backend.answers.set("AIMCPServerTools", () => [makeTool()]);
+    backend.answers.set("AICallMCPTool", () => "result");
+
+    chatScript = [() => reply("", [{ name: "mcp_demo_lookup", arguments: { query: "first" } }]), () => reply("first-done")];
+    await say("turn 1");
+    expect(consentSheets).toBe(1);
+    expect(assistant.consent?.extensions).toBe(true);
+    answerConsent(true, true);
+    await settle();
+    expect(callsOf("SetAIConsent")).toHaveLength(0);
+    expect(assistant.externalApproval).toEqual({ server: "demo", tool: "lookup", arguments: '{"query":"first"}' });
+    answerExternalTool(true);
+    await settle();
+    expect(assistant.conversation?.turns.at(-1)?.text).toBe("first-done");
+
+    // Second turn in the same conversation with unchanged extensions & model skips the per-turn sheet,
+    // while still requiring explicit approval for the MCP tool call.
+    chatScript = [() => reply("", [{ name: "mcp_demo_lookup", arguments: { query: "second" } }]), () => reply("second-done")];
+    await say("turn 2");
+    expect(consentSheets).toBe(1);
+    expect(assistant.consent).toBeNull();
+    expect(assistant.externalApproval).toEqual({ server: "demo", tool: "lookup", arguments: '{"query":"second"}' });
+    answerExternalTool(true);
+    await settle();
+    expect(assistant.conversation?.turns.at(-1)?.text).toBe("second-done");
+
+    // Changing tool revision invalidates the fingerprint and asks again.
+    revision = "rev-2";
+    chatScript = [() => reply("third-done")];
+    await say("turn 3");
+    expect(consentSheets).toBe(2);
+    answerConsent(true, true);
+    await settle();
+
+    // Changing model also invalidates the fingerprint.
+    aiSettings.value = { ...settings, model: "deepseek-reasoner" };
+    chatScript = [() => reply("fourth-done")];
+    await say("turn 4");
+    expect(consentSheets).toBe(3);
+    answerConsent(true, true);
+    await settle();
+
+    // Starting a new conversation requires fresh consent.
+    newConversation();
+    chatScript = [() => reply("new-chat-done")];
+    await say("turn 5");
+    expect(consentSheets).toBe(4);
+    answerConsent(false, false);
+    await settle();
+  });
+
   it("does not run a rejected or cancelled MCP call", async () => {
     const tool = { name: "mcp_demo_write", server: "demo", tool: "write", description: "Write", schema: '{"type":"object"}', revision: "rev-1" };
-    backend.answers.set("AIMCPTools", () => [tool]);
+    backend.answers.set("AIMCPServers", () => [{ name: "demo", enabled: true, transport: "http" }]);
+    backend.answers.set("AIMCPServerTools", () => [tool]);
     chatScript = [() => reply("", [{ name: tool.name, arguments: { file: "x" } }]), () => reply("stopped")];
     await say("write");
     answerConsent(true, false);
@@ -643,6 +705,162 @@ describe("AI assistant · Per-turn authorization", () => {
     await settle();
     expect(assistant.externalApproval).toBeNull();
     expect(callsOf("AICallMCPTool")).toHaveLength(0);
+  });
+
+  it("requires explicit recovery before continuing without a failed server", async () => {
+    backend.answers.set("AIMCPServers", () => [{ name: "broken", enabled: true, transport: "http" }, { name: "good", enabled: true, transport: "http" }]);
+    backend.answers.set("AIMCPServerTools", (_id, name) => {
+      if (name === "broken") throw new Error("offline");
+      return [];
+    });
+    await say("hello");
+    expect(assistant.extensionFailure).toMatchObject({ kind: "mcp", name: "broken" });
+    expect(modelCalls()).toBe(0);
+    expect(callsOf("AIMCPServerTools")).toHaveLength(1);
+    answerExtensionFailure("skip");
+    await settle();
+    expect(callsOf("AIMCPServerTools")).toHaveLength(2);
+    expect(assistant.consent).not.toBeNull();
+    expect(modelCalls()).toBe(0);
+    answerConsent(true, false);
+    await settle();
+    expect(modelCalls()).toBeGreaterThan(0);
+  });
+
+  it("asks for recovery rather than starting browser authorization during a conversation", async () => {
+    backend.answers.set("AIMCPServers", () => [{ name: "documents", enabled: true, transport: "http" }]);
+    backend.answers.set("AIMCPServerTools", () => { throw new Error("MCP OAuth authorization required; authorize this server in Settings"); });
+    await say("find documents");
+    expect(assistant.extensionFailure).toMatchObject({ name: "documents", kind: "mcp" });
+    expect(callsOf("AIAuthorizeMCP")).toHaveLength(0);
+    expect(modelCalls()).toBe(0);
+    answerExtensionFailure("cancel"); await settle();
+    expect(assistant.prompt).toBe("find documents");
+  });
+
+  it("skips broken skills only for the selected turn", async () => {
+    backend.answers.set("AISkillsSettings", () => ({ path: "/skills", skills: [{ name: "broken", description: "", enabled: true }, { name: "good", description: "good", enabled: true }], problems: ["broken"] }));
+    await say("hello");
+    expect(assistant.extensionFailure).toMatchObject({ kind: "skill", name: "broken" });
+    answerExtensionFailure("skip");
+    await settle();
+    expect(assistant.consent).not.toBeNull();
+    answerConsent(true, false);
+    await settle();
+    expect(modelBodies()).toContain("good");
+    expect(modelBodies()).not.toContain('\\"broken\\"');
+  });
+
+  it("discards previously loaded skills when a reload fails and the collection is skipped", async () => {
+    let loads = 0;
+    answer("AISkillsSettings", () => {
+      if (++loads === 1) return { path: "/skills", skills: [{ name: "stale-skill", description: "stale", enabled: true }], problems: ["broken"] };
+      throw new Error("skills unavailable");
+    });
+    await say("hello");
+    expect(assistant.extensionFailure?.kind).toBe("skill");
+    answerExtensionFailure("retry");
+    await settle();
+    expect(assistant.extensionFailure?.kind).toBe("skills");
+    answerExtensionFailure("skip");
+    await settle();
+    answerConsent(true, false);
+    await settle();
+    expect(modelBodies()).not.toContain("stale-skill");
+    expect(assistant.conversation!.turns.at(-1)!.extensionSelection?.skills).toEqual([]);
+  });
+
+  it("keeps exclusions through connect and uses fresh selection on the next turn", async () => {
+    aiSettings.value = { ...settings, configured: false };
+    answer("AISkillsSettings", () => ({ path: "", skills: [{ name: "included-skill", description: "yes", enabled: true }, { name: "excluded-skill", description: "no", enabled: true }], problems: [] }));
+    answer("AIMCPServers", () => [{ name: "included", enabled: true, transport: "http" }, { name: "excluded", enabled: true, transport: "http" }]);
+    answer("AIMCPServerTools", () => []);
+    assistant.extensionSelection = { skills: ["included-skill"], servers: ["included"] };
+    await say("connect first");
+    expect(assistant.connect).not.toBeNull();
+    answer("SetAIConnection", () => settings);
+    answer("TestAIConnection", () => ({ ok: true, tools: "yes", stream: "yes" }));
+    const connecting = connectModel("deepseek", "");
+    await settle();
+    expect(callsOf("AIMCPServerTools").map((call) => call.args[1])).toEqual(["included"]);
+    answerConsent(true, false);
+    expect(await connecting).toBe(true);
+    expect(modelBodies()).toContain("included-skill");
+    expect(modelBodies()).not.toContain("excluded-skill");
+    expect(assistant.extensionSelection).toBeNull();
+    await say("next turn");
+    expect(callsOf("AIMCPServerTools").map((call) => call.args[1])).toEqual(["included", "included", "excluded"]);
+    answerConsent(true, false);
+    await settle();
+    expect(modelBodies()).toContain("excluded-skill");
+  });
+
+  it("does not connect excluded servers and resets the selection after sending", async () => {
+    backend.answers.set("AIMCPServers", () => [{ name: "excluded", enabled: true, transport: "http" }, { name: "included", enabled: true, transport: "http" }]);
+    backend.answers.set("AIMCPServerTools", () => []);
+    assistant.extensionSelection = { skills: [], servers: ["included"] };
+    await say("hello");
+    expect(callsOf("AIMCPServerTools").map((call) => call.args[1])).toEqual(["included"]);
+    expect(assistant.extensionSelection).toBeNull();
+    answerConsent(true, false);
+    await settle();
+  });
+
+  it("rechecks an enabled server's transport after an explicit retry", async () => {
+    let transport = "http";
+    backend.answers.set("AIMCPServers", () => [{ name: "changed", enabled: true, transport }]);
+    let first = true;
+    backend.answers.set("AIMCPServerTools", (_id, _name, _allow, expected) => {
+      if (first) { first = false; transport = "stdio"; throw new Error("transport changed"); }
+      if (expected !== transport) throw new Error("stale transport");
+      return [];
+    });
+    await say("hello");
+    expect(assistant.extensionFailure?.name).toBe("changed");
+    answerExtensionFailure("retry");
+    await settle();
+    expect(callsOf("AIMCPServerTools").map((call) => call.args[3])).toEqual(["http", "stdio"]);
+    expect(assistant.consent).not.toBeNull();
+    answerConsent(false, false);
+    await settle();
+  });
+
+  it("closes the consent sheet and finishes cleanly when cancelled during a turn", async () => {
+    await say("取消这轮");
+    expect(assistant.consent).not.toBeNull();
+    cancelAssistantTask();
+    await settle();
+    expect(assistant.consent).toBeNull();
+    expect(assistant.live).toBeNull();
+    expect(assistant.conversation?.turns.at(-1)?.denied).toBe(true);
+    expect(modelCalls()).toBe(0);
+  });
+
+  it("clears pending composer extension selection when switching conversations", async () => {
+    assistant.extensionSelection = { skills: ["media"], servers: ["search"] };
+    const saved = JSON.stringify({ version: 1, turns: [{ id: "t1", user: "hi", text: "ok", cards: [], traces: [] }] });
+    answer("Conversation", () => saved);
+    await openConversation("other-conv");
+    expect(assistant.extensionSelection).toBeNull();
+  });
+
+  it("retains input and sends nothing when extension recovery is cancelled", async () => {
+    backend.answers.set("AIMCPServers", () => [{ name: "broken", enabled: true, transport: "http" }]);
+    backend.answers.set("AIMCPServerTools", () => { throw new Error("offline"); });
+    await say("keep this input");
+    expect(assistant.extensionFailure?.name).toBe("broken");
+    answerExtensionFailure("cancel");
+    await settle();
+    expect(assistant.extensionFailure).toBeNull();
+    expect(assistant.prompt).toBe("keep this input");
+    expect(modelCalls()).toBe(0);
+  });
+  it.each([["mcp", "ai-mcp"], ["servers", "ai-mcp"], ["skill", "ai-extensions"], ["skills", "ai-extensions"]] as const)("opens the correct settings panel after a %s failure", async (kind, tab) => {
+    assistant.extensionFailure = { kind, name: "broken", error: "offline" };
+    manageAssistantExtensions();
+    expect(assistant.extensionFailure).toBeNull();
+    expect(ui.route).toBe("settings");
+    expect(settingsFocus.tab).toBe(tab);
   });
 
   it("sends nothing before Send, and nothing at all after Do not send", async () => {
@@ -728,6 +946,35 @@ describe("AI assistant · Per-turn authorization", () => {
 });
 
 describe("AI assistant · Retry", () => {
+  it.each([false, true])("retries only effective extensions after reopening: %s", async (reopen) => {
+    answer("AISkillsSettings", () => ({ path: "", skills: [{ name: "kept-skill", description: "yes", enabled: true }, { name: "excluded-skill", description: "no", enabled: true }], problems: [] }));
+    answer("AIMCPServers", () => [{ name: "kept", enabled: true, transport: "http" }, { name: "excluded", enabled: true, transport: "http" }]);
+    answer("AIMCPServerTools", () => []);
+    assistant.extensionSelection = { skills: ["kept-skill"], servers: ["kept"] };
+    chatScript = [() => { throw new Error("offline"); }];
+    await say("retry this");
+    answerConsent(true, false);
+    await settle();
+    const conv = assistant.conversation!;
+    const failed = conv.turns.at(-1)!;
+    expect(failed.extensionSelection).toEqual({ skills: ["kept-skill"], servers: ["kept"] });
+    if (reopen) {
+      const saved = callsOf("SaveConversation").at(-1)!.args[2] as string;
+      answer("Conversation", () => saved);
+      assistantHome();
+      await openConversation(conv.id);
+    }
+    assistant.extensionSelection = { skills: ["excluded-skill"], servers: ["excluded"] };
+    void retryTurn(failed.id);
+    await settle();
+    expect(callsOf("AIMCPServerTools").map((call) => call.args[1])).toEqual(["kept", "kept"]);
+    answerConsent(true, false);
+    await settle();
+    expect(modelBodies()).not.toContain("excluded-skill");
+    expect(assistant.conversation!.turns.at(-1)!.extensionSelection).toEqual({ skills: ["kept-skill"], servers: ["kept"] });
+    expect(assistant.extensionSelection).toBeNull();
+  });
+
   it("offers Retry on a failed turn and asks the same words again in its place", async () => {
     chatScript = [
       () => {

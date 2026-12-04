@@ -1,3 +1,7 @@
+<script lang="ts">
+const sheetStack: symbol[] = [];
+</script>
+
 <script setup lang="ts">
 // The modal frame every AI Assistant sheet shares (Authorization, In-place configuration, Final confirmation): a
 // dimmed scrim over the canvas, focus held inside while it is up, Esc and
@@ -9,9 +13,11 @@ import Icon from "./Icon.vue";
 import { inSelectMenu } from "../dom";
 import { t } from "../i18n";
 
-const props = withDefaults(defineProps<{ labelledby: string; dismissable?: boolean }>(), { dismissable: true });
+const props = withDefaults(defineProps<{ labelledby: string; dismissable?: boolean; wide?: boolean }>(), { dismissable: true, wide: false });
 const emit = defineEmits<{ (e: "close"): void }>();
 
+const sheetId = Symbol();
+const isTop = () => sheetStack[sheetStack.length - 1] === sheetId;
 const panel = ref<HTMLElement>();
 // Whatever had focus when the sheet came up: the Send button, Check and confirm, …
 let opener: HTMLElement | null = null;
@@ -44,7 +50,7 @@ function onKeydown(event: KeyboardEvent) {
 
 // The sheet owns Esc ahead of the page behind it; an open select menu inside keeps its own.
 function onEscape(event: KeyboardEvent) {
-  if (event.key !== "Escape" || inSelectMenu(event)) return;
+  if (!isTop() || event.key !== "Escape" || inSelectMenu(event)) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   close();
@@ -52,21 +58,24 @@ function onEscape(event: KeyboardEvent) {
 
 // Focus that wanders out (a click on the scrim, a stray Tab from the page) comes back in.
 function onFocusIn(event: FocusEvent) {
-  if (!panel.value || panel.value.contains(event.target as Node)) return;
+  if (!isTop() || !panel.value) return;
+  const target = event.target as HTMLElement | null;
+  if (target && (panel.value.contains(target) || target.closest("[data-select-list]"))) return;
   (focusables()[0] ?? panel.value).focus({ preventScroll: true });
 }
 
 // A press that starts and ends on the scrim closes; a drag out of the sheet does not.
 let pressedScrim = false;
 function onScrimDown(event: PointerEvent) {
-  pressedScrim = event.target === event.currentTarget;
+  pressedScrim = isTop() && event.target === event.currentTarget;
 }
 function onScrimClick(event: MouseEvent) {
-  if (pressedScrim && event.target === event.currentTarget) close();
+  if (isTop() && pressedScrim && event.target === event.currentTarget) close();
   pressedScrim = false;
 }
 
 onMounted(async () => {
+  sheetStack.push(sheetId);
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   window.addEventListener("keydown", onEscape, true);
   document.addEventListener("focusin", onFocusIn);
@@ -76,6 +85,8 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  const index = sheetStack.lastIndexOf(sheetId);
+  if (index >= 0) sheetStack.splice(index, 1);
   window.removeEventListener("keydown", onEscape, true);
   document.removeEventListener("focusin", onFocusIn);
   // Back to the opener once this sheet is gone, if the page still has it and
@@ -96,6 +107,7 @@ onBeforeUnmount(() => {
       <section
         ref="panel"
         class="sheet glass glass-sheet ai-sheet"
+        :class="{ wide }"
         role="dialog"
         aria-modal="true"
         :aria-labelledby="labelledby"
@@ -132,6 +144,10 @@ onBeforeUnmount(() => {
   /* Rises without fading in: a sheet that comes up while the window is in
      the background (WebKit holds its animations there) is still readable. */
   animation: ai-sheet-rise var(--dur) var(--ease);
+}
+
+.ai-sheet.wide {
+  width: min(600px, calc(100vw - 32px));
 }
 
 .ai-sheet :deep(h2),

@@ -16,6 +16,15 @@ function body(cards: unknown[]) {
 }
 
 describe("saved assistant confirmations", () => {
+  it("accepts legacy turns and validates saved extension selections", () => {
+    expect(readConversation(body([]), "conversation")?.turns[0].extensionSelection).toBeUndefined();
+    const saved = (selection: unknown) => JSON.stringify({ version: 1, turns: [{ id: "turn", cards: [], traces: [], extensionSelection: selection }] });
+    expect(readConversation(saved({ skills: [], servers: ["kept"] }), "conversation")?.turns[0].extensionSelection).toEqual({ skills: [], servers: ["kept"] });
+    for (const selection of [null, {}, { skills: [1], servers: [] }, { skills: [], servers: "all" }]) {
+      expect(readConversation(saved(selection), "conversation")).toBeNull();
+    }
+  });
+
   it("marks every interrupted write as failed without replaying or losing accepted results", () => {
     const cards = [operation, ...["offline", "download", "share"].map((kind) => ({ kind, id: kind, state: "running", note: "", rows: [] }))];
     const loaded = readConversation(body(cards), "conversation")!;
