@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+## 1.0.4 · 2026-12-06
+
 - Desktop HTTP MCP connections support OAuth in the system browser and automatically renew access when the provider issues a refresh token. Manual Bearer tokens remain supported.
 
 - Select the skills root folder with the system folder picker in Settings → AI extensions → Skills. Search skills.sh or provide a skills.sh link or GitHub repository to review and install skills without overwriting existing skills.

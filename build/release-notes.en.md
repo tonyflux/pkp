@@ -1,14 +1,14 @@
-# PKP 1.0.3
+# PKP 1.0.4
 
 [简体中文 / Bilingual release notes](release-notes.md)
 
-- Browse recently added files in the sidebar, ordered by creation time, with filtering, preview and folder location. The page refreshes after index sync, and a per-account badge tracks newly discovered unviewed files.
-- AI Assistant supports on-demand Agent Skills and user-configured stdio or Streamable HTTP MCP servers. Each MCP call requires confirmation, and credentials use the system vault.
-- Check and explicitly enable PKP cloud configuration for each account without uploading credentials or local settings; this does not grant paid access.
-- Windows: Choose a new download folder even if the previous folder is unavailable; folder-picker errors are shown.
+- Discover skills from skills.sh or GitHub, review their contents and install them without overwriting local files. Choose the skills root folder and inspect installed skills' sources and local changes.
+- Remove installed skills to the system trash after reviewing their actual path, shared folders and local changes.
+- Test MCP connections, inspect available tools and preview JSON configurations before importing. Desktop HTTP MCP servers can use system-browser OAuth, with refresh tokens stored in the system credential store.
+- Choose skills and MCP servers for each assistant turn; retry or explicitly skip unavailable extensions. Server startup is disclosed, and each tool call still requires separate approval.
 
-**Upgrading from macOS 1.0.1:** The existing updater may still report another instance because it uses the old helper. If this happens, quit PKP and manually replace the installed app with the app from the 1.0.3 DMG. Your accounts and settings are retained.
+**Upgrading from macOS 1.0.1:** The existing updater may still report another instance because it uses the old helper. If this happens, quit PKP and manually replace the installed app with the app from the 1.0.4 DMG. Your accounts and settings are retained.
 
 macOS builds are ad hoc signed and not notarized; Windows installers are not Authenticode-signed. Real-device validation of Windows upgrade, authorization and rollback remains outstanding. On Linux, install the verified package manually or replace the AppImage after exiting PKP.
 
-[Installation](https://github.com/tonyflux/pkp/blob/v1.0.3/docs/INSTALL.en.md) · [Changes since 1.0.2](https://github.com/tonyflux/pkp/compare/v1.0.2...v1.0.3)
+[Installation](https://github.com/tonyflux/pkp/blob/v1.0.4/docs/INSTALL.en.md) · [Changes since 1.0.3](https://github.com/tonyflux/pkp/compare/v1.0.3...v1.0.4)
