@@ -4,6 +4,17 @@
 
 ## Unreleased
 
+- Desktop HTTP MCP connections support OAuth in the system browser and automatically renew access when the provider issues a refresh token. Manual Bearer tokens remain supported.
+
+- Select the skills root folder with the system folder picker in Settings → AI extensions → Skills. Search skills.sh or provide a skills.sh link or GitHub repository to review and install skills without overwriting existing skills.
+
+- Remove installed skills to the computer's system trash after reviewing the actual path and the effect on shared folders and local changes.
+
+- Long skill descriptions start collapsed. Discovery warns about same-name local items and can open the local skill; installation still never overwrites existing content.
+
+- Enable individual skills, test MCP servers and inspect their tools, and choose extensions per assistant turn. Retry or explicitly skip unavailable extensions; conversation steps identify the skill or tool used.
+- Check the source, revision and local file changes for installed skills. Preview MCP configurations before importing them, see when a connection test finished, and distinguish server startup from individual tool approvals when choosing extensions for a turn.
+
 ## 1.0.3 · 2026-11-30
 
 - Add “Recently added” to browse the current account's indexed files outside the trash by creation time, with filtering, preview and folder location; the list appears after the initial index is ready. The index syncs every two minutes and after operations, refreshing the page automatically. A per-account sidebar badge counts newly discovered unviewed files, excluding files present during the initial index build; a successful page load or refresh while open marks them viewed, and counts persist across restarts.
