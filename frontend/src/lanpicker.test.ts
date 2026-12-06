@@ -455,6 +455,17 @@ describe("desktop preparation picker", () => {
     const host = document.createElement("div"); document.body.append(host); app = createApp(LANView); app.mount(host); await settle();
     await click("[data-lan-choose-preparation]");
   }
+  it("marks the selected preparation mode and keeps both choices interactive", async () => {
+    await mount();
+    const original = document.querySelector<HTMLInputElement>('input[value="original"]')!;
+    const compatible = document.querySelector<HTMLInputElement>('input[value="compatible"]')!;
+    expect(original.checked).toBe(true);
+    expect(original.closest("label")?.classList.contains("on")).toBe(true);
+    await click('input[value="compatible"]');
+    expect(compatible.checked).toBe(true);
+    expect(compatible.closest("label")?.classList.contains("on")).toBe(true);
+    expect(original.closest("label")?.classList.contains("on")).toBe(false);
+  });
   it("distinguishes original and desktop compatibility readiness, including selections across modes", async () => {
     await mount();
     bridge.ListPreparationEntries.mockResolvedValue([

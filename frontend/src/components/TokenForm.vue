@@ -23,15 +23,15 @@ const lifetimes = [
 ];
 
 const levels = [
-  { scopes: ["files:read"], label: N_("读取文件"), desc: N_("查看并下载你的文件") },
-  { scopes: ["files:read", "files:write"], label: N_("读取和写入文件"), desc: N_("查看、下载、上传并整理你的文件") },
+  { scopes: ["files:read"], label: N_("读取文件"), desc: N_("查看并下载文件") },
+  { scopes: ["files:read", "files:write"], label: N_("读取和写入文件"), desc: N_("查看、下载、上传和整理文件") },
   { scopes: ["files:read", "files:write", "files:manage"], label: N_("管理文件"), desc: N_("完整文件管理（含移入回收站）") },
 ];
 
 const extras = [
   { scope: "cloud_download", label: N_("云添加"), desc: N_("创建云添加任务") },
   { scope: "share", label: N_("分享"), desc: N_("创建并管理分享链接") },
-  { scope: "account", label: N_("账号设置"), desc: N_("查看并修改你的资料与偏好设置") },
+  { scope: "account", label: N_("账号设置"), desc: N_("查看并修改资料与偏好设置") },
 ];
 
 const label = ref("");
@@ -103,11 +103,11 @@ onMounted(() => labelInput.value?.focus());
           :class="{ on: level === i }"
           @click="level = i"
         >
-          <i class="mark radio" />
           <span class="option-text">
             <strong>{{ t(l.label) }}</strong>
             <small>{{ t(l.desc) }}</small>
           </span>
+          <span v-if="level === i" class="option-current" aria-hidden="true">{{ t("当前") }}</span>
         </button>
       </div>
     </div>
@@ -232,6 +232,18 @@ h3 {
   background: color-mix(in srgb, var(--fg) 6%, transparent);
 }
 
+.option[role="radio"].on {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: var(--accent-soft);
+}
+
+.option-current {
+  flex: none;
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 12px;
+}
+
 .option-text {
   display: flex;
   flex-direction: column;
@@ -257,9 +269,6 @@ h3 {
   transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 
-.mark.radio {
-  border-radius: 50%;
-}
 
 .mark.box {
   border-radius: 5px;
@@ -268,10 +277,6 @@ h3 {
 .option.on .mark {
   border-color: transparent;
   background: var(--primary) border-box;
-  box-shadow: inset 0 0 0 4px color-mix(in srgb, var(--canvas-flat) 85%, transparent);
-}
-
-.option.on .mark.box {
   box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--canvas-flat) 85%, transparent);
 }
 

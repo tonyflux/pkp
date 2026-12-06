@@ -67,7 +67,7 @@ function boldParts(sentence: string, values: Record<string, string>): { text: st
 }
 const marked = { what: `${MARK}what${MARK}`, place: `${MARK}place${MARK}` };
 const runningLead = computed(() =>
-  boldParts(t("{what}将解压至 {place} 下的「{folder}」，您可继续浏览其他文件，完成后将在底部提示。", { ...marked, folder: madeFolder.value }), {
+  boldParts(t("{what}将解压至 {place} 下的「{folder}」，可继续浏览其他文件，完成后将在底部提示。", { ...marked, folder: madeFolder.value }), {
     what: madeWhat.value,
     place: extract.task.place,
   }),
@@ -288,7 +288,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
             <span class="emblem"><Icon name="archive" :size="34" /></span>
             <span class="gate-kicker">{{ t("正在读取压缩包") }}</span>
             <h3>{{ t("正在获取文件列表…") }}</h3>
-            <p>{{ t("将先尝试直接读取；如需密码再提示您输入。") }}</p>
+            <p>{{ t("将先尝试直接读取；如需密码再提示输入。") }}</p>
             <Orbit :size="20" />
           </div>
 
@@ -296,7 +296,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
             <span class="emblem"><Icon name="lock" :size="32" /></span>
             <span class="gate-kicker">{{ t("需要密码") }}</span>
             <h3>{{ t("这个压缩包需要密码") }}</h3>
-            <p id="extract-password-hint">{{ t("输入密码后就能读取文件列表，再挑要解压的内容。") }}</p>
+            <p id="extract-password-hint">{{ t("输入密码以读取文件列表，再选择要解压的内容。") }}</p>
             <div class="password">
               <label for="extract-password">{{ t("压缩包密码") }}</label>
               <div class="secret" :class="{ wrong: extract.passwordError }">
@@ -402,12 +402,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
                   :disabled="extract.submitting"
                   @click="setExtractHere"
                 >
-                  <span class="radio" aria-hidden="true" />
                   <Icon name="folder" :size="20" />
                   <span class="dest-words">
                     <strong>{{ t("当前文件夹") }}</strong>
                     <small :title="herePath">{{ herePath }}</small>
                   </span>
+                  <span v-if="extract.dest === 'here'" class="dest-current" aria-hidden="true">{{ t("当前") }}</span>
                 </button>
                 <button
                   ref="otherButton"
@@ -417,12 +417,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
                   :disabled="extract.submitting"
                   @click="openExtractBrowser"
                 >
-                  <span class="radio" aria-hidden="true" />
                   <Icon name="folder" :size="20" />
                   <span class="dest-words">
                     <strong>{{ t("选择其他文件夹") }}</strong>
                     <small :title="chosenPath">{{ chosenPath }}</small>
                   </span>
+                  <span v-if="extract.dest === 'other'" class="dest-current" aria-hidden="true">{{ t("当前") }}</span>
                   <Icon class="chevron" name="chevronRight" :size="16" />
                 </button>
               </div>
@@ -457,7 +457,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
                 <p v-if="extract.task.place" class="lead">
                   <template v-for="(part, i) in runningLead" :key="i"><strong v-if="part.bold">{{ part.text }}</strong><template v-else>{{ part.text }}</template></template>
                 </p>
-                <p v-else class="lead">{{ t("此压缩包正在云端解压，您可先浏览其他文件，完成后将在底部提示。") }}</p>
+                <p v-else class="lead">{{ t("此压缩包正在云端解压，可先浏览其他文件，完成后将在底部提示。") }}</p>
                 <div class="progress-head">
                   <span>{{ t("正在处理") }}</span>
                   <span>{{
@@ -900,27 +900,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
   font-size: 14px;
 }
 
-.radio {
-  display: grid;
-  place-items: center;
+.dest-current {
   flex: none;
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
-  border: 1.5px solid var(--fg-dim);
+  color: var(--accent);
+  font-size: 12px;
 }
 
-.dest[aria-checked="true"] .radio {
-  border-color: var(--accent);
-}
-
-.dest[aria-checked="true"] .radio::after {
-  content: "";
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--accent);
-}
 
 .note {
   margin-top: 10px;

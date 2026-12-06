@@ -8,6 +8,7 @@ import PickerItems from "./PickerItems.vue";
 import type { Entry, PreparationEntry } from "../../bindings/github.com/tonyflux/pkp/internal/lanshare/models";
 import { LANService, lanError } from "../lanstore";
 import { accounts, appLocked } from "../store";
+import { vSlide } from "../slide";
 import { t } from "../i18n";
 
 const props = defineProps<{ spaceId: string; spaceName: string; opener?: HTMLElement }>();
@@ -227,8 +228,8 @@ onBeforeUnmount(() => {
           </div>
           <h3 ref="selectionHeading" tabindex="-1">{{ t('lan|已选择 {n} 个文件', { n: selected.length }) }}</h3>
           <ul v-if="selected.length" class="selection"><li v-for="file in selected" :key="file.id"><div><span>{{ file.path }}</span><span v-if="isReady(file)" class="selected-ready"> · {{ kind === 'original' ? t('lan|原件已就绪') : t('lan|兼容准备已就绪') }}</span><p v-if="file.error" class="error" role="alert">{{ file.error }}</p></div><button type="button" :disabled="busy" :aria-label="t('lan|取消选择 {name}', { name: file.name })" :data-prepare-remove="file.id" @click="selected = selected.filter(item => item.id !== file.id)">×</button></li></ul>
-          <fieldset :disabled="busy"><legend>{{ t('lan|准备方式') }}</legend><label><input v-model="kind" type="radio" value="original"/> {{ t('lan|原件') }}</label><label><input v-model="kind" type="radio" value="compatible"/> {{ t('lan|常见设备兼容副本') }}</label></fieldset>
-          <p>{{ t('lan|兼容准备以 H.264/AAC/MP4 为常见设备目标，不保证所有设备可用；原件已兼容时可能直接复用，HDR 或不支持的媒体可能失败。') }}</p>
+          <fieldset :disabled="busy"><legend>{{ t('lan|准备方式') }}</legend><div v-slide class="prepare-kind glass-well"><label :class="{ on: kind === 'original' }"><input v-model="kind" type="radio" name="prepare-kind" value="original"/>{{ t('lan|原件') }}</label><label :class="{ on: kind === 'compatible' }"><input v-model="kind" type="radio" name="prepare-kind" value="compatible"/>{{ t('lan|常见设备兼容副本') }}</label></div></fieldset>
+          <p>{{ t('lan|兼容准备以常见设备支持的 H.264/AAC/MP4 为目标，不保证适配所有设备；若原件已兼容则直接复用，HDR 或不支持的媒体可能失败。') }}</p>
           <p>{{ t('lan|索引较大的 MP4 可通过兼容准备无损重新封装，加快起播，原件保持不变。') }}</p>
           <p>{{ t('lan|兼容准备仅适用于受支持的媒体文件，其他文件会逐项报告失败；可改选原件。') }}</p>
           <p v-if="submitted && pending.length" role="status">{{ t('lan|部分文件已提交，未提交的文件仍保留在列表中，可继续准备或查看任务。') }}</p>
@@ -275,6 +276,14 @@ h3 { font-size: 15px; margin: 15px 0 8px; }
 .selection p { margin: 3px 0; }
 .error { color: var(--danger); }
 fieldset { display: flex; flex-wrap: wrap; gap: 12px; border: 0; padding: 12px 0 0; margin: 0; }
+.prepare-kind { display: inline-flex; max-width: 100%; padding: 4px; border-radius: 10px; }
+.prepare-kind::before { background: var(--primary); }
+.prepare-kind label { position: relative; display: inline-flex; align-items: center; justify-content: center; min-width: 0; min-height: 36px; padding: 6px 15px; border-radius: 7px; color: var(--fg-dim); font-size: 13px; text-align: center; cursor: pointer; }
+.prepare-kind label.on { color: var(--on-primary); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.prepare-kind input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.prepare-kind label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+fieldset:disabled .prepare-kind { opacity: .6; }
+fieldset:disabled .prepare-kind label { cursor: not-allowed; }
 footer { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 10px; }
 .selection-jump { padding-left: 0; font-size: 13px; color: var(--fg-dim); }
 .footer-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-left: auto; }

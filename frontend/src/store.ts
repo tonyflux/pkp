@@ -4248,7 +4248,7 @@ export function openExtract(entry: Entry) {
       if (session === extractSession) extract.here = (trail ?? []).map((c) => ({ id: c.id, name: c.name }));
     })
     .catch(() => {
-      if (session === extractSession) extract.note = t("没有读到压缩包所在的文件夹，请选择其他文件夹。");
+      if (session === extractSession) extract.note = t("无法读取压缩包所在文件夹，请选择其他文件夹。");
     });
   void readArchive("");
 }
@@ -4454,7 +4454,7 @@ export async function submitExtract() {
   }
   const target = extractTarget.value;
   if (!target) {
-    extract.note = extract.dest === "other" ? t("请先选择目标文件夹。") : t("压缩包所在的文件夹还没有读到，请稍候或选择其他文件夹。");
+    extract.note = extract.dest === "other" ? t("请先选择目标文件夹。") : t("无法读取压缩包所在文件夹，请稍后或选择其他文件夹。");
     return;
   }
   const session = extractSession;
@@ -4501,7 +4501,7 @@ export async function submitExtract() {
   } catch (err) {
     if (session !== extractSession) return;
     if (await sessionLost()) return closeExtract();
-    extract.note = t("没有开始解压：{error}", { error: errorText(err) });
+    extract.note = t("无法开始解压：{error}", { error: errorText(err) });
   } finally {
     if (session === extractSession) extract.submitting = false;
   }
@@ -4563,7 +4563,7 @@ function finishExtract(taskId: string, job: ExtractJob, done: boolean, fileId: s
   } else if (done) {
     notify(job.place ? t("「{name}」已解压到「{place}」", { name: job.name, place: job.place }) : t("「{name}」已解压完成", { name: job.name }), "success");
   } else {
-    notify(t("「{name}」没有解压完成：{error}", { name: job.name, error: taskFailure(error) }), "error");
+    notify(t("「{name}」解压未完成：{error}", { name: job.name, error: taskFailure(error) }), "error");
   }
 }
 
