@@ -148,12 +148,6 @@
         color: var(--dim);
         font-size: 11px;
       }
-      .note.up {
-        color: var(--first-seen);
-      }
-      .note.down {
-        color: #d45b53;
-      }
       .chart {
         padding: 18px;
         margin-bottom: 12px;
@@ -427,52 +421,52 @@
         <button type="button" class="refresh" id="refresh">Refresh</button>
       </header>
       <p><a href="/crashes">Crash reports</a></p>
-      <p class="meta">Observed reporting installations · current unreleased source defaults on with opt-out · not people, downloads, or total actual installs.</p>
+      <p class="meta">Observed reporting installations (v0.3.0+ default on with opt-out).</p>
       <div id="banner" hidden></div>
       <section class="kpis" aria-label="Observed reporting installation statistics">
         <div class="card kpi">
-          <div class="label">Today's observed active installations (DAI)</div>
+          <div class="label">Active today (DAI)</div>
           <div class="value" id="k-today">–</div>
-          <div class="note" id="k-today-note"></div>
+          <div class="note">Partial day; not comparable with yesterday</div>
         </div>
         <div class="card kpi">
-          <div class="label">Yesterday's observed active installations</div>
+          <div class="label">Active yesterday</div>
           <div class="value" id="k-yesterday">–</div>
           <div class="note">Received reports only</div>
         </div>
         <div class="card kpi">
-          <div class="label">7-day observed active installations</div>
+          <div class="label">7-day active</div>
           <div class="value" id="k-active7">–</div>
           <div class="note"></div>
         </div>
         <div class="card kpi">
-          <div class="label">30-day observed active installations</div>
+          <div class="label">30-day active</div>
           <div class="value" id="k-active30">–</div>
           <div class="note"></div>
         </div>
         <div class="card kpi">
-          <div class="label" id="k-first-seen-label">First-seen installation IDs</div>
+          <div class="label" id="k-first-seen-label">First-seen IDs</div>
           <div class="value" id="k-first-seen">–</div>
           <div class="note" id="k-first-seen-note"></div>
         </div>
         <div class="card kpi">
-          <div class="label">Cumulative observed installations</div>
+          <div class="label">Cumulative installations</div>
           <div class="value" id="k-observed">–</div>
           <div class="note">Distinct reported IDs through today</div>
         </div>
       </section>
       <section class="card chart">
         <h2>
-          Observed daily active and first-seen installations
+          Daily active and first-seen installations
           <span class="legend"
             ><span><i class="key-active"></i>Active</span
-            ><span><i class="key-first-seen"></i>First seen</span></span
+            ><span><i class="key-first-seen"></i>First-seen IDs (included in active)</span></span
           >
         </h2>
         <svg
           id="chart"
           role="img"
-          aria-label="Observed daily active and first-seen installations"
+          aria-label="Daily active and first-seen installations"
         ></svg>
         <div class="tip" id="tip" aria-live="polite"></div>
       </section>
@@ -498,28 +492,11 @@
         </div>
       </section>
       <footer>
-        Current unreleased source defaults statistics on, preserves explicit off
-        choices, and offers a one-time notice explaining the turn-off switch
-        in Settings → Privacy &amp; Security. Acknowledgment or dismissal
-        is not consent and leaves statistics enabled; recording starts at startup
-        and sending can begin about 30 seconds later, before acknowledgment.
-        Without an endpoint, no recording, sending, or notice occurs.
-        An installation is active on a local date once its report has arrived.
-        Launch frequency and feature use are not counted. Released v0.1.0
-        defaulted on and released v0.2.0 defaulted off; history is not all opt-in.
-        Dates are each installation's local dates,
-        not a single global 24-hour window; today is the viewer's local date.
-        Reports can arrive late or after offline use, so past dates can change
-        and today's counts are incomplete. Unreported installations are absent;
-        this is not a census of all installs. First seen is an ID's earliest
-        reported activity date, not its actual install date. Cumulative observed
-        installations count distinct reported random IDs. Multiple devices,
-        reinstalling with a new ID, or disabling and re-enabling statistics can
-        add IDs, so these numbers are not real people, downloads, or total actual
-        installs. Turning statistics off deletes local IDs and pending dates,
-        not server history or requests already sent. History is retained.
-        Reports are unauthenticated and can be forged; rate limiting does not
-        verify installations.
+        Statistics default on in v0.3.0+ with opt-out in Settings → Privacy &amp; Security
+        (v0.1.0 defaulted on; v0.2.0 defaulted off). Dates reflect each installation's
+        local calendar date, deduplicated by random installation ID; delayed or offline reports
+        may update recent dates and uninstalled or opted-out devices are excluded.
+        Reports are unauthenticated and represent reporting installations rather than unique users.
       </footer>
     </main>
     <script nonce="{{nonce}}">
@@ -536,6 +513,8 @@
         "darwin/amd64": "macOS · Intel",
         "windows/amd64": "Windows · x64",
         "windows/arm64": "Windows · ARM",
+        "linux/amd64": "Linux · x86_64",
+        "linux/arm64": "Linux · ARM64",
       };
       const fmt = new Intl.NumberFormat("en-US");
       const $ = (id) => document.getElementById(id);
@@ -584,7 +563,7 @@
           data = await res.json();
           banner(
             data.summary.observed === 0
-              ? "No reports yet. Only installations with an enabled reporting endpoint that have not opted out and successfully report can appear; offline or pending reports arrive later. These are not all installations or real people."
+              ? "No reports received yet. Only installations that have not opted out and successfully report appear here."
               : "",
           );
           render();
@@ -602,10 +581,6 @@
         $("meta").textContent =
           `${data.viewer ? data.viewer + " · " : ""}Updated ${new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })} · through ${data.today}`;
         $("k-today").textContent = fmt.format(s.today);
-        const delta = s.today - s.yesterday,
-          note = $("k-today-note");
-        note.textContent = delta ? `${delta > 0 ? "+" : ""}${fmt.format(delta)} vs yesterday · partial day` : "Partial day";
-        note.className = `note ${delta > 0 ? "up" : delta < 0 ? "down" : ""}`;
         $("k-yesterday").textContent = fmt.format(s.yesterday);
         $("k-active7").textContent = fmt.format(s.active7);
         $("k-active30").textContent = fmt.format(s.active30);

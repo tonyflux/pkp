@@ -262,9 +262,14 @@ export default {
   },
   使用统计: { tw: "使用統計", en: "Usage statistics", ja: "利用統計", ko: "사용 통계" },
   发送匿名使用统计: { tw: "傳送匿名使用統計", en: "Send anonymous usage statistics", ja: "匿名の利用統計を送信", ko: "익명 사용 통계 보내기" },
-  "仅统计每日启动情况，不会记录您的具体操作内容或使用频次": {
-    tw: "僅統計每日啟動情況，不會記錄您的具體操作內容或使用頻次",
-    en: "Only counts daily active PKP installs—never tracks which features you use or how often.",
+  统计已关闭: { tw: "統計已關閉", en: "Statistics are off", ja: "統計はオフです", ko: "통계가 꺼져 있습니다" },
+  上报不可用: { tw: "無法上報", en: "Reporting is unavailable", ja: "送信できません", ko: "보고를 사용할 수 없습니다" },
+  "发送失败，正在重试": { tw: "傳送失敗，正在重試", en: "Sending failed; retrying", ja: "送信に失敗しました。再試行中です", ko: "전송에 실패하여 재시도 중입니다" },
+  "本次运行最近一次成功发送：{time}": { tw: "本次執行最近一次成功傳送：{time}", en: "Last successful send this session: {time}", ja: "今回の起動中の最終送信成功：{time}", ko: "이번 실행에서 마지막 전송 성공: {time}" },
+  等待本次运行首次发送: { tw: "等待本次執行首次傳送", en: "Waiting for the first send this session", ja: "今回の起動中の初回送信を待っています", ko: "이번 실행의 첫 전송을 기다리는 중입니다" },
+  "仅统计每日启动次数，不记录具体操作或使用频次": {
+    tw: "僅統計每日啟動次數，不記錄具體操作或使用頻次",
+    en: "Counts daily active installs only. Never tracks features used or frequency.",
     ja: "毎日どれくらいの人が PKP を開いているかだけを集計し、操作内容や使用回数は記録しません。",
     ko: "매일 PKP를 실행한 설치 수만 집계하며 어떤 기능을 몇 번 썼는지는 기록하지 않습니다.",
   },
@@ -292,9 +297,9 @@ export default {
     ja: "匿名の利用統計は初期設定でオンです",
     ko: "익명 사용 통계가 기본적으로 켜져 있습니다",
   },
-  "该功能默认开启，您可随时前往「设置 → 隐私与安全」关闭（关闭此提示不会停用统计）。": {
-    tw: "此功能預設開啟，您可隨時前往「設定 → 隱私與安全」關閉（關閉此提示不會停用統計）。",
-    en: "On by default—you can turn it off anytime in Settings → Privacy & Security (closing this notice keeps it enabled).",
+  "默认开启，可随时在「设置 → 隐私与安全」中关闭（关闭此提示不会停用统计）。": {
+    tw: "預設開啟，可隨時在「設定 → 隱私與安全」中關閉（關閉此提示不會停用統計）。",
+    en: "Enabled by default. Turn it off anytime in Settings → Privacy & Security (dismissing this notice keeps it on).",
     ja: "初期設定でオンになっています。「設定 → プライバシーとセキュリティ」からいつでもオフにできます（この案内を閉じても統計は止まりません）。",
     ko: "기본적으로 켜져 있으며 ‘설정 → 개인정보 보호 및 보안’에서 언제든 끌 수 있습니다(이 안내를 닫아도 통계는 꺼지지 않습니다).",
   },

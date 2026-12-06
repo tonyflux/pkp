@@ -34,11 +34,10 @@ import (
 // Reports are idempotent per (install, day), so retries never add another activity.
 
 const (
-	telemetryFileName = "telemetry.json"
-	// The first report waits for the app to settle; then one an hour.
-	telemetryFirstSend = 30 * time.Second
-	telemetrySendEvery = time.Hour
-	telemetryTimeout   = 15 * time.Second
+	telemetryFileName   = "telemetry.json"
+	telemetrySendEvery  = time.Hour
+	telemetryRetryEvery = time.Minute
+	telemetryTimeout    = 15 * time.Second
 	// Days kept while the server cannot be reached; older ones are dropped.
 	telemetryKeepDays  = 30
 	telemetryDayLayout = "2006-01-02"
@@ -46,8 +45,11 @@ const (
 
 // TelemetryState is Anonymous Usage Statistics as the settings page shows it.
 type TelemetryState struct {
-	Enabled     bool `json:"enabled"`
-	NeedsNotice bool `json:"needsNotice"`
+	Enabled     bool   `json:"enabled"`
+	NeedsNotice bool   `json:"needsNotice"`
+	Available   bool   `json:"available"`
+	LastSent    string `json:"lastSent"`
+	SendFailed  bool   `json:"sendFailed"`
 }
 
 // telemetryDay is one active local date, represented as app.open=1.
@@ -95,6 +97,8 @@ type TelemetryService struct {
 	rec        *telemetryRecord
 	dirty      bool
 	cancelSend context.CancelFunc
+	lastSent   time.Time
+	sendFailed bool
 }
 
 // NewTelemetryService prepares Anonymous Usage Statistics. An empty endpoint (a development
@@ -121,7 +125,7 @@ func NewTelemetryService(drive *DriveService, endpoint, version string) *Telemet
 	return u
 }
 
-// ServiceStartup marks this local day active and begins the hourly report.
+// ServiceStartup marks this local day active and sends asynchronously.
 func (u *TelemetryService) ServiceStartup(context.Context, application.ServiceOptions) error {
 	if u.endpoint == "" {
 		return nil
@@ -133,8 +137,8 @@ func (u *TelemetryService) ServiceStartup(context.Context, application.ServiceOp
 
 // ServiceShutdown keeps pending active days for the next run.
 func (u *TelemetryService) ServiceShutdown() error {
-	u.once.Do(func() { close(u.stop) })
 	u.mu.Lock()
+	u.once.Do(func() { close(u.stop) })
 	defer u.mu.Unlock()
 	if u.cancelSend != nil {
 		u.cancelSend()
@@ -144,7 +148,7 @@ func (u *TelemetryService) ServiceShutdown() error {
 }
 
 func (u *TelemetryService) loop() {
-	wait := time.NewTimer(telemetryFirstSend)
+	wait := time.NewTimer(0)
 	defer wait.Stop()
 	for {
 		select {
@@ -159,11 +163,14 @@ func (u *TelemetryService) loop() {
 		default:
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), telemetryTimeout)
-		if err := u.send(ctx); err != nil {
-			u.log.Debug("telemetry: report not sent", "error", err)
-		}
+		err := u.send(ctx)
 		cancel()
-		wait.Reset(telemetrySendEvery)
+		delay := telemetrySendEvery
+		if err != nil {
+			u.log.Debug("telemetry: report not sent", "error", err)
+			delay = telemetryRetryEvery
+		}
+		wait.Reset(delay)
 	}
 }
 
@@ -175,10 +182,16 @@ func (u *TelemetryService) State() TelemetryState {
 }
 
 func (u *TelemetryService) stateLocked() TelemetryState {
-	return TelemetryState{
+	state := TelemetryState{
 		Enabled:     !u.off.Load(),
 		NeedsNotice: u.endpoint != "" && !u.off.Load() && !u.noticeSeen,
+		Available:   u.endpoint != "",
+		SendFailed:  u.sendFailed,
 	}
+	if !u.lastSent.IsZero() {
+		state.LastSent = u.lastSent.Format(time.RFC3339)
+	}
+	return state
 }
 
 // AcknowledgeNotice remembers the disclosure without changing collection or activity.
@@ -221,6 +234,8 @@ func (u *TelemetryService) SetEnabled(on bool) (TelemetryState, error) {
 			u.cancelSend()
 		}
 		u.rec, u.dirty = nil, false
+		u.lastSent = time.Time{}
+		u.sendFailed = false
 		return u.stateLocked(), u.removeLocked()
 	}
 	if u.endpoint == "" {
@@ -292,10 +307,16 @@ func (u *TelemetryService) wakeLocked() {
 }
 
 // send reports retained active days, but never creates activity itself.
-func (u *TelemetryService) send(ctx context.Context) error {
+func (u *TelemetryService) send(ctx context.Context) (err error) {
 	u.sendMu.Lock()
 	defer u.sendMu.Unlock()
 	u.mu.Lock()
+	select {
+	case <-u.stop:
+		u.mu.Unlock()
+		return nil
+	default:
+	}
 	if u.endpoint == "" || u.off.Load() {
 		u.mu.Unlock()
 		return nil
@@ -324,9 +345,13 @@ func (u *TelemetryService) send(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	u.cancelSend = cancel
 	u.mu.Unlock()
+	sentOK := false
 	defer func() {
 		cancel()
 		u.mu.Lock()
+		if u.rec != nil && u.rec.Install == report.Install && !u.off.Load() {
+			u.sendFailed = !sentOK
+		}
 		u.cancelSend = nil
 		u.mu.Unlock()
 	}()
@@ -351,11 +376,14 @@ func (u *TelemetryService) send(ctx context.Context) error {
 		return fmt.Errorf("telemetry: server answered HTTP %d", resp.StatusCode)
 	}
 
+	sentOK = true
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.rec == nil || u.rec.Install != report.Install {
 		return nil // switched off (and maybe on again) meanwhile
 	}
+	u.lastSent = u.now()
+	u.sendFailed = false
 	today := u.now().Format(telemetryDayLayout)
 	sent := make(map[string]map[string]int, len(report.Days))
 	for _, d := range report.Days {
@@ -372,7 +400,10 @@ func (u *TelemetryService) send(ctx context.Context) error {
 		u.rec.Days = kept
 		u.dirty = true
 	}
-	return u.saveLocked()
+	if saveErr := u.saveLocked(); saveErr != nil {
+		u.log.Debug("telemetry: counts not saved", "error", saveErr)
+	}
+	return nil
 }
 
 func (u *TelemetryService) path() (string, bool) {

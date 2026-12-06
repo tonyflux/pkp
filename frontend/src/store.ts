@@ -1187,6 +1187,9 @@ export function useTelemetryActivity(): void {
       pending = false;
     }
   }
+  watch(appLocked, (locked) => {
+    if (!locked) void record();
+  });
   onMounted(() => {
     window.addEventListener("focus", record);
     document.addEventListener("visibilitychange", record);
@@ -1206,9 +1209,13 @@ export const telemetry = reactive({
   error: "",
 });
 
+let telemetryRevision = 0;
+
 export async function loadTelemetry(): Promise<void> {
+  const revision = ++telemetryRevision;
   try {
-    telemetry.state = await TelemetryService.State();
+    const state = await TelemetryService.State();
+    if (revision === telemetryRevision && !telemetry.saving) telemetry.state = state;
   } catch {
     // Keep a known choice visible if refreshing the state fails.
   }
@@ -1226,6 +1233,7 @@ export function acknowledgeTelemetryNotice(): Promise<void> {
 
 async function saveTelemetryState(change: () => Promise<TelemetryState>): Promise<void> {
   if (telemetry.saving) return;
+  telemetryRevision++;
   telemetry.saving = true;
   telemetry.error = "";
   try {
@@ -1233,8 +1241,13 @@ async function saveTelemetryState(change: () => Promise<TelemetryState>): Promis
   } catch (err) {
     telemetry.error = t("{what}：{error}", { what: t("无法保存使用统计设置"), error: errorText(err) });
     notify(telemetry.error, "error");
-    await loadTelemetry();
+    try {
+      telemetry.state = await TelemetryService.State();
+    } catch {
+      // Keep the last known choice if recovery fails.
+    }
   } finally {
+    telemetryRevision++;
     telemetry.saving = false;
   }
 }

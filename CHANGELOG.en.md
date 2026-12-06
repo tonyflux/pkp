@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- Fix a missed daily active installation when statistics are enabled and the app is briefly used after unlocking on a new day. Turning statistics off still stops recording and sending.
+- Fix daily active installation reporting reliability: when enabled with an endpoint, startup immediately attempts to send asynchronously, failures retry about once a minute, and successful sends are followed by checks about once an hour. Retries do not create new active dates; turning statistics off still stops sending and deletes the local ID and pending data.
+
 ## 1.0.4 · 2026-12-06
 
 - Desktop HTTP MCP connections support OAuth in the system browser and automatically renew access when the provider issues a refresh token. Manual Bearer tokens remain supported.

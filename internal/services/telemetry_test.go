@@ -280,7 +280,7 @@ func TestTelemetryDefaultOnAndLegacyMigration(t *testing.T) {
 				}
 			}
 			u, srv, _ := newTelemetryForTest(t, config)
-			want := TelemetryState{Enabled: tc.enabled, NeedsNotice: tc.enabled && !tc.noticeSeen}
+			want := TelemetryState{Enabled: tc.enabled, NeedsNotice: tc.enabled && !tc.noticeSeen, Available: true}
 			if state := u.State(); state != want {
 				t.Fatalf("migration = %+v, want %+v", state, want)
 			}
@@ -341,13 +341,16 @@ func TestTelemetryStartupReportsBeforeNoticeAcknowledgement(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = u.ServiceShutdown() })
-	select {
-	case <-u.wake:
-		t.Fatal("startup bypassed the first-report delay")
-	default:
-	}
-	if err := u.send(context.Background()); err != nil {
-		t.Fatal(err)
+	deadline := time.After(3 * time.Second)
+	for {
+		if u.State().LastSent != "" {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("startup did not report promptly")
+		case <-time.After(time.Millisecond):
+		}
 	}
 	if got := dayCounts(srv.last(t)); !equalDays(got, map[string]map[string]int{"2026-10-17": {"app.open": 1}}) {
 		t.Fatalf("startup without acknowledgement = %v", got)
@@ -543,7 +546,8 @@ func TestTelemetryStartupPreservesExistingOptInAndMarksToday(t *testing.T) {
 }
 
 func TestTelemetryEnableMarksTodayAfterStartingOff(t *testing.T) {
-	u, srv, clock := newTelemetryForTest(t, t.TempDir())
+	config := t.TempDir()
+	u, _, clock := newTelemetryForTest(t, config)
 	if _, err := u.SetEnabled(false); err != nil {
 		t.Fatal(err)
 	}
@@ -553,6 +557,7 @@ func TestTelemetryEnableMarksTodayAfterStartingOff(t *testing.T) {
 	if err := u.ServiceShutdown(); err != nil {
 		t.Fatal(err)
 	}
+	u, srv, clock := newTelemetryForTest(t, config)
 	clock.set(clock.now().AddDate(0, 0, 1))
 	if _, err := u.SetEnabled(true); err != nil {
 		t.Fatal(err)
@@ -745,6 +750,29 @@ func TestTelemetryOffDuringSendCannotRestoreOldIdentity(t *testing.T) {
 	}
 	if rep := srv.last(t); rep.Install != second || !equalDays(dayCounts(rep), map[string]map[string]int{"2026-10-17": {"app.open": 1}}) {
 		t.Fatalf("new installation report = %+v", rep)
+	}
+}
+
+func TestTelemetrySendStatusTracksFailureRecoveryAndOptOut(t *testing.T) {
+	u, srv, clock := newTelemetryForTest(t, t.TempDir())
+	u.RecordActivity()
+	srv.status = http.StatusServiceUnavailable
+	if err := u.send(context.Background()); err == nil {
+		t.Fatal("failed request was accepted")
+	}
+	if state := u.State(); !state.Enabled || !state.Available || !state.SendFailed || state.LastSent != "" {
+		t.Fatalf("failure state = %+v", state)
+	}
+	srv.status = http.StatusNoContent
+	clock.set(clock.now().Add(time.Minute))
+	if err := u.send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if state := u.State(); state.SendFailed || state.LastSent != clock.now().Format(time.RFC3339) {
+		t.Fatalf("recovery state = %+v", state)
+	}
+	if state, err := u.SetEnabled(false); err != nil || state.Enabled || state.SendFailed || state.LastSent != "" {
+		t.Fatalf("disabled state = %+v, %v", state, err)
 	}
 }
 

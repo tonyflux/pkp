@@ -7,7 +7,7 @@
 // lock is proven with the way in now: Go asks the system, or the Standalone Password is
 // asked in AppLockPasswordSheet (the store's flows open it). Below the lock,
 // Usage Statistics: the default-on daily active installation switch and its disclosure.
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
 import SelectMenu, { type SelectOption } from "./SelectMenu.vue";
 import Toggle from "./Toggle.vue";
@@ -30,7 +30,28 @@ import {
   telemetry,
 } from "../store";
 
-onMounted(() => void loadTelemetry());
+let telemetryTimer: number;
+onMounted(() => {
+  void loadTelemetry();
+  telemetryTimer = window.setInterval(() => {
+    if (document.hidden) return;
+    void loadTelemetry();
+  }, 5_000);
+});
+onBeforeUnmount(() => window.clearInterval(telemetryTimer));
+
+const telemetryStatus = computed(() => {
+  const current = telemetry.state;
+  if (!current) return "";
+  if (!current.enabled) return t("统计已关闭");
+  if (current.available === false) return t("上报不可用");
+  if (current.sendFailed) return t("发送失败，正在重试");
+  if (current.lastSent) {
+    const sent = new Date(current.lastSent);
+    if (!Number.isNaN(sent.getTime())) return t("本次运行最近一次成功发送：{time}", { time: sent.toLocaleString() });
+  }
+  return t("等待本次运行首次发送");
+});
 
 const state = computed(() => appLock.state);
 const enabled = computed(() => !!state.value?.enabled);
@@ -237,7 +258,7 @@ const note = computed(() => {
             <span class="tile" aria-hidden="true"><Icon name="gauge" :size="23" /></span>
             <div class="head-text">
               <h3>{{ t("发送匿名使用统计") }}</h3>
-              <p>{{ t("仅统计每日启动情况，不会记录您的具体操作内容或使用频次") }}</p>
+              <p>{{ t("仅统计每日启动次数，不记录具体操作或使用频次") }}</p>
             </div>
             <Toggle
               :model-value="!!telemetry.state?.enabled"
@@ -247,6 +268,7 @@ const note = computed(() => {
             />
           </div>
           <p class="note">{{ t("默认开启；关闭统计不影响正常使用。") }}</p>
+          <p v-if="telemetryStatus" class="note" role="status">{{ telemetryStatus }}</p>
           <div class="divider"></div>
           <div class="row">
             <span class="small-icon" aria-hidden="true"><Icon name="check" :size="17" /></span>

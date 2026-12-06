@@ -3166,6 +3166,9 @@ export interface TaskSummary {
 export interface TelemetryState {
     "enabled": boolean;
     "needsNotice": boolean;
+    "available": boolean;
+    "lastSent": string;
+    "sendFailed": boolean;
 }
 
 /**
