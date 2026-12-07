@@ -95,6 +95,12 @@ type Server struct {
 	mu       sync.RWMutex
 	sources  map[string]Source
 	archived map[string]bool
+	parked   map[string]*parkedStream
+	active   map[string]*activeStream
+	closed   bool
+
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	requests    atomic.Int64
 	bytesServed atomic.Int64
@@ -120,11 +126,16 @@ func NewServer(log *slog.Logger) *Server {
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	})
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Server{
 		log:      log,
 		client:   &http.Client{Transport: transport}, // no overall timeout: bodies are long-lived
 		sources:  make(map[string]Source),
 		archived: make(map[string]bool),
+		parked:   make(map[string]*parkedStream),
+		active:   make(map[string]*activeStream),
+		ctx:      ctx,
+		cancel:   cancel,
 	}
 }
 
@@ -158,18 +169,38 @@ func (s *Server) Start() error {
 
 // Close stops the listener and drops every published source.
 func (s *Server) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	parked := make([]*parkedStream, 0, len(s.parked))
+	for _, p := range s.parked {
+		parked = append(parked, p)
+	}
+	active := make([]*activeStream, 0, len(s.active))
+	for _, act := range s.active {
+		active = append(active, act)
+	}
+	s.sources = make(map[string]Source)
+	s.archived = make(map[string]bool)
+	s.parked = make(map[string]*parkedStream)
+	s.active = make(map[string]*activeStream)
+	s.mu.Unlock()
+
+	if s.cancel != nil {
+		s.cancel()
+	}
+	for _, act := range active {
+		act.abandon()
+	}
+	for _, p := range parked {
+		p.close()
+	}
+
 	if s.srv == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	err := s.srv.Shutdown(ctx)
-
-	s.mu.Lock()
-	s.sources = make(map[string]Source)
-	s.archived = make(map[string]bool)
-	s.mu.Unlock()
-	return err
+	return s.srv.Shutdown(ctx)
 }
 
 // BaseURL is the proxy root, e.g. http://127.0.0.1:54321. Empty before Start.
@@ -207,7 +238,13 @@ func (s *Server) Unpublish(id string) {
 	s.mu.Lock()
 	delete(s.sources, id)
 	delete(s.archived, id)
+	p := s.parked[id]
+	delete(s.parked, id)
+	act := s.active[id]
+	delete(s.active, id)
 	s.mu.Unlock()
+	act.abandon()
+	p.close()
 }
 
 // Archived reports whether the upstream of a handle turned out to be an
@@ -230,6 +267,19 @@ func (s *Server) Stats() Stats {
 		out.Quota = map[string]string{}
 	}
 	return out
+}
+
+func writeUpstreamHeaders(w http.ResponseWriter, resp *http.Response, contentTypeOverride string) {
+	header := w.Header()
+	for _, h := range responseHeaders {
+		if v := resp.Header.Get(h); v != "" {
+			header.Set(h, v)
+		}
+	}
+	if contentTypeOverride != "" {
+		header.Set("Content-Type", contentTypeOverride)
+	}
+	w.WriteHeader(resp.StatusCode)
 }
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
@@ -266,8 +316,38 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	s.requests.Add(1)
 
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, src.URL, nil)
+	parkable := r.Method == http.MethodGet &&
+		r.Header.Get("If-Range") == "" &&
+		r.Header.Get("If-None-Match") == "" &&
+		r.Header.Get("If-Modified-Since") == ""
+	reqStart, openRange := parseOpenRange(r.Header.Get("Range"))
+	if parkable && openRange {
+		if p, prefix, skip := s.claimParked(r.Context(), id, reqStart); p != nil {
+			if err := drainParked(r.Context(), p, skip); err == nil {
+				writeSynthesizedHeaders(w, r, p.headers, src.ContentType, reqStart, p.total)
+				s.streamAndPark(w, r, id, p.body, p.cancel, prefix, p.pos, p.total, p.tail, p.headers)
+				return
+			}
+			if r.Context().Err() != nil {
+				return
+			}
+		}
+	}
+
+	upCtx := r.Context()
+	var upCancel context.CancelFunc
+	var stopFetchCancel func() bool
+	if parkable && openRange {
+		upCtx, upCancel = context.WithCancel(s.ctx)
+		stopFetchCancel = context.AfterFunc(r.Context(), upCancel)
+	}
+
+	req, err := http.NewRequestWithContext(upCtx, r.Method, src.URL, nil)
 	if err != nil {
+		if stopFetchCancel != nil {
+			stopFetchCancel()
+			upCancel()
+		}
 		s.recordError(err)
 		http.Error(w, "bad upstream url", http.StatusBadGateway)
 		return
@@ -284,17 +364,21 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	resp, err := s.fetch(r.Context(), req)
+	resp, err := s.fetch(upCtx, req)
 	if err != nil {
+		if stopFetchCancel != nil {
+			stopFetchCancel()
+			upCancel()
+		}
 		s.recordError(err)
 		s.log.Warn("stream: upstream request failed", "id", id, "range", r.Header.Get("Range"), "error", err)
 		http.Error(w, "upstream request failed", http.StatusBadGateway)
 		return
 	}
-	defer resp.Body.Close()
 
 	s.recordResponse(resp)
 
+	var peeked []byte
 	body := io.Reader(resp.Body)
 	if r.Method == http.MethodGet && resp.StatusCode < 300 && resp.ContentLength != 0 && archiveClass(resp.Header) {
 		// An archived object the CDN has not thawed answers 206 with the
@@ -303,6 +387,11 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		buf := make([]byte, 32<<10)
 		n, err := io.ReadAtLeast(resp.Body, buf, 1)
 		if n == 0 {
+			if stopFetchCancel != nil {
+				stopFetchCancel()
+				upCancel()
+			}
+			_ = resp.Body.Close()
 			s.mu.Lock()
 			if _, live := s.sources[id]; live {
 				s.archived[id] = true
@@ -315,19 +404,37 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "upstream object is archived", http.StatusLocked)
 			return
 		}
-		body = io.MultiReader(bytes.NewReader(buf[:n]), resp.Body)
+		peeked = buf[:n]
+		body = io.MultiReader(bytes.NewReader(peeked), resp.Body)
 	}
 
-	header := w.Header()
-	for _, h := range responseHeaders {
-		if v := resp.Header.Get(h); v != "" {
-			header.Set(h, v)
+	if stopFetchCancel != nil {
+		stopFetchCancel()
+		if r.Context().Err() != nil {
+			upCancel()
+			_ = resp.Body.Close()
+			return
 		}
+		if total, canPark := parseTotalSize(resp, reqStart); canPark {
+			writeUpstreamHeaders(w, resp, src.ContentType)
+
+			parkHeaders := copyParkHeaders(resp.Header)
+			var tail []byte
+			if len(peeked) > 0 {
+				tail = appendTail(nil, peeked, parkTailSize)
+			}
+			s.streamAndPark(w, r, id, resp.Body, upCancel, peeked, reqStart+int64(len(peeked)), total, tail, parkHeaders)
+			return
+		}
+		stopStreamCancel := context.AfterFunc(r.Context(), upCancel)
+		defer func() {
+			stopStreamCancel()
+			upCancel()
+		}()
 	}
-	if src.ContentType != "" {
-		header.Set("Content-Type", src.ContentType)
-	}
-	w.WriteHeader(resp.StatusCode)
+	defer resp.Body.Close()
+
+	writeUpstreamHeaders(w, resp, src.ContentType)
 	if r.Method == http.MethodHead {
 		return
 	}

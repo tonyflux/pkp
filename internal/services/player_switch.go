@@ -32,9 +32,10 @@ const switchHoldLimit = 20 * time.Second
 // stalls that begin within stallGrace of a load or a seek — those wait for
 // data by nature. Variables so the tests can run them faster.
 var (
-	stallGrace  = 3 * time.Second
-	stallWindow = 30 * time.Second
-	stallLimit  = 8 * time.Second
+	stallGrace       = 3 * time.Second
+	stallWindow      = 30 * time.Second
+	stallLimit       = 8 * time.Second
+	initialLoadLimit = 10 * time.Second
 )
 
 // swap is a rendition switch in flight. The rendition it replaces keeps its
@@ -82,6 +83,9 @@ func selectedTrack(tracks []Track, kind string) trackRef {
 			return trackRef{known: true, lang: t.Lang, title: t.Title, index: n}
 		}
 		n++
+	}
+	if n == 0 {
+		return trackRef{}
 	}
 	return trackRef{known: true, off: true}
 }
@@ -225,7 +229,10 @@ func (p *PlayerService) checkStall() {
 		p.mu.Unlock()
 		return
 	}
-	if p.stall.stalled(time.Now(), p.state.Paused) < stallLimit {
+	now := time.Now()
+	stalled := p.stall.stalled(now, p.state.Paused) >= stallLimit
+	slowLoad := p.state.Loading && !p.loadSince.IsZero() && now.Sub(p.loadSince) >= initialLoadLimit
+	if !stalled && !slowLoad {
 		p.mu.Unlock()
 		return
 	}
@@ -345,7 +352,11 @@ func (p *PlayerService) switchTo(ticket uint64, rawURL string, headers map[strin
 	case p.seek.pending:
 		position = p.seek.target
 	case positionErr != nil:
-		position = p.state.Position
+		if p.state.Loading {
+			position = p.loadStart
+		} else {
+			position = p.state.Position
+		}
 	}
 	s := &swap{
 		key: key, handle: handle, url: rawURL, lowered: lowered,
@@ -382,6 +393,8 @@ func (p *PlayerService) switchTo(ticket uint64, rawURL string, headers map[strin
 func (p *PlayerService) settleSwapLocked() {
 	s := p.swap
 	p.swap = nil
+	p.loadSince = time.Time{}
+	p.loadStart = 0
 	if s.reverting {
 		p.stream.Unpublish(s.handle.ID)
 	} else {

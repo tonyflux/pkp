@@ -231,6 +231,8 @@ type PlayerService struct {
 	subs      extSubs
 	held      heldFigures
 	stall     stallWatch
+	loadSince time.Time
+	loadStart float64
 	// onStall is DriveService's auto step down, called when auto playback
 	// keeps stalling. Set once, before playback starts.
 	onStall func()
@@ -578,6 +580,8 @@ func (p *PlayerService) openVideo(account, fileID, rawURL string, headers map[st
 	p.fileID, p.account = "", ""
 	p.subs = extSubs{}
 	p.dropSwapLocked()
+	p.loadSince = time.Now()
+	p.loadStart = start
 	outAccount, outID, outPos, outDur, outOK := p.track.end()
 	p.mu.Unlock()
 	p.reportPlayback(outAccount, outID, outPos, outDur, outOK)
@@ -612,6 +616,8 @@ func (p *PlayerService) openVideo(account, fileID, rawURL string, headers map[st
 // (or a failure, or stop) lowers it.
 func (p *PlayerService) setLoading(on bool) {
 	p.mu.Lock()
+	p.loadSince = time.Time{}
+	p.loadStart = 0
 	if p.state.Loading != on {
 		p.state.Loading = on
 		p.dirty = true
@@ -820,6 +826,8 @@ func (p *PlayerService) StopPlayback() error {
 	p.state.Position = 0
 	p.state.Duration = 0
 	p.state.Loading = false
+	p.loadSince = time.Time{}
+	p.loadStart = 0
 	p.dirty = true
 	p.mu.Unlock()
 	return err
@@ -1080,6 +1088,8 @@ func (p *PlayerService) onMpvEvent(ev mpv.Event) {
 		p.state.EOF = false
 		p.state.Error = ""
 		p.state.Loading = false
+		p.loadSince = time.Time{}
+		p.loadStart = 0
 		p.loads++
 		if p.swap != nil {
 			// The switch's position stands until playback restarts there.
@@ -1114,12 +1124,16 @@ func (p *PlayerService) onMpvEvent(ev mpv.Event) {
 				p.state.Error = errArchivedMessage()
 			}
 			p.state.Loading = false
+			p.loadSince = time.Time{}
+			p.loadStart = 0
 		}
 	case mpv.EventShutdown:
 		p.state.Running = false
 		p.state.Idle = true
 		p.state.Paused = false
 		p.state.Loading = false
+		p.loadSince = time.Time{}
+		p.loadStart = 0
 		p.dropSwapLocked()
 		// The render context died with the core; the next stage report has
 		// to build a new one.

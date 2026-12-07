@@ -492,3 +492,140 @@ func TestAutoStepsDownWhenPlaybackStalls(t *testing.T) {
 		t.Errorf("after the step down quality = %+v, want auto, lowered", q)
 	}
 }
+
+func TestInitialLoadAutoStepsDown(t *testing.T) {
+	oldLimit := initialLoadLimit
+	initialLoadLimit = 50 * time.Millisecond
+	t.Cleanup(func() { initialLoadLimit = oldLimit })
+
+	var calls int
+	var mu sync.Mutex
+	p := &PlayerService{
+		fileID: "f1",
+		state: PlayerState{
+			Loading: true,
+			Quality: QualityState{
+				Choice:  AutoQuality,
+				Current: OriginKey,
+				Options: []Quality{
+					{Key: OriginKey, Origin: true, Tier: 1080, BitRate: 5000000},
+					{Key: "480", Tier: 480, BitRate: 500000},
+				},
+			},
+		},
+		onStall: func() {
+			mu.Lock()
+			calls++
+			mu.Unlock()
+		},
+	}
+
+	// Should not fire for a fixed choice.
+	p.state.Quality.Choice = OriginKey
+	p.loadSince = time.Now().Add(-time.Second)
+	p.checkStall()
+	time.Sleep(15 * time.Millisecond)
+	mu.Lock()
+	fixedCalls := calls
+	mu.Unlock()
+	if fixedCalls != 0 {
+		t.Fatalf("fixed choice triggered step down %d times", fixedCalls)
+	}
+
+	// Should not fire after file-loaded clears loadSince.
+	p.state.Quality.Choice = AutoQuality
+	p.state.Loading = false
+	p.loadSince = time.Time{}
+	p.checkStall()
+	time.Sleep(15 * time.Millisecond)
+	mu.Lock()
+	loadedCalls := calls
+	mu.Unlock()
+	if loadedCalls != 0 {
+		t.Fatalf("loaded video triggered initial-load step down %d times", loadedCalls)
+	}
+
+	// Fires once when initial Loading exceeds initialLoadLimit under auto quality.
+	p.state.Loading = true
+	p.loadSince = time.Now().Add(-time.Second)
+	p.checkStall()
+	waitFor(t, time.Second, "initial load stall callback", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls == 1
+	})
+	p.checkStall()
+	time.Sleep(15 * time.Millisecond)
+	mu.Lock()
+	finalCalls := calls
+	mu.Unlock()
+	if finalCalls != 1 {
+		t.Errorf("initial load step down fired %d times, want 1", finalCalls)
+	}
+}
+
+func TestFragmentedMP4OpensWithMinimalUpstreamRequests(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	out := filepath.Join(t.TempDir(), "frag.mp4")
+	cmd := exec.Command("ffmpeg", "-v", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+		"-t", "12",
+		"-c:v", "libx264", "-preset", "ultrafast",
+		"-b:v", "6000k", "-minrate", "4000k", "-maxrate", "8000k", "-bufsize", "4000k",
+		"-c:a", "aac", "-b:a", "128k",
+		"-movflags", "frag_keyframe+empty_moov+omit_tfhd_offset",
+		"-frag_size", "524288",
+		out,
+	)
+	if msg, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v\n%s", err, msg)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read fmp4: %v", err)
+	}
+
+	var hitsMu sync.Mutex
+	upstreamHits := 0
+	media := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitsMu.Lock()
+		upstreamHits++
+		hitsMu.Unlock()
+		http.ServeContent(w, r, "frag.mp4", time.Unix(0, 0), bytes.NewReader(data))
+	}))
+	t.Cleanup(media.Close)
+
+	_, p := playingDrive(t, func() string { return "{}" })
+	if _, err := p.Open(media.URL+"/frag.mp4", nil); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	waitFor(t, 20*time.Second, "fragmented MP4 file-loaded", func() bool {
+		st := p.State()
+		return !st.Loading && st.Duration > 0 && st.Error == ""
+	})
+
+	hitsMu.Lock()
+	gotHits := upstreamHits
+	hitsMu.Unlock()
+	t.Logf("generated fMP4 size=%d bytes, upstream HTTP requests=%d", len(data), gotHits)
+	if gotHits > 3 {
+		t.Errorf("upstream HTTP requests = %d, want <= 3", gotHits)
+	}
+}
+
+func TestSelectedTrackDistinguishesAbsentFromExplicitlyOff(t *testing.T) {
+	if got := selectedTrack(nil, "sub"); got.known {
+		t.Fatalf("selectedTrack(nil, sub) = %+v, want known=false", got)
+	}
+	if got := selectedTrack([]Track{{ID: 1, Type: "audio", Selected: true}}, "sub"); got.known {
+		t.Fatalf("selectedTrack(audio only, sub) = %+v, want known=false", got)
+	}
+	gotOff := selectedTrack([]Track{{ID: 1, Type: "sub", Selected: false}}, "sub")
+	if !gotOff.known || !gotOff.off {
+		t.Fatalf("selectedTrack(unselected sub, sub) = %+v, want known=true off=true", gotOff)
+	}
+}
