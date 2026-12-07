@@ -10,6 +10,7 @@ import { t } from "../i18n";
 // The face says the range in force until the picker picks another, so
 // choosing Choose folder… opens the picker and leaves the value as it is.
 const value = computed(() => (cleanup.scope.length ? "folder" : "all"));
+const busy = computed(() => !!cleanup.running || cleanup.dup.preparing || (cleanup.tab === "dup" && cleanup.dup.loading));
 const options = computed<SelectOption<string>[]>(() => [
   { value: "all", label: t("当前账号全盘") },
   ...(cleanup.scope.length ? [{ value: "folder", label: cleanupScopeLabel.value }] : []),
@@ -25,11 +26,11 @@ function choose(next: string) {
 <template>
   <SelectMenu
     class="pick"
-    :class="{ busy: !!cleanup.running }"
+    :class="{ busy }"
     :model-value="value"
     :options="options"
     :label="t('扫描范围')"
-    :disabled="!!cleanup.running"
+    :disabled="busy"
     @update:model-value="choose"
   >
     <span>{{ cleanupScopeLabel }}</span>

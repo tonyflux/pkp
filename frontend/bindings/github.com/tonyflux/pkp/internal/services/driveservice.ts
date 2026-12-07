@@ -932,9 +932,9 @@ export function RemoveDownload(account: string, id: string): $CancellablePromise
 }
 
 /**
- * RemoveDuplicates is RemoveFiles behind the keep-one guard: when
- * ids hold every live copy of some content as the index has it now, the
- * whole request is refused and nothing is removed.
+ * RemoveDuplicates refuses indexed starred entries and whole-group selections.
+ * Live preflight skips newly protected or changed entries and confirms a retained
+ * copy of each selected content before sending any writes.
  */
 export function RemoveDuplicates(account: string, fileIDs: string[] | null, permanent: boolean): $CancellablePromise<$models.RemoveReport> {
     return $Call.ByID(3139818055, account, fileIDs, permanent);

@@ -7,7 +7,7 @@ export default {
   清理: { tw: "清理", en: "Cleanup", ja: "クリーンアップ", ko: "클린업" },
   "查找占用空间的重复文件，并可一并清理空文件夹。": {
     tw: "尋找佔用空間的重複檔案，並可一併清理空資料夾。",
-    en: "Find space-wasting duplicates and clear out empty folders left behind.",
+    en: "Find duplicate files taking up space and remove empty folders.",
     ja: "容量を取る重複ファイルを見つけて、残った空のフォルダもまとめて片付けます。",
     ko: "공간을 차지하는 중복 파일을 찾고 남은 빈 폴더도 함께 정리합니다.",
   },
@@ -48,17 +48,17 @@ export default {
     ja: "{n} 件をゴミ箱に移動しますか？",
     ko: "{n}개 항목을 휴지통으로 이동할까요?",
   },
-  "里面嵌套的 {n} 个空文件夹也会一起移进去，之后还能在回收站找回。": {
-    tw: "裡面巢狀的 {n} 個空資料夾也會一併移入，之後還能在垃圾桶復原。",
-    en: (p) => `${plural(p.n, "The 1 empty folder", `The ${p.n} empty folders`)} nested inside go too. You can restore them from Trash.`,
+  "其中嵌套的 {n} 个空文件夹也会一并移入，可随时从回收站还原。": {
+    tw: "其中巢狀的 {n} 個空資料夾也會一併移入，可隨時從垃圾桶還原。",
+    en: (p) => `${plural(p.n, "1 nested empty folder", `${p.n} nested empty folders`)} will also be moved and can be restored from Trash.`,
     ja: "中にある {n} 個の空のフォルダも一緒に移動します。ゴミ箱から復元できます。",
     ko: "안에 있는 빈 폴더 {n}개도 함께 이동하며, 휴지통에서 복원할 수 있습니다.",
   },
-  "无法撤销，立即释放 {size}。": {
-    tw: "無法復原，將立即釋放 {size}。",
-    en: "This can't be undone. Frees {size} right away.",
-    ja: "元に戻せません。すぐに {size} が解放されます。",
-    ko: "되돌릴 수 없으며, {size}가 즉시 확보됩니다.",
+  "无法撤销，将彻底删除全部扫描结果中选定的副本。": {
+    tw: "無法復原，將永久刪除全部掃描結果中選定的副本。",
+    en: "This cannot be undone. Selected copies across all scan results will be permanently deleted.",
+    ja: "元に戻せません。スキャン結果全体で選択されたコピーを完全に削除します。",
+    ko: "되돌릴 수 없습니다. 전체 스캔 결과에서 선택한 사본을 영구 삭제합니다.",
   },
   "可以在回收站还原。空间要等彻底删除后才释放。": {
     tw: "可以在垃圾桶還原。永久刪除後才會釋放空間。",
@@ -74,6 +74,12 @@ export default {
   保留文件: { tw: "保留檔案", en: "Keep files", ja: "ファイルを残す", ko: "파일 유지" },
   确认彻底删除: { tw: "確認永久刪除", en: "Delete permanently", ja: "完全に削除する", ko: "영구 삭제" },
   确认移到回收站: { tw: "確認移至垃圾桶", en: "Move to Trash", ja: "ゴミ箱に移動する", ko: "휴지통으로 이동" },
+  "仅处理本次确认的清单，之后新增的文件不会清理。": {
+    tw: "僅處理本次確認的清單，之後新增的檔案不會清理。",
+    en: "Only this confirmed snapshot is processed. Files added later will not be cleaned up.",
+    ja: "今回確認した一覧だけを処理します。後から追加されたファイルは削除しません。",
+    ko: "이번에 확인한 목록만 처리합니다. 이후 추가된 파일은 정리하지 않습니다.",
+  },
 
   // CleanupStatus
   正在检查并移走空文件夹: { tw: "正在檢查並移走空資料夾", en: "Checking and moving empty folders", ja: "空のフォルダを確認して移動しています", ko: "빈 폴더를 확인하고 이동하는 중" },
@@ -92,8 +98,21 @@ export default {
     ko: "{done} / {total}개 완료",
   },
   空文件夹已移到回收站: { tw: "空資料夾已移至垃圾桶", en: "Empty folders moved to Trash", ja: "空のフォルダをゴミ箱に移動しました", ko: "빈 폴더를 휴지통으로 이동했습니다" },
-  已彻底删除: { tw: "已永久刪除", en: "Deleted permanently", ja: "完全に削除しました", ko: "영구 삭제했습니다" },
-  已移到回收站: { tw: "已移至垃圾桶", en: "Moved to Trash", ja: "ゴミ箱に移動しました", ko: "휴지통으로 이동했습니다" },
+  清理已完成: { tw: "清理已完成", en: "Cleanup complete", ja: "クリーンアップ完了", ko: "정리 완료" },
+  清理部分完成: { tw: "清理部分完成", en: "Cleanup incomplete", ja: "クリーンアップは一部未完了", ko: "정리 일부 미완료" },
+  清理已停止: { tw: "清理已停止", en: "Cleanup stopped", ja: "クリーンアップを停止しました", ko: "정리 중지됨" },
+  "剩余可清理 {n} 项 · {size}": {
+    tw: "剩餘可清理 {n} 項 · {size}",
+    en: "{n} items remaining to clean up · {size}",
+    ja: "クリーンアップ可能な残り {n} 件 · {size}",
+    ko: "정리 가능한 항목 {n}개 남음 · {size}",
+  },
+  "剩余量刷新失败：{error}": {
+    tw: "剩餘量重新整理失敗：{error}",
+    en: "Couldn't refresh remaining cleanup: {error}",
+    ja: "残りのクリーンアップ量を更新できませんでした：{error}",
+    ko: "남은 정리 용량을 새로 고치지 못했습니다: {error}",
+  },
   "在回收站还原顶层文件夹时，里面的空文件夹也会回来。": {
     tw: "在垃圾桶還原頂層資料夾時，裡面的空資料夾也會一併還原。",
     en: "Restoring a top-level folder from Trash brings back the empty folders inside it too.",
@@ -131,9 +150,9 @@ export default {
   停止后续批次: { tw: "停止後續批次", en: "Stop remaining batches", ja: "残りのバッチを停止", ko: "남은 묶음 중지" },
   项成功: { tw: "項成功", en: "succeeded", ja: "件成功", ko: "개 성공" },
   项未处理: { tw: "項未處理", en: "not processed", ja: "件未処理", ko: "개 미처리" },
-  "已停止：还没发出的项目没有动过，也不算失败。": {
-    tw: "已停止：尚未送出的項目沒有動過，也不算失敗。",
-    en: "Stopped: items not sent yet were left untouched and don't count as failures.",
+  "已停止：未提交的项目保持不变，不计入失败。": {
+    tw: "已停止：未提交的項目保持不變，不計入失敗。",
+    en: "Stopped. Unsubmitted items were not modified and are not counted as failures.",
     ja: "停止しました。未送信の項目は手付かずのままで、失敗にもなりません。",
     ko: "중지했습니다. 아직 보내지 않은 항목은 건드리지 않았으며 실패로 치지 않습니다.",
   },
@@ -141,15 +160,15 @@ export default {
   返回结果: { tw: "返回結果", en: "Back to results", ja: "結果に戻る", ko: "결과로 돌아가기" },
   打开回收站: { tw: "開啟垃圾桶", en: "Open Trash", ja: "ゴミ箱を開く", ko: "휴지통 열기" },
   从本地索引开始: { tw: "從本機索引開始", en: "Start from the local index", ja: "ローカルインデックスから始める", ko: "로컬 인덱스에서 시작" },
-  "在{scope}里查找内容重复的文件；纯本地比对，不用 AI 也不会下载文件。": {
-    tw: "在{scope}裡尋找內容重複的檔案；純本機比對，不用 AI 也不會下載檔案。",
-    en: "Looks for identical files in {scope} locally — no AI, no downloads.",
+  "在{scope}中本地比对重复文件，不调用 AI，也不下载文件。": {
+    tw: "在{scope}中本機比對重複檔案，不呼叫 AI，也不下載檔案。",
+    en: "Finds duplicate files in {scope} locally without AI or downloads.",
     ja: "{scope}内で内容が重複するファイルをローカルで探します。AI もダウンロードも使いません。",
     ko: "{scope}에서 내용이 중복된 파일을 로컬에서 찾습니다. AI나 다운로드를 쓰지 않습니다.",
   },
-  "在{scope}里查找空文件夹；纯本地扫描，不用 AI 也不会下载文件。": {
-    tw: "在{scope}裡尋找空資料夾；純本機掃描，不用 AI 也不會下載檔案。",
-    en: "Looks for empty folders in {scope} locally — no AI, no downloads.",
+  "在{scope}中本地扫描空文件夹，不调用 AI，也不下载文件。": {
+    tw: "在{scope}中本機掃描空資料夾，不呼叫 AI，也不下載檔案。",
+    en: "Scans for empty folders in {scope} locally without AI or downloads.",
     ja: "{scope}内の空のフォルダをローカルで探します。AI もダウンロードも使いません。",
     ko: "{scope}에서 빈 폴더를 로컬에서 찾습니다. AI나 다운로드를 쓰지 않습니다.",
   },
@@ -179,8 +198,8 @@ export default {
     ja: "空のフォルダは容量を使わず、ゴミ箱への移動のみ可能です。送信前に 1 つずつ再確認します。",
     ko: "빈 폴더는 공간을 차지하지 않으며 휴지통으로만 이동할 수 있습니다. 보내기 전에 하나씩 다시 확인합니다.",
   },
-  "文件夹整理 · 不释放空间": { tw: "資料夾整理 · 不釋放空間", en: "Folder tidy-up · frees no space", ja: "フォルダ整理 · 容量は解放されません", ko: "폴더 정리 · 공간 확보 없음" },
-  "一并清理空文件夹": { tw: "一併清理空資料夾", en: "Tidy up the empty folders left behind", ja: "空のフォルダもまとめて整理", ko: "남은 빈 폴더도 함께 정리" },
+  "文件夹整理 · 不释放空间": { tw: "資料夾整理 · 不釋放空間", en: "Empty folders · Frees no space", ja: "フォルダ整理 · 容量は解放されません", ko: "폴더 정리 · 공간 확보 없음" },
+  "一并清理空文件夹": { tw: "一併清理空資料夾", en: "Also remove empty folders", ja: "空のフォルダもまとめて整理", ko: "남은 빈 폴더도 함께 정리" },
   "只显示最外层空文件夹；移走一项，里面的空文件夹也会一起进入回收站。": {
     tw: "只顯示最外層空資料夾；移走一項，裡面的空資料夾也會一起移入垃圾桶。",
     en: "Only the outermost empty folders are listed; moving one sends the empty folders inside it to Trash too.",
@@ -196,8 +215,8 @@ export default {
   全选: { tw: "全選", en: "Select all", ja: "すべて選択", ko: "모두 선택" },
   全不选: { tw: "全不選", en: "Select none", ja: "選択解除", ko: "모두 해제" },
   "读取失败：{error}": { tw: "讀取失敗：{error}", en: "Couldn't load: {error}", ja: "読み込めませんでした：{error}", ko: "불러오지 못했습니다: {error}" },
-  "只要文件夹和它下级里面都没有文件（不算回收站里的），就算空文件夹；「My Pack」等特殊文件夹和根目录除外。": {
-    tw: "只要資料夾和它下層裡面都沒有檔案（不算垃圾桶裡的），就算空資料夾；「My Pack」等特殊資料夾和根目錄除外。",
+  "不包含任何文件（不含回收站项目）的文件夹均视为空文件夹；根目录与「My Pack」等特殊目录除外。": {
+    tw: "不包含任何檔案（不含垃圾桶項目）的資料夾均視為空資料夾；根目錄與「My Pack」等特殊目錄除外。",
     en: 'An empty folder has no non-Trash files anywhere inside it; special folders like "My Pack" and the root don\'t count.',
     ja: "配下のどこにもゴミ箱以外のファイルがないフォルダが空の対象です。「My Pack」などの特殊フォルダとルートは含みません。",
     ko: "하위 어느 곳에도 휴지통 밖 파일이 없는 폴더가 대상입니다. “My Pack” 같은 특수 폴더와 루트는 제외됩니다.",
@@ -246,14 +265,17 @@ export default {
     ja: "{n} 件を処理 · 約 {size} を回収",
     ko: "{n}개 항목 처리 · 약 {size} 확보 예상",
   },
-  "无法撤销，只彻底删除本页勾选的副本，每组至少留一份。": {
-    tw: "無法復原，只永久刪除本頁勾選的副本，每組至少留一份。",
-    en: "Can't be undone. Only ticked copies on this page are deleted permanently; each group keeps at least one.",
-    ja: "元に戻せません。このページでチェックしたコピーだけを完全に削除し、各グループに少なくとも 1 つ残します。",
-    ko: "되돌릴 수 없습니다. 이 페이지에서 선택한 사본만 영구 삭제하며 그룹마다 최소 하나를 남깁니다.",
+  清理全部扫描结果: { tw: "清理全部掃描結果", en: "Clean up all scan results", ja: "スキャン結果全体を整理", ko: "전체 스캔 결과 정리" },
+  正在准备清理清单: { tw: "正在準備清理清單", en: "Preparing cleanup list", ja: "クリーンアップ一覧を準備中", ko: "정리 목록 준비 중" },
+  没有可清理的副本: { tw: "沒有可清理的副本", en: "No copies to clean up", ja: "削除可能なコピーはありません", ko: "정리할 수 있는 사본 없음" },
+  "全部扫描结果（含未浏览的分页），星标和保留项不会清理。": {
+    tw: "全部掃描結果（含未瀏覽的分頁），星標和保留項不會清理。",
+    en: "All scan results, including unvisited pages. Starred and kept items are not cleaned up.",
+    ja: "未閲覧のページを含むスキャン結果全体が対象です。スター付きと保持する項目は削除しません。",
+    ko: "아직 보지 않은 페이지를 포함한 전체 스캔 결과입니다. 별표와 유지 항목은 정리하지 않습니다.",
   },
-  "每组至少留一份。移到回收站后，要等彻底清空才会腾出空间。": {
-    tw: "每組至少留一份。移至垃圾桶後，要等永久清空才會騰出空間。",
+  "每组至少保留一份。移至回收站后，清空回收站才会释放空间。": {
+    tw: "每組至少保留一份。移至垃圾桶後，清空垃圾桶才會釋放空間。",
     en: "Each group keeps at least one copy. Moving to Trash won't free space until it's emptied.",
     ja: "各グループに少なくとも 1 つ残します。ゴミ箱に移したあと、完全に削除するまで容量は空きません。",
     ko: "그룹마다 최소 하나를 남깁니다. 휴지통으로 옮긴 뒤 영구 삭제해야 공간이 비워집니다.",
@@ -265,7 +287,7 @@ export default {
   "约占已用空间的 {share}": { tw: "約占已用空間的 {share}", en: "About {share} of used storage", ja: "使用容量の約 {share}", ko: "사용 중인 공간의 약 {share}" },
   按文件内容指纹识别: { tw: "依檔案內容指紋辨識", en: "Matched by content fingerprint", ja: "ファイル内容の指紋で識別", ko: "파일 내용 지문으로 식별" },
   组内容重复: { tw: "組內容重複", en: "duplicate groups", ja: "件の重複グループ", ko: "개 중복 그룹" },
-  份多余副本: { tw: "份多餘副本", en: "extra copies", ja: "個の余分なコピー", ko: "개 여분 사본" },
+  份可清理副本: { tw: "份可清理副本", en: "removable copies", ja: "個の削除可能なコピー", ko: "개 정리 가능한 사본" },
   "同名与否不影响结果。每组默认留一份，可逐项修改。": {
     tw: "是否同名不影響結果。每組預設保留一份，可逐項修改。",
     en: "Names don't matter. Each group keeps one copy by default; change any of them.",
@@ -382,17 +404,17 @@ export default {
   关闭在线解压: { tw: "關閉線上解壓縮", en: "Close Extract online", ja: "オンライン解凍を閉じる", ko: "온라인 압축 해제 닫기" },
   正在读取压缩包: { tw: "正在讀取壓縮檔", en: "Reading archive", ja: "アーカイブを読み込み中", ko: "압축 파일을 읽는 중" },
   "正在获取文件列表…": { tw: "正在取得檔案清單…", en: "Getting the file list…", ja: "ファイル一覧を取得しています…", ko: "파일 목록을 가져오는 중…" },
-  "将先尝试直接读取；如需密码再提示您输入。": {
-    tw: "將先嘗試直接讀取；如需密碼再提示您輸入。",
-    en: "Tries opening it first; you'll only be asked for a password if needed.",
+  "将先尝试直接读取；如需密码再提示输入。": {
+    tw: "將先嘗試直接讀取；如需密碼再提示輸入。",
+    en: "Tries opening first; prompts for a password only if needed.",
     ja: "まず開いてみて、必要なときだけパスワードをお聞きします。",
     ko: "먼저 열어 보고 암호가 필요할 때만 입력을 요청합니다.",
   },
   需要密码: { tw: "需要密碼", en: "Password required", ja: "パスワードが必要", ko: "암호 필요" },
   这个压缩包需要密码: { tw: "這個壓縮檔需要密碼", en: "This archive needs a password", ja: "このアーカイブにはパスワードが必要です", ko: "이 압축 파일에는 암호가 필요합니다" },
-  "输入密码后就能读取文件列表，再挑要解压的内容。": {
-    tw: "輸入密碼後就能讀取檔案清單，再挑選要解壓縮的內容。",
-    en: "Enter the password to load the file list, then pick what to extract.",
+  "输入密码以读取文件列表，再选择要解压的内容。": {
+    tw: "輸入密碼以讀取檔案清單，再選擇要解壓縮的內容。",
+    en: "Enter the password to load the file list, then choose what to extract.",
     ja: "パスワードを入れるとファイル一覧を読み込めるので、解凍する項目を選んでください。",
     ko: "암호를 입력하면 파일 목록을 불러오며, 그다음 풀 항목을 고를 수 있습니다.",
   },
@@ -421,15 +443,15 @@ export default {
   解压所选: { tw: "解壓縮所選項目", en: "Extract selected", ja: "選択項目を解凍", ko: "선택 항목 압축 해제" },
   云端任务进行中: { tw: "雲端任務進行中", en: "Cloud task in progress", ja: "クラウドタスク進行中", ko: "클라우드 작업 진행 중" },
   正在解压所选内容: { tw: "正在解壓縮所選內容", en: "Extracting the selection", ja: "選択した内容を解凍しています", ko: "선택한 항목의 압축을 푸는 중" },
-  "{what}将解压至 {place} 下的「{folder}」，您可继续浏览其他文件，完成后将在底部提示。": {
-    tw: "{what}將解壓縮至 {place} 下的「{folder}」，您可繼續瀏覽其他檔案，完成後將在底部提示。",
-    en: '{what} will be extracted into "{folder}" in {place}. Keep browsing; we\'ll let you know at the bottom when it\'s done.',
+  "{what}将解压至 {place} 下的「{folder}」，可继续浏览其他文件，完成后将在底部提示。": {
+    tw: "{what}將解壓縮至 {place} 下的「{folder}」，可繼續瀏覽其他檔案，完成後將在底部提示。",
+    en: '{what} will be extracted into "{folder}" in {place}. You can keep browsing; a notice appears at the bottom when done.',
     ja: "{what}は {place} 内の「{folder}」に解凍されます。このままほかのファイルを見られますし、終わったら下部でお知らせします。",
     ko: "{what}은(는) {place} 아래 ‘{folder}’에 풀립니다. 다른 파일을 계속 둘러보셔도 되며, 끝나면 화면 아래에 알려 드립니다.",
   },
-  "此压缩包正在云端解压，您可先浏览其他文件，完成后将在底部提示。": {
-    tw: "此壓縮檔正在雲端解壓縮，您可先瀏覽其他檔案，完成後將在底部提示。",
-    en: "This archive is already extracting in the cloud. Keep browsing; we'll let you know at the bottom when it's done.",
+  "此压缩包正在云端解压，可先浏览其他文件，完成后将在底部提示。": {
+    tw: "此壓縮檔正在雲端解壓縮，可先瀏覽其他檔案，完成後將在底部提示。",
+    en: "This archive is already extracting in the cloud. You can keep browsing; a notice appears at the bottom when done.",
     ja: "このアーカイブはすでにクラウドで解凍中です。このままほかのファイルを見られますし、終わったら下部でお知らせします。",
     ko: "이 압축 파일은 이미 클라우드에서 압축 해제 중입니다. 다른 파일을 보셔도 되며, 끝나면 화면 아래에 알려 드립니다.",
   },
@@ -520,7 +542,7 @@ export default {
   "请检查网络后重试。": { tw: "請檢查網路後重試。", en: "Check your network and try again.", ja: "ネットワークを確認して再試行してください。", ko: "네트워크를 확인한 후 다시 시도하세요." },
   "云端未返回具体原因，请稍后重试。": {
     tw: "雲端未傳回具體原因，請稍後重試。",
-    en: "The cloud didn't say why. Try again in a bit.",
+    en: "No error details returned. Try again later.",
     ja: "クラウドから詳しい理由が返りませんでした。少し時間を置いてもう一度お試しください。",
     ko: "클라우드가 구체적인 이유를 알려 주지 않았습니다. 잠시 후 다시 시도해 보세요.",
   },

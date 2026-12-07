@@ -89,7 +89,7 @@ const dockHint = computed(() =>
         <div v-if="!folders.length && !e.loading" class="none">
           <Icon name="check" :size="22" />
           <strong>{{ t("没有空文件夹") }}</strong>
-          <span>{{ t("只要文件夹和它下级里面都没有文件（不算回收站里的），就算空文件夹；「My Pack」等特殊文件夹和根目录除外。") }}</span>
+          <span>{{ t("不包含任何文件（不含回收站项目）的文件夹均视为空文件夹；根目录与「My Pack」等特殊目录除外。") }}</span>
         </div>
 
         <div v-else data-list="folders" class="rows" :style="drawn.style">

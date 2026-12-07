@@ -2,16 +2,18 @@ package services
 
 // Cleanup · Duplicate Files: files with the same content hash
 // and size, found in the account's index alone — no request leaves the
-// machine for a scan. Each group gets one default copy to keep; the rest
-// are suggested for removal, and RemoveDuplicates refuses to take a whole
-// group.
+// machine for a scan. Each group gets one default copy to keep, and all
+// starred copies are protected. RemoveDuplicates refuses starred entries
+// and any selection that would take a whole group.
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"slices"
 	"time"
 
+	"github.com/tonyflux/pkp/internal/drive"
 	"github.com/tonyflux/pkp/internal/i18n"
 	"github.com/tonyflux/pkp/internal/index"
 )
@@ -53,7 +55,7 @@ type DupGroup struct {
 	Thumbnail  string    `json:"thumbnail"`
 	Size       int64     `json:"size"` // one copy
 	Count      int       `json:"count"`
-	Waste      int64     `json:"waste"` // Size × (Count − 1)
+	Waste      int64     `json:"waste"` // bytes removable while protecting starred copies and keeping one
 	SameFolder bool      `json:"sameFolder"`
 	Copies     []DupCopy `json:"copies"` // the kept one first
 }
@@ -62,7 +64,7 @@ type DupGroup struct {
 type DupPage struct {
 	Groups     []DupGroup `json:"groups"`
 	Total      int        `json:"total"`  // groups matching (after MinSize/SameFolder)
-	Copies     int        `json:"copies"` // redundant copies over all matching groups
+	Copies     int        `json:"copies"` // default removable copies over all matching groups
 	Waste      int64      `json:"waste"`  // reclaimable over all matching groups
 	Small      int        `json:"small"`  // groups left out by MinSize
 	SmallWaste int64      `json:"smallWaste"`
@@ -75,7 +77,7 @@ const (
 	dupPageMax  = 500
 )
 
-var errScanNotReady = i18n.New("索引还没建完，建完才能扫描")
+var errScanNotReady = i18n.New("本地索引尚未建立完成，完成后方可扫描")
 
 // dupScan is a scan kept for paging: the query without its page and every
 // group it found.
@@ -122,7 +124,7 @@ func (d *DriveService) ScanDuplicates(account string, q DupQuery) (DupPage, erro
 		SyncedAt:   syncedAt(store),
 	}
 	for _, g := range result.Groups {
-		page.Copies += g.Count - 1
+		page.Copies += g.Removable
 		page.Waste += g.Waste
 	}
 	slice := result.Groups[min(q.Offset, len(result.Groups)):min(q.Offset+q.Limit, len(result.Groups))]
@@ -203,7 +205,11 @@ type folderAt struct {
 // created, else the smallest id.
 func dupGroup(store *index.Store, g index.DupGroup, rows []index.Row, played map[string]bool, folders map[string]folderAt) (DupGroup, error) {
 	copies := make([]DupCopy, 0, len(rows))
+	starred := 0
 	for _, row := range rows {
+		if row.Starred {
+			starred++
+		}
 		at, ok := folders[row.ParentID]
 		if !ok {
 			crumbs, err := store.Path(row.ParentID)
@@ -225,7 +231,7 @@ func dupGroup(store *index.Store, g index.DupGroup, rows []index.Row, played map
 		return out, nil
 	}
 	copies[0].Keep = true
-	out.Waste = out.Size * int64(out.Count-1)
+	out.Waste = out.Size * int64(out.Count-max(1, starred))
 	out.SameFolder = true
 	names := map[string]int{}
 	for _, c := range copies {
@@ -300,18 +306,18 @@ func syncedAt(store *index.Store) string {
 	return at
 }
 
-// RemoveDuplicates is RemoveFiles behind the keep-one guard: when
-// ids hold every live copy of some content as the index has it now, the
-// whole request is refused and nothing is removed.
+// RemoveDuplicates refuses indexed starred entries and whole-group selections.
+// Live preflight skips newly protected or changed entries and confirms a retained
+// copy of each selected content before sending any writes.
 func (d *DriveService) RemoveDuplicates(account string, fileIDs []string, permanent bool) (RemoveReport, error) {
 	phase := phaseTrash
 	if permanent {
 		phase = phaseDelete
 	}
-	return d.remove(account, fileIDs, phase, d.keepOne)
+	return d.remove(account, fileIDs, phase, true)
 }
 
-// keepOne refuses ids that would leave some duplicate group with no copy.
+// keepOne refuses starred ids and selections leaving a group with no copy.
 func (d *DriveService) keepOne(s *accountSession, ids []string) error {
 	idx := s.index()
 	if idx == nil || !idx.syncer.Ready() {
@@ -321,9 +327,15 @@ func (d *DriveService) keepOne(s *accountSession, ids []string) error {
 	if err != nil {
 		return err
 	}
+	if len(rows) != len(ids) {
+		return i18n.New("有文件尚未完成校验索引，无法确认保留副本，没有删除任何文件")
+	}
 	var hashes []string
 	seen := map[string]bool{}
 	for _, row := range rows {
+		if row.Starred {
+			return i18n.Errorf("已收藏的文件不能删除：「%s」，没有删除任何文件", row.Name)
+		}
 		if len(row.Hash) == 40 && !seen[row.Hash] {
 			seen[row.Hash] = true
 			hashes = append(hashes, row.Hash)
@@ -348,6 +360,101 @@ func (d *DriveService) keepOne(s *accountSession, ids []string) error {
 	for _, h := range hashes {
 		if n, ok := name[h]; ok && left[h] == 0 {
 			return i18n.Errorf("每组至少要保留一份：「%s」的所有副本都被选中了，没有删除任何文件", n)
+		}
+	}
+	return nil
+}
+
+func (r *removeRun) changedDuplicate(id string) string {
+	f := r.files[id]
+	if f.Starred {
+		return i18n.T("已收藏的文件，未处理")
+	}
+	if row, ok := r.rows[id]; ok && row.Hash != "" && (row.Hash != f.Hash || row.Size != int64(f.Size)) {
+		return i18n.T("文件内容已变化，未处理")
+	}
+	return ""
+}
+
+// keepDuplicateCopies confirms one live unselected copy per selected content.
+// Read only indexed candidates, one per unresolved hash per bounded round.
+func (r *removeRun) keepDuplicateCopies(ids []string, live map[string]drive.File) error {
+	idx := r.s.index()
+	if idx == nil || !idx.syncer.Ready() {
+		return errScanNotReady
+	}
+	picked := make(map[string]bool, len(ids))
+	sizes := map[string]int64{}
+	names := map[string]string{}
+	var hashes []string
+	for _, id := range ids {
+		picked[id] = true
+		row, ok := r.rows[id]
+		if !ok || len(row.Hash) != 40 {
+			return i18n.New("有文件尚未完成校验索引，无法确认保留副本，没有删除任何文件")
+		}
+		if _, exists := sizes[row.Hash]; !exists {
+			hashes = append(hashes, row.Hash)
+			sizes[row.Hash] = row.Size
+			names[row.Hash] = row.Name
+		}
+	}
+	copies, err := idx.store.DupCopies(hashes, "")
+	if err != nil {
+		return err
+	}
+	confirmed := map[string]bool{}
+	candidates := map[string][]string{}
+	for _, c := range copies {
+		if picked[c.ID] {
+			continue
+		}
+		if f, ok := live[c.ID]; ok {
+			if f.Hash == c.Hash && int64(f.Size) == sizes[c.Hash] && !f.IsFolder() &&
+				(f.Phase == "" || f.Phase == drive.PhaseComplete) {
+				confirmed[c.Hash] = true
+			}
+		} else {
+			candidates[c.Hash] = append(candidates[c.Hash], c.ID)
+		}
+	}
+	for {
+		if err := r.ctx.Err(); err != nil {
+			return err
+		}
+		chunk := make([]string, 0, min(len(hashes), drive.MaxListLimit))
+		expected := map[string]string{}
+		for _, h := range hashes {
+			if confirmed[h] || len(candidates[h]) == 0 {
+				continue
+			}
+			id := candidates[h][0]
+			candidates[h] = candidates[h][1:]
+			chunk = append(chunk, id)
+			expected[id] = h
+			if len(chunk) == drive.MaxListLimit {
+				break
+			}
+		}
+		if len(chunk) == 0 {
+			break
+		}
+		files, err := callIn(r.d, r.s, func(ctx context.Context, client *drive.Client) ([]drive.File, error) {
+			return client.BatchGetFiles(ctx, chunk, drive.GetFileParams{})
+		})
+		if err != nil {
+			return i18n.Errorf("获取保留副本的最新状态失败，没有删除任何文件：%w", err)
+		}
+		for _, f := range files {
+			if h, ok := expected[f.ID]; ok && f.Hash == h && int64(f.Size) == sizes[h] &&
+				!f.Trashed && !f.IsFolder() && (f.Phase == "" || f.Phase == drive.PhaseComplete) {
+				confirmed[h] = true
+			}
+		}
+	}
+	for _, h := range hashes {
+		if !confirmed[h] {
+			return i18n.Errorf("无法确认「%s」仍有保留副本，没有删除任何文件", names[h])
 		}
 	}
 	return nil

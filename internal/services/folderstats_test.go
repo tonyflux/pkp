@@ -39,6 +39,11 @@ func TestFolderStatsFromTheIndex(t *testing.T) {
 		copyOf(as(indexedVideo("b1", "B", "b1.jpg", 10, at), "image", "image/jpeg"), h3),
 		copyOf(as(indexedVideo("b2", "B", "b2.jpg", 10, at), "image", "image/jpeg"), h3),
 	})
+	for _, id := range []string{"a1", "a2", "b1", "b2"} {
+		if err := activeIndex(svc).store.Patch(id, index.Patch{Starred: new(true)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	plays := activePlays(t, svc)
 	for _, r := range []playRecord{
 		{FileID: "a1", Position: 500, Duration: 1000, PlayedAt: "2026-10-12T05:00:00Z"},  // unfinished
@@ -60,7 +65,7 @@ func TestFolderStatsFromTheIndex(t *testing.T) {
 	if !slices.Equal(got.Categories, wantCats) {
 		t.Errorf("A categories = %+v", got.Categories)
 	}
-	if got.DupGroups != 1 || got.DupCopies != 2 || got.DupWaste != 200 {
+	if got.DupGroups != 1 || got.DupCopies != 1 || got.DupWaste != 100 {
 		t.Errorf("A duplicates = %d groups, %d copies, %d bytes", got.DupGroups, got.DupCopies, got.DupWaste)
 	}
 	if got.Unfinished != 2 {
@@ -77,7 +82,7 @@ func TestFolderStatsFromTheIndex(t *testing.T) {
 	if got.Files != 8 || got.Folders != 3 || got.Size != 500 {
 		t.Errorf("drive counts = %d files, %d folders, %d bytes", got.Files, got.Folders, got.Size)
 	}
-	if got.DupGroups != 2 || got.DupCopies != 4 || got.DupWaste != 310 {
+	if got.DupGroups != 2 || got.DupCopies != 2 || got.DupWaste != 200 {
 		t.Errorf("drive duplicates = %d groups, %d copies, %d bytes", got.DupGroups, got.DupCopies, got.DupWaste)
 	}
 	if got.Unfinished != 3 {

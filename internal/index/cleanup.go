@@ -46,7 +46,8 @@ type DupGroup struct {
 	Hash       string
 	Size       int64 // of one copy
 	Count      int
-	Waste      int64 // Size × (Count − 1)
+	Removable  int   // Count minus all starred copies, keeping at least one
+	Waste      int64 // Size × Removable
 	SameFolder bool
 	// Modified is the newest modified_time of the copies, as SQLite's
 	// datetime() renders it (UTC, comparable as text).
@@ -63,10 +64,12 @@ type DupResult struct {
 	Mismatched []string
 }
 
+const dupRemovable = "count(*) - max(1, sum(starred))"
+
 var dupOrder = map[string]string{
-	"":         "min(size) * (count(*) - 1) DESC, hash",
-	"waste":    "min(size) * (count(*) - 1) DESC, hash",
-	"copies":   "count(*) DESC, min(size) * (count(*) - 1) DESC, hash",
+	"":         "min(size) * (" + dupRemovable + ") DESC, hash",
+	"waste":    "min(size) * (" + dupRemovable + ") DESC, hash",
+	"copies":   "count(*) DESC, min(size) * (" + dupRemovable + ") DESC, hash",
 	"modified": "6 DESC, hash",
 }
 
@@ -85,7 +88,7 @@ func (s *Store) Duplicates(q DupScan) (DupResult, error) {
 		args = append(args, q.Root, q.Root)
 	}
 	rows, err := s.db.Query(with+`SELECT hash, min(size), max(size), count(*), count(DISTINCT parent_id),
-  COALESCE(max(datetime(modified_time)), '') FROM files WHERE `+cond+`
+  COALESCE(max(datetime(modified_time)), ''), `+dupRemovable+` FROM files WHERE `+cond+`
 GROUP BY hash HAVING count(*) > 1 ORDER BY `+order, args...)
 	if err != nil {
 		return DupResult{}, fmt.Errorf("index: duplicates: %w", err)
@@ -96,7 +99,7 @@ GROUP BY hash HAVING count(*) > 1 ORDER BY `+order, args...)
 		var g DupGroup
 		var maxSize int64
 		var parents int
-		if err := rows.Scan(&g.Hash, &g.Size, &maxSize, &g.Count, &parents, &g.Modified); err != nil {
+		if err := rows.Scan(&g.Hash, &g.Size, &maxSize, &g.Count, &parents, &g.Modified, &g.Removable); err != nil {
 			return DupResult{}, fmt.Errorf("index: duplicates: %w", err)
 		}
 		if g.Size != maxSize {
@@ -104,7 +107,7 @@ GROUP BY hash HAVING count(*) > 1 ORDER BY `+order, args...)
 			continue
 		}
 		g.SameFolder = parents == 1
-		g.Waste = g.Size * int64(g.Count-1)
+		g.Waste = g.Size * int64(g.Removable)
 		if q.SameFolder && !g.SameFolder {
 			continue
 		}

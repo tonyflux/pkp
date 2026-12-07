@@ -62,6 +62,13 @@ Destructive actions use red cues; items moved to Trash can still be restored. Fi
 - A completed download receipt means submission to the existing transfer queue, not completed file bytes. A partially read or queued folder retains successful downloads and has an unknown result. View actual download progress in Transfers.
 - The batch queue and receipts are window-session-only, not restored after quitting or reloading. Operations already accepted by the cloud may continue. Do not resubmit an uncertain operation just to discover whether it completed.
 
+### Duplicate Cleanup
+
+- “Clean up all scan results” covers every result for the current account, scan scope, and filters, including unvisited pages, not just the current page. Each group retains at least one copy. All starred copies and manually kept items are protected, and the summary reflects your keep choices.
+- The action first reads all results and prepares a list. Confirmation freezes its items, count, size, scope, and action. Execution processes only that snapshot, never scans while deleting, and excludes files added later.
+- Move to Trash is the default and allows restoration. Permanent deletion requires explicitly choosing it and accepting its danger confirmation. Moving files to Trash does not immediately free storage.
+- The complete list runs in batches of at most 100, without a current-page limit. “Stop remaining batches” stops only unsent work; submitted operations still settle and are not rolled back. The receipt distinguishes successes, unprocessed items, and stopping, and shows refreshed remaining removable count and size. A failed refresh is reported, never presented as zero remaining.
+
 
 ## Uploads, Downloads, and Cloud Add
 

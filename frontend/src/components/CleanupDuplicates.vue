@@ -1,9 +1,6 @@
 <script setup lang="ts">
-// Cleanup · Duplicate files: what the whole
-// range could give back, the filters, one card per group of identical
-// content with its copies, and the dock that removes the ticked copies of
-// the page on screen. Every group keeps at least one copy; a starred copy is
-// never ticked.
+// Cleanup covers all filtered scan results, including unvisited pages.
+// Every group keeps at least one copy; starred and manually kept copies stay.
 import { computed, ref } from "vue";
 import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
@@ -16,12 +13,10 @@ import { useRowWindows } from "../windowing";
 import {
   DUP_MIN_SIZES,
   DUP_SORTS,
-  REMOVE_LIMIT,
   cleanup,
   drive,
   dupLock,
-  dupPicked,
-  dupPickedBytes,
+  dupSelection,
   keepDupCopy,
   openCleanupConfirm,
   scanDuplicates,
@@ -37,13 +32,13 @@ import type { DupCopy } from "../../bindings/github.com/tonyflux/pkp/internal/se
 const d = computed(() => cleanup.dup);
 const page = computed(() => d.value.page);
 const groups = computed(() => page.value?.groups ?? []);
-const busy = computed(() => !!cleanup.running);
+const busy = computed(() => d.value.preparing || d.value.loading || !!cleanup.running);
 
-const wasted = computed(() => sizeParts(page.value?.waste ?? 0));
+const wasted = computed(() => sizeParts(dupSelection.value.bytes));
 // The share of the space in use; the server's figure includes the trash.
 const usedShare = computed(() => {
   const usage = drive.quota?.usage ?? 0;
-  return usage > 0 && page.value?.waste ? share(page.value.waste / usage) : "";
+  return usage > 0 && dupSelection.value.bytes ? share(dupSelection.value.bytes / usage) : "";
 });
 
 const minLabel = computed(() => DUP_MIN_SIZES.find((c) => c.value === cleanup.minSize)?.label ?? "");
@@ -84,6 +79,10 @@ function kept(group: DupGroupView): number {
   return group.copies.filter((c) => !d.value.picked[c.id]).length;
 }
 
+function groupWaste(group: DupGroupView): number {
+  return group.copies.reduce((sum, copy) => sum + (d.value.picked[copy.id] ? group.size : 0), 0);
+}
+
 function groupLine(group: DupGroupView): string {
   const parts = [t("{n} 份", { n: group.count }), t("每份 {size}", { size: bytes(group.size) })];
   if (group.sameFolder) parts.push(t("同一文件夹"));
@@ -100,13 +99,12 @@ function onCheck(group: DupGroupView, copy: DupCopy, event: Event) {
   input.checked = !!d.value.picked[copy.id];
 }
 
-const count = computed(() => dupPicked.value.length);
-const tooMany = computed(() => count.value > REMOVE_LIMIT);
-const dockTitle = computed(() => t("将处理 {n} 项 · 预计可回收 {size}", { n: count.value, size: bytes(dupPickedBytes.value, "0 B") }));
+const count = computed(() => dupSelection.value.count);
+const dockTitle = computed(() => t("将处理 {n} 项 · 预计可回收 {size}", { n: count.value, size: bytes(dupSelection.value.bytes, "0 B") }));
 const dockHint = computed(() => {
-  if (tooMany.value) return t("一次最多处理 {n} 项，请缩小范围或取消部分勾选", { n: REMOVE_LIMIT });
-  if (cleanup.permanent) return t("无法撤销，只彻底删除本页勾选的副本，每组至少留一份。");
-  return t("每组至少留一份。移到回收站后，要等彻底清空才会腾出空间。");
+  if (!count.value) return t("没有可清理的副本");
+  if (cleanup.permanent) return t("无法撤销，将彻底删除全部扫描结果中选定的副本。");
+  return t("每组至少保留一份。移至回收站后，清空回收站才会释放空间。");
 });
 
 const methods = computed(() => [
@@ -143,8 +141,8 @@ function turn(forward: boolean) {
               <span>{{ t("组内容重复") }}</span>
             </div>
             <div class="stat">
-              <strong class="tnum">{{ num(page?.copies ?? 0) }}</strong>
-              <span>{{ t("份多余副本") }}</span>
+              <strong class="tnum">{{ num(count) }}</strong>
+              <span>{{ t("份可清理副本") }}</span>
             </div>
             <p>{{ t("同名与否不影响结果。每组默认留一份，可逐项修改。") }}</p>
           </div>
@@ -206,6 +204,8 @@ function turn(forward: boolean) {
           <span class="sync"><Icon name="clock" :size="14" />{{ synced }}</span>
         </div>
 
+        <p class="caption">{{ t("全部扫描结果（含未浏览的分页），星标和保留项不会清理。") }}</p>
+
         <p v-if="d.error" class="error" role="alert">{{ t("读取失败：{error}", { error: d.error }) }}</p>
 
         <div v-if="!groups.length && !d.loading" class="none">
@@ -234,7 +234,7 @@ function turn(forward: boolean) {
               </div>
               <div class="waste">
                 <small>{{ t("可回收") }}</small>
-                <strong class="tnum">{{ bytes(group.waste) }}</strong>
+                <strong class="tnum">{{ bytes(groupWaste(group), "0 B") }}</strong>
               </div>
               <button
                 class="quiet icon expand"
@@ -297,7 +297,7 @@ function turn(forward: boolean) {
       </div>
     </div>
 
-    <CleanupDock :title="dockTitle" :hint="dockHint" :warn="tooMany">
+    <CleanupDock :title="dockTitle" :hint="dockHint">
       <div class="method">
         <span>{{ t("处理方式") }}</span>
         <SelectMenu
@@ -316,11 +316,12 @@ function turn(forward: boolean) {
       <button
         class="primary go"
         :class="{ danger: cleanup.permanent }"
-        :disabled="busy || !count || tooMany"
+        :disabled="busy || !count"
         @click="openCleanupConfirm('dup')"
       >
-        {{ cleanup.permanent ? t("彻底删除") : t("移到回收站") }}
-        <Icon name="arrowRight" :size="15" />
+        <Orbit v-if="d.preparing" :size="15" />
+        {{ d.preparing ? t("正在准备清理清单") : t("清理全部扫描结果") }}
+        <Icon v-if="!d.preparing" name="arrowRight" :size="15" />
       </button>
     </CleanupDock>
   </div>

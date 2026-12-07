@@ -7825,6 +7825,7 @@ export interface CleanupReceipt {
   /** Bytes: freed by a permanent delete, or moved to the trash (not freed yet). */
   bytes: number;
   stopped: boolean;
+  remaining: { count: number; bytes: number } | null;
 }
 
 // Go's nil slices come over as null; the page takes them in once as empty
@@ -7833,11 +7834,20 @@ export type DupGroupView = Omit<DupGroup, "copies"> & { copies: DupCopy[] };
 export type DupPageView = Omit<DupPage, "groups"> & { groups: DupGroupView[] };
 export type EmptyPageView = Omit<EmptyFolderPage, "folders"> & { folders: EmptyFolder[] };
 
+interface DupCleanupPlan {
+  entries: { id: string; name: string; size: number }[];
+  bytes: number;
+  scope: string;
+  permanent: boolean;
+}
+
 function newDupState() {
   return {
     stage: "idle" as CleanupStage,
     loading: false,
     error: "",
+    preparing: false,
+    plan: null as DupCleanupPlan | null,
     page: null as DupPageView | null,
     /** Copy id → to remove. Kept across pages and filters, so coming back finds the same ticks. */
     picked: {} as Record<string, boolean>,
@@ -7845,6 +7855,8 @@ function newDupState() {
     keep: {} as Record<string, string>,
     /** Group hash → expanded. */
     open: {} as Record<string, boolean>,
+    /** Difference from the scan's default selection, retained across pages and filters. */
+    adjustments: {} as Record<string, { size: number; sameFolder: boolean; count: number }>,
     touched: false,
     receipt: null as CleanupReceipt | null,
   };
@@ -7926,6 +7938,7 @@ export function openCleanup() {
 /** enterCleanupTab shows a tab; a tab never scanned is scanned now (Empty Folders only when opened). */
 export function enterCleanupTab(tab: CleanupTab) {
   bindCleanup();
+  if (cleanup.dup.preparing) return;
   cleanup.tab = tab;
   if (!indexReady.value || cleanup[tab].stage !== "idle" || cleanup[tab].error) return;
   void (tab === "dup" ? scanDuplicates() : scanEmptyFolders());
@@ -7939,7 +7952,7 @@ export const cleanupScopeLabel = computed(() => {
 
 /** openCleanupPicker opens the folder picker for the Scan Scope. */
 export function openCleanupPicker() {
-  if (cleanup.running) return;
+  if (cleanup.running || cleanup.dup.preparing) return;
   relocate.mode = "cleanup";
   relocate.account = currentId.value;
   relocate.items = [];
@@ -7949,14 +7962,14 @@ export function openCleanupPicker() {
 
 /** setCleanupScope changes the range both tabs scan, and scans again what was scanned. */
 export function setCleanupScope(trail: Crumb[]) {
-  if (cleanup.running) return;
+  if (cleanup.running || cleanup.dup.preparing) return;
   cleanup.scope = trail;
   rescanCleanup("both");
 }
 
 /** rescanCleanup is Rescan: the ticks go with the old result. */
 export function rescanCleanup(which: CleanupTab | "both" = cleanup.tab) {
-  if (cleanup.running) return;
+  if (cleanup.running || cleanup.dup.preparing) return;
   bindCleanup();
   if (which !== "empty") {
     const scanned = cleanup.dup.stage !== "idle" || which === "dup";
@@ -7971,18 +7984,21 @@ export function rescanCleanup(which: CleanupTab | "both" = cleanup.tab) {
 }
 
 export function setDupMinSize(value: number) {
+  if (cleanup.running || cleanup.dup.preparing || cleanup.confirming) return;
   cleanup.minSize = value;
   localStorage.setItem("pkp.dup.min", String(value));
   void scanDuplicates();
 }
 
 export function setDupSort(sort: DupSort) {
+  if (cleanup.running || cleanup.dup.preparing || cleanup.confirming) return;
   cleanup.sort = sort;
   localStorage.setItem("pkp.dup.sort", sort);
   void scanDuplicates();
 }
 
 export function setDupSameFolder(on: boolean) {
+  if (cleanup.running || cleanup.dup.preparing || cleanup.confirming) return;
   cleanup.sameFolder = on;
   void scanDuplicates();
 }
@@ -7992,14 +8008,17 @@ export function setDupSameFolder(on: boolean) {
  * before keep their ticks; a new group starts with Go's default keep and
  * every other copy ticked, a starred one never.
  */
-export async function scanDuplicates(offset = 0) {
+export async function scanDuplicates(offset = 0, preserveStage = false): Promise<boolean> {
   bindCleanup();
+  if ((cleanup.running && cleanup.runAccount === cleanup.account) || cleanup.dup.preparing) return false;
   const d = cleanup.dup;
   const account = cleanup.account;
   const serial = ++dupSerial;
+  const prevSyncedAt = d.page?.syncedAt ?? "";
   if (!d.page) d.stage = "scanning";
   d.loading = true;
   d.error = "";
+  d.plan = null;
   try {
     const page = await DriveService.ScanDuplicates(account, {
       folderId: cleanup.scope.at(-1)?.id ?? "",
@@ -8009,21 +8028,29 @@ export async function scanDuplicates(offset = 0) {
       offset,
       limit: DUP_PAGE,
     });
-    if (serial !== dupSerial || account !== cleanup.account) return;
+    if (serial !== dupSerial || account !== cleanup.account) return false;
+    if (offset === 0 && prevSyncedAt && page.syncedAt !== prevSyncedAt) {
+      d.adjustments = {};
+    }
     const groups = (page.groups ?? []).map((g) => ({ ...g, copies: g.copies ?? [] }));
     for (const group of groups) {
-      if (group.hash in d.keep) continue;
-      const keep = group.copies.find((c) => c.keep) ?? group.copies[0];
-      d.keep[group.hash] = keep?.id ?? "";
-      for (const copy of group.copies) d.picked[copy.id] = copy !== keep && !copy.starred;
+      const keep = group.copies.find((c) => d.picked[c.id] === false) ?? group.copies.find((c) => c.keep) ?? group.copies[0];
+      if (!group.copies.some((c) => c.id === d.keep[group.hash])) d.keep[group.hash] = keep?.id ?? "";
+      for (const copy of group.copies) {
+        if (!(copy.id in d.picked)) d.picked[copy.id] = copy !== keep && !copy.starred;
+        if (copy.starred || copy === keep) d.picked[copy.id] = false;
+      }
+      updateDupAdjustment(group);
     }
     d.page = { ...page, groups };
-    d.stage = "result";
+    if (!preserveStage) d.stage = "result";
+    return true;
   } catch (err) {
-    if (serial !== dupSerial || account !== cleanup.account) return;
-    if (await sessionLost()) return;
+    if (serial !== dupSerial || account !== cleanup.account) return false;
+    if (await sessionLost()) return false;
     d.error = errorText(err);
     if (!d.page) d.stage = "idle";
+    return true;
   } finally {
     if (serial === dupSerial) d.loading = false;
   }
@@ -8066,31 +8093,43 @@ export function dupLock(group: DupGroupView, id: string): string {
 }
 
 export function toggleDupCopy(group: DupGroupView, id: string, on: boolean) {
-  if (cleanup.running || (on && dupLock(group, id))) return;
+  if (cleanup.running || cleanup.dup.preparing || cleanup.confirming || (on && dupLock(group, id))) return;
   cleanup.dup.picked[id] = on;
+  updateDupAdjustment(group);
   cleanup.dup.touched = true;
 }
 
 /** keepDupCopy is Keep This Copy: this copy stays, every other one goes — a starred one stays too. */
 export function keepDupCopy(group: DupGroupView, id: string) {
-  if (cleanup.running) return;
+  if (cleanup.running || cleanup.dup.preparing || cleanup.confirming) return;
   const d = cleanup.dup;
   d.keep[group.hash] = id;
   for (const copy of group.copies) d.picked[copy.id] = copy.id !== id && !copy.starred;
+  updateDupAdjustment(group);
   d.touched = true;
 }
 
-/** The copies of the page on screen that are ticked: only what the user sees goes. */
-export const dupPicked = computed(() => {
-  const d = cleanup.dup;
-  const out: { id: string; name: string; size: number }[] = [];
-  for (const group of d.page?.groups ?? []) {
-    for (const copy of group.copies) if (d.picked[copy.id]) out.push({ id: copy.id, name: copy.name, size: copy.size });
-  }
-  return out;
-});
+function updateDupAdjustment(group: DupGroupView) {
+  const starred = group.copies.filter((c) => c.starred).length;
+  const defaultRemovable = Math.max(0, group.copies.length - Math.max(1, starred));
+  const count = group.copies.reduce((n, c) => n + Number(!!cleanup.dup.picked[c.id]), 0) - defaultRemovable;
+  if (count) cleanup.dup.adjustments[group.hash] = { size: group.size, sameFolder: group.sameFolder, count };
+  else delete cleanup.dup.adjustments[group.hash];
+}
 
-export const dupPickedBytes = computed(() => dupPicked.value.reduce((sum, c) => sum + c.size, 0));
+/** All matching results, not just the page on screen; manual keeps reduce the default amount. */
+export const dupSelection = computed(() => {
+  const d = cleanup.dup;
+  if (d.plan) return { count: d.plan.entries.length, bytes: d.plan.bytes };
+  let count = d.page?.copies ?? 0;
+  let bytes = d.page?.waste ?? 0;
+  for (const change of Object.values(d.adjustments)) {
+    if (change.size < cleanup.minSize || (cleanup.sameFolder && !change.sameFolder)) continue;
+    count += change.count;
+    bytes += change.count * change.size;
+  }
+  return { count: Math.max(0, count), bytes: Math.max(0, bytes) };
+});
 
 export const emptyPicked = computed(() => (cleanup.empty.page?.folders ?? []).filter((f) => cleanup.empty.picked[f.id]));
 
@@ -8108,17 +8147,68 @@ export function pickAllEmpty(on: boolean) {
 }
 
 export function setCleanupPermanent(on: boolean) {
-  if (cleanup.running) return;
+  if (cleanup.running || cleanup.dup.preparing || cleanup.confirming) return;
   cleanup.permanent = on;
 }
 
-export function openCleanupConfirm(tab: CleanupTab) {
-  const count = tab === "dup" ? dupPicked.value.length : emptyPicked.value.length;
-  if (cleanup.running || !count || count > REMOVE_LIMIT) return;
-  cleanup.confirming = tab;
+export async function openCleanupConfirm(tab: CleanupTab) {
+  if (cleanup.running || cleanup.dup.preparing || cleanup.confirming) return;
+  if (tab === "empty") {
+    if (emptyPicked.value.length && emptyPicked.value.length <= REMOVE_LIMIT) cleanup.confirming = tab;
+    return;
+  }
+  const d = cleanup.dup;
+  if (d.loading || !d.page || !dupSelection.value.count) return;
+  const account = cleanup.account;
+  const serial = ++dupSerial;
+  const query = {
+    folderId: cleanup.scope.at(-1)?.id ?? "",
+    minSize: cleanup.minSize,
+    sort: cleanup.sort,
+    sameFolder: cleanup.sameFolder,
+    limit: 500,
+  };
+  const scope = `${accountName(account)} · ${cleanupScopeLabel.value}`;
+  const permanent = cleanup.permanent;
+  d.preparing = true;
+  d.error = "";
+  try {
+    const entries: DupCleanupPlan["entries"] = [];
+    let bytes = 0;
+    // Read every page before confirmation. Nothing is deleted while offsets are in use.
+    for (let offset = 0; ; offset += query.limit) {
+      const page = await DriveService.ScanDuplicates(account, { ...query, offset });
+      if (serial !== dupSerial || cleanup.dup !== d || cleanup.account !== account) return;
+      for (const group of page.groups ?? []) {
+        const copies = group.copies ?? [];
+        const keep = copies.find((c) => d.picked[c.id] === false) ?? copies.find((c) => c.keep) ?? copies[0];
+        for (const copy of copies) {
+          if (copy.starred || copy === keep || d.picked[copy.id] === false) continue;
+          entries.push({ id: copy.id, name: copy.name, size: copy.size });
+          bytes += copy.size;
+        }
+      }
+      if (offset + query.limit >= page.total) break;
+    }
+    if (!entries.length) {
+      d.error = t("没有可清理的副本");
+      return;
+    }
+    d.plan = { entries, bytes, scope, permanent };
+    cleanup.confirming = tab;
+  } catch (error) {
+    if (serial === dupSerial && cleanup.dup === d && cleanup.account === account) d.error = errorText(error);
+  } finally {
+    if (serial === dupSerial) d.preparing = false;
+  }
 }
 
 export function closeCleanupConfirm() {
+  if (cleanup.dup.preparing) {
+    dupSerial += 1;
+    cleanup.dup.preparing = false;
+  }
+  cleanup.dup.plan = null;
   cleanup.confirming = "";
 }
 
@@ -8127,42 +8217,67 @@ export function stopCleanup() {
   if (!cleanup.running || cleanup.stopping) return;
   cleanup.stopping = true;
   const id = cleanup.taskId;
-  void stopFileTask(id).then(() => {
-    if (cleanup.taskId === id) cleanup.stopping = fileTasks.items.find((task) => task.id === id)?.stopping ?? false;
-  });
+  void stopFileTask(id);
 }
 
-const cleanupTaskRuns = new Map<string, string>();
+const cleanupTaskRuns = new Map<string, { id: string; offset: number; total: number }>();
 
 function queueCleanupRemoval(account: string, tab: CleanupTab, entries: readonly { id: string; name: string }[], call: (ids: string[]) => Promise<RemoveReport>, phase: string) {
   const snapshot = entries.map((entry) => ({ ...entry }));
   let report: RemoveReport | null = null;
   const screen = fileScreenKey();
   const action = phase === "delete" ? "delete" : "trash";
+  let stopRequested = false;
   const submission = enqueueFileTask({
     account, accountName: accountName(account), action, target: `cleanup:${tab}`,
     label: `${tab === "dup" ? t("filetask|重复文件清理") : t("filetask|空文件夹清理")} · ${t(FILE_ACTION_LABEL[action])}`,
     items: snapshot, errorText,
-    stop: () => DriveService.StopRemove(account),
+    stop: () => {
+      stopRequested = true;
+      return DriveService.StopRemove(account);
+    },
     retry: (failed) => { queueCleanupRemoval(account, tab, snapshot.filter((entry) => failed.includes(entry.id)), call, phase); },
     run: async (task) => {
-      cleanupTaskRuns.set(account, task.id);
+      const run = { id: task.id, offset: 0, total: snapshot.length };
+      cleanupTaskRuns.set(account, run);
       task.phase = "processing";
+      report = { removed: [], failed: [], freed: 0, stopped: false };
       try {
-        report = await call(snapshot.map((entry) => entry.id));
-        const removed = new Set(report.removed ?? []);
-        const failed = new Map((report.failed ?? []).map((item) => [item.id, item]));
-        const stopped = report.stopped;
-        settleFileTask(task, snapshot.map((entry) => {
-          const failure = failed.get(entry.id);
-          return { id: entry.id, state: removed.has(entry.id) ? "done" : failure ? fileResultState(failure.state ?? "unknown") : stopped ? "unprocessed" : "unknown", error: failure ? errorText(failure.error) : "" };
-        }));
+        for (let start = 0; start < snapshot.length; start += REMOVE_LIMIT) {
+          if (stopRequested || task.stopping || (cleanup.taskId === task.id && cleanup.stopping)) {
+            report.stopped = true;
+            break;
+          }
+          run.offset = start;
+          const batch = snapshot.slice(start, start + REMOVE_LIMIT);
+          let part: RemoveReport;
+          try {
+            part = await call(batch.map((entry) => entry.id));
+          } catch (error) {
+            // A lost reply is ambiguous, not permission to retry or claim success.
+            part = { removed: [], failed: batch.map((entry) => ({ ...entry, error: errorText(error), state: "unknown" })), freed: 0, stopped: false };
+          }
+          report.removed!.push(...(part.removed ?? []));
+          report.failed!.push(...(part.failed ?? []));
+          report.freed += part.freed;
+          report.stopped ||= part.stopped;
+          const removed = new Set(part.removed ?? []);
+          const failed = new Map((part.failed ?? []).map((item) => [item.id, item]));
+          settleFileTask(task, batch.map((entry) => {
+            const failure = failed.get(entry.id);
+            return { id: entry.id, state: removed.has(entry.id) ? "done" : failure ? fileResultState(failure.state ?? "unknown") : part.stopped ? "unprocessed" : "unknown", error: failure ? errorText(failure.error) : "" };
+          }));
+          if (part.stopped) break;
+        }
+        if (report.stopped) {
+          settleFileTask(task, task.items.filter((item) => item.state === "pending").map((item) => ({ id: item.id, state: "unprocessed" })));
+        }
         if (account === currentId.value) {
           if (screen === fileScreenKey()) removeEntries(report.removed ?? []);
           if (phase === "delete" && report.removed?.length) refreshQuotaSoon();
         }
       } finally {
-        if (cleanupTaskRuns.get(account) === task.id) cleanupTaskRuns.delete(account);
+        if (cleanupTaskRuns.get(account) === run) cleanupTaskRuns.delete(account);
       }
     },
   });
@@ -8215,51 +8330,35 @@ async function runRemoval(tab: CleanupTab, entries: readonly { id: string; name:
   return { report, here, account };
 }
 
-/** removeDuplicates carries out Move to Trash / Delete Permanently of the ticked copies on screen. */
+/** Executes only the frozen, confirmed selection, including unvisited pages. */
 export async function removeDuplicates() {
-  const picked = dupPicked.value;
-  if (cleanup.running || !picked.length || picked.length > REMOVE_LIMIT) return;
-  const permanent = cleanup.permanent;
-  const size = new Map(picked.map((c) => [c.id, c.size]));
+  const d = cleanup.dup;
+  const plan = d.plan;
+  if (cleanup.running || cleanup.confirming !== "dup" || !plan?.entries.length) return;
+  const { entries, permanent } = plan;
+  const size = new Map(entries.map((c) => [c.id, c.size]));
   const account = cleanup.account;
+  d.plan = null;
   const { report, here } = await runRemoval(
     "dup",
-    picked,
+    entries,
     (ids) => DriveService.RemoveDuplicates(account, ids, permanent),
     permanent ? "delete" : "trash",
   );
-  if (!report) return;
+  if (!report || !here) return;
   const removed = report.removed ?? [];
-  if (!here) return;
-  const d = cleanup.dup;
-  const gone = new Set(removed);
   const bytes = removed.reduce((sum, id) => sum + (size.get(id) ?? 0), 0);
-  if (d.page) {
-    // The groups that went lose those copies; one left with a single copy is no longer a duplicate.
-    let groupsGone = 0;
-    let copiesGone = 0;
-    const groups = d.page.groups
-      .map((g) => {
-        const copies = g.copies.filter((c) => !gone.has(c.id));
-        copiesGone += g.copies.length - copies.length;
-        return { ...g, copies, count: copies.length, waste: g.size * Math.max(0, copies.length - 1) };
-      })
-      .filter((g) => {
-        if (g.copies.length > 1) return true;
-        groupsGone += 1;
-        return false;
-      });
-    d.page = {
-      ...d.page,
-      groups,
-      total: Math.max(0, d.page.total - groupsGone),
-      copies: Math.max(0, d.page.copies - copiesGone),
-      waste: Math.max(0, d.page.waste - bytes),
-    };
-  }
   for (const id of removed) delete d.picked[id];
+  d.adjustments = {};
+  d.keep = {};
   d.touched = false;
-  d.receipt = { permanent, removed: removed.length, failed: report.failed ?? [], bytes: permanent ? report.freed || bytes : bytes, stopped: report.stopped };
+  const committed = await scanDuplicates(0, true);
+  if (!committed || cleanup.dup !== d || cleanup.account !== account) return;
+  d.receipt = {
+    permanent, removed: removed.length, failed: report.failed ?? [],
+    bytes: permanent ? report.freed || bytes : bytes, stopped: report.stopped,
+    remaining: d.error ? null : { ...dupSelection.value },
+  };
   d.stage = "receipt";
 }
 
@@ -8281,7 +8380,7 @@ export async function removeEmptyFolders() {
   }
   for (const id of removed) delete e.picked[id];
   e.touched = false;
-  e.receipt = { permanent: false, removed: removed.length, failed: report.failed ?? [], bytes: 0, stopped: report.stopped };
+  e.receipt = { permanent: false, removed: removed.length, failed: report.failed ?? [], bytes: 0, stopped: report.stopped, remaining: null };
   e.stage = "receipt";
 }
 
@@ -10359,7 +10458,8 @@ export async function bootstrap() {
     // Match progress to an active call, never to whichever account is on screen.
     Events.On(RemoveProgressEvent, (event: { data: RemoveProgress }) => {
       const p = event.data;
-      const task = fileTasks.items.find((item) => item.id === cleanupTaskRuns.get(p.account));
+      const run = cleanupTaskRuns.get(p.account);
+      const task = fileTasks.items.find((item) => item.id === run?.id);
       if (task && !taskFinished(task)) {
         // The checking phase counts re-confirmations, not settled entries, and
         // that count is cleared when trashing starts: it must not move the
@@ -10367,10 +10467,10 @@ export async function bootstrap() {
         if (p.phase === "delete" && p.done === p.total) task.phase = "verifying";
         else if (p.phase !== "check") {
           task.phase = "processing";
-          task.processed = Math.max(task.processed, Math.min(p.done, task.items.length));
+          task.processed = Math.max(task.processed, Math.min((run?.offset ?? 0) + p.done, task.items.length));
         }
       }
-      if (cleanup.running && p.account === cleanup.runAccount) cleanup.progress = { done: p.done, total: p.total, phase: p.phase };
+      if (cleanup.running && p.account === cleanup.runAccount) cleanup.progress = { done: (run?.offset ?? 0) + p.done, total: run?.total ?? p.total, phase: p.phase };
     });
     Events.On("drive:batch", (event: { data: FileBatchProgress }) => {
       const p = event.data;

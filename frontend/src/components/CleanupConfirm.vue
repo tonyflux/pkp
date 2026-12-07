@@ -9,8 +9,6 @@ import { t } from "../i18n";
 import {
   cleanup,
   closeCleanupConfirm,
-  dupPicked,
-  dupPickedBytes,
   emptyPicked,
   removeDuplicates,
   removeEmptyFolders,
@@ -18,10 +16,11 @@ import {
 
 const open = computed(() => cleanup.confirming !== "");
 const empty = computed(() => cleanup.confirming === "empty");
-const danger = computed(() => !empty.value && cleanup.permanent);
-const count = computed(() => (empty.value ? emptyPicked.value.length : dupPicked.value.length));
+const plan = computed(() => cleanup.dup.plan);
+const danger = computed(() => !empty.value && !!plan.value?.permanent);
+const count = computed(() => (empty.value ? emptyPicked.value.length : (plan.value?.entries.length ?? 0)));
 const nested = computed(() => emptyPicked.value.reduce((sum, f) => sum + f.nested, 0));
-const space = computed(() => bytes(dupPickedBytes.value, "0 B"));
+const space = computed(() => bytes(plan.value?.bytes ?? 0, "0 B"));
 
 const title = computed(() => {
   const n = count.value;
@@ -29,8 +28,8 @@ const title = computed(() => {
   return danger.value ? t("彻底删除 {n} 项？", { n }) : t("把 {n} 项移到回收站？", { n });
 });
 const line = computed(() => {
-  if (empty.value) return t("里面嵌套的 {n} 个空文件夹也会一起移进去，之后还能在回收站找回。", { n: nested.value });
-  return danger.value ? t("无法撤销，立即释放 {size}。", { size: space.value }) : t("可以在回收站还原。空间要等彻底删除后才释放。");
+  if (empty.value) return t("其中嵌套的 {n} 个空文件夹也会一并移入，可随时从回收站还原。", { n: nested.value });
+  return danger.value ? t("无法撤销，将彻底删除全部扫描结果中选定的副本。") : t("可以在回收站还原。空间要等彻底删除后才释放。");
 });
 
 const keepButton = ref<HTMLButtonElement | null>(null);
@@ -62,19 +61,24 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div v-if="open" class="scrim" @click.self="closeCleanupConfirm">
-      <section class="sheet glass glass-sheet" role="alertdialog" aria-modal="true" aria-labelledby="cleanup-confirm-title" aria-describedby="cleanup-confirm-line">
+      <section class="sheet glass glass-sheet" role="alertdialog" aria-modal="true" aria-labelledby="cleanup-confirm-title" :aria-describedby="empty ? 'cleanup-confirm-line' : 'cleanup-confirm-line cleanup-confirm-snapshot'">
         <header>
           <span class="mark" :class="{ danger }" aria-hidden="true"><Icon name="trash" :size="18" /></span>
           <button class="quiet icon" :aria-label="t('关闭')" :title="t('关闭')" @click="closeCleanupConfirm"><Icon name="close" :size="18" /></button>
         </header>
         <h2 id="cleanup-confirm-title">{{ title }}</h2>
         <p id="cleanup-confirm-line">{{ line }}</p>
+        <p v-if="!empty" id="cleanup-confirm-snapshot">{{ t("仅处理本次确认的清单，之后新增的文件不会清理。") }}</p>
         <dl class="preview">
           <dt>{{ t("本次选择") }}</dt>
           <dd class="tnum">{{ t("{n} 项", { n: count }) }}</dd>
           <template v-if="empty">
             <dt>{{ t("连同嵌套") }}</dt>
             <dd class="tnum">{{ t("{n} 个", { n: nested }) }}</dd>
+          </template>
+          <template v-else>
+            <dt>{{ t("扫描范围") }}</dt>
+            <dd>{{ plan?.scope }}</dd>
           </template>
           <dt>{{ t("预计空间") }}</dt>
           <dd class="tnum">{{ empty ? t("不占空间") : space }}</dd>

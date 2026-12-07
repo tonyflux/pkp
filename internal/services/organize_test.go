@@ -54,6 +54,9 @@ type fakeFile struct {
 	id, name, parent string
 	folder, trashed  bool
 	size             int64
+	hash             string
+	starred          bool
+	omitPhase        bool
 	// special makes a folder something other than NORMAL (folder_type).
 	special bool
 }
@@ -133,6 +136,13 @@ func (t *fakeTree) json(f *fakeFile) map[string]any {
 	kind := "drive#file"
 	out := map[string]any{"id": f.id, "name": f.name, "parent_id": f.parent, "trashed": f.trashed,
 		"phase": "PHASE_TYPE_COMPLETE", "size": strconv.FormatInt(f.size, 10)}
+	out["hash"] = f.hash
+	if f.omitPhase {
+		delete(out, "phase")
+	}
+	if f.starred {
+		out["tags"] = []map[string]string{{"name": "STAR"}}
+	}
 	if f.folder {
 		kind = "drive#folder"
 		out["folder_type"] = "NORMAL"

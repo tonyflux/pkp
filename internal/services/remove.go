@@ -108,13 +108,13 @@ func (d *DriveService) RemoveFiles(account string, fileIDs []string, permanent b
 	if permanent {
 		phase = phaseDelete
 	}
-	return d.remove(account, fileIDs, phase, nil)
+	return d.remove(account, fileIDs, phase, false)
 }
 
 // RestoreFiles takes entries of an account out of the recycle bin. An entry
 // already live counts as restored.
 func (d *DriveService) RestoreFiles(account string, fileIDs []string) (RemoveReport, error) {
-	return d.remove(account, fileIDs, phaseRestore, nil)
+	return d.remove(account, fileIDs, phaseRestore, false)
 }
 
 // StopRemove ends an account's remove run after the batch in flight.
@@ -224,8 +224,8 @@ func (r *removeRun) announce() {
 }
 
 // remove is the run behind RemoveFiles, RestoreFiles and RemoveDuplicates;
-// guard, when set, may refuse the whole request before anything is read.
-func (d *DriveService) remove(account string, fileIDs []string, phase string, guard func(*accountSession, []string) error) (RemoveReport, error) {
+// duplicates adds local and live protection checks only for duplicate cleanup.
+func (d *DriveService) remove(account string, fileIDs []string, phase string, duplicates bool) (RemoveReport, error) {
 	ids, err := cleanIDs(fileIDs)
 	if err != nil {
 		return RemoveReport{}, err
@@ -235,8 +235,8 @@ func (d *DriveService) remove(account string, fileIDs []string, phase string, gu
 		return RemoveReport{}, err
 	}
 	defer end()
-	if guard != nil {
-		if err := guard(r.s, ids); err != nil {
+	if duplicates {
+		if err := d.keepOne(r.s, ids); err != nil {
 			return RemoveReport{}, err
 		}
 	}
@@ -253,7 +253,9 @@ func (d *DriveService) remove(account string, fileIDs []string, phase string, gu
 		case !isLive && !inBin:
 			r.fail(id, whyGone())
 		case phase == phaseTrash && inBin:
-			r.trashedOK(id) // already where it was meant to go
+			if !duplicates {
+				r.trashedOK(id) // already where it was meant to go
+			}
 		case phase == phaseRestore && isLive:
 			r.restoredOK(id, live[id])
 		default:
@@ -261,7 +263,30 @@ func (d *DriveService) remove(account string, fileIDs []string, phase string, gu
 				r.fail(id, why)
 				continue
 			}
+			if duplicates {
+				if why := r.changedDuplicate(id); why != "" {
+					r.fail(id, why)
+					continue
+				}
+			}
 			send = append(send, id)
+		}
+	}
+	if duplicates && len(send) > 0 {
+		if err := r.keepDuplicateCopies(send, live); err != nil {
+			r.report.Failed = nil
+			if errors.Is(err, context.Canceled) || r.ctx.Err() != nil {
+				r.report.Stopped = true
+				return r.report, nil
+			}
+			return RemoveReport{}, err
+		}
+	}
+	if duplicates && phase == phaseTrash {
+		for _, id := range ids {
+			if _, ok := binned[id]; ok {
+				r.trashedOK(id)
+			}
 		}
 	}
 	r.progress()

@@ -25,6 +25,7 @@ const state = computed(() => cleanup[props.tab]);
 const dup = computed(() => props.tab === "dup");
 const receipt = computed(() => state.value.receipt);
 const task = computed(() => fileTasks.items.find((item) => item.id === cleanup.taskId));
+const incomplete = computed(() => !!receipt.value && (receipt.value.stopped || receipt.value.failed.length > 0));
 
 const runTitle = computed(() => {
   if (task.value?.phase === "queued") return t("filetask|已排队，尚未提交");
@@ -44,12 +45,14 @@ const runLine = computed(() => {
 const ratio = computed(() => cleanup.progress.total ? Math.min(1, settled.value / cleanup.progress.total) : 0);
 
 const receiptTitle = computed(() => {
+  if (receipt.value?.stopped) return t("清理已停止");
+  if (receipt.value?.failed.length) return t("清理部分完成");
   if (!dup.value) return t("空文件夹已移到回收站");
-  return receipt.value?.permanent ? t("已彻底删除") : t("已移到回收站");
+  return t("清理已完成");
 });
 const receiptLine = computed(() => {
   const r = receipt.value;
-  if (!r) return "";
+  if (!r || !r.removed) return "";
   if (!dup.value) return t("在回收站还原顶层文件夹时，里面的空文件夹也会回来。");
   if (r.permanent) return t("已彻底删除，释放 {size}，剩余空间将很快更新。", { size: bytes(r.bytes, "0 B") });
   return t("{size} 可以从回收站还原；彻底删除后空间才会释放。", { size: bytes(r.bytes, "0 B") });
@@ -89,14 +92,18 @@ function scan() {
     </template>
 
     <template v-else-if="state.stage === 'receipt' && receipt">
-      <span class="mark done"><Icon name="check" :size="26" /></span>
+      <span class="mark" :class="{ done: !incomplete, warn: incomplete }"><Icon :name="incomplete ? 'info' : 'check'" :size="26" /></span>
       <h2>{{ receiptTitle }}</h2>
-      <p>{{ receiptLine }}</p>
+      <p v-if="receiptLine">{{ receiptLine }}</p>
       <div class="stats">
         <span><strong class="ok tnum">{{ num(receipt.removed) }}</strong> {{ t("项成功") }}</span>
         <span><strong class="warn tnum">{{ num(receipt.failed.length) }}</strong> {{ t("项未处理") }}</span>
       </div>
-      <p v-if="receipt.stopped" class="note">{{ t("已停止：还没发出的项目没有动过，也不算失败。") }}</p>
+      <p v-if="receipt.stopped" class="note">{{ t("已停止：未提交的项目保持不变，不计入失败。") }}</p>
+      <template v-if="dup">
+        <p v-if="receipt.remaining && !state.error" class="note tnum">{{ t("剩余可清理 {n} 项 · {size}", { n: receipt.remaining.count, size: bytes(receipt.remaining.bytes, "0 B") }) }}</p>
+        <p v-else class="error" role="alert">{{ t("剩余量刷新失败：{error}", { error: state.error || t("读取失败") }) }}</p>
+      </template>
       <ul v-if="receipt.failed.length" class="failed" :aria-label="t('未处理的项')">
         <li v-for="f in receipt.failed" :key="f.id">
           <strong :title="f.name">{{ f.name || f.id }}</strong>
@@ -118,8 +125,8 @@ function scan() {
       <p>
         {{
           dup
-            ? t("在{scope}里查找内容重复的文件；纯本地比对，不用 AI 也不会下载文件。", { scope: cleanupScopeLabel })
-            : t("在{scope}里查找空文件夹；纯本地扫描，不用 AI 也不会下载文件。", { scope: cleanupScopeLabel })
+            ? t("在{scope}中本地比对重复文件，不调用 AI，也不下载文件。", { scope: cleanupScopeLabel })
+            : t("在{scope}中本地扫描空文件夹，不调用 AI，也不下载文件。", { scope: cleanupScopeLabel })
         }}
       </p>
       <p v-if="state.error" class="error" role="alert">{{ t("扫描失败：{error}", { error: state.error }) }}</p>
@@ -154,6 +161,10 @@ function scan() {
 
 .mark.done {
   color: var(--success);
+}
+
+.mark.warn {
+  color: var(--warning);
 }
 
 h2 {

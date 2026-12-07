@@ -50,6 +50,9 @@ func (l *sentLog) writes() int {
 func newRemoveDrive(t *testing.T, tree *fakeTree, hashes map[string]string) (*DriveService, string, *sentLog) {
 	t.Helper()
 	fastTasks(t)
+	for id, hash := range hashes {
+		tree.files[id].hash = hash
+	}
 	log := &sentLog{}
 	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/drive/v1/files:") {
@@ -379,6 +382,7 @@ func TestNothingIsDeletedForGoodUnlessAsked(t *testing.T) {
 	tree.add("b", "b.mp4", "", false)
 	tree.add("t", "t.mp4", "", false)
 	tree.files["t"].trashed = true
+	tree.files["a"].size, tree.files["b"].size = 10, 10
 	svc, account, _ := newRemoveDrive(t, tree, map[string]string{"a": strings.Repeat("A", 40), "b": strings.Repeat("A", 40)})
 	if _, err := svc.ScanDuplicates(account, DupQuery{}); err != nil {
 		t.Fatal(err)

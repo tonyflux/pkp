@@ -27,8 +27,8 @@ type FolderStats struct {
 	// Categories are largest first.
 	Categories []CategoryStat `json:"categories"`
 	// The duplicates are Cleanup's: same content hash, counted within the
-	// folder; DupCopies and DupWaste are what deleting all but one of each
-	// would remove and free.
+	// folder; DupCopies and DupWaste are what default cleanup would remove
+	// and free, protecting every starred copy and keeping at least one.
 	DupGroups int   `json:"dupGroups"`
 	DupCopies int   `json:"dupCopies"`
 	DupWaste  int64 `json:"dupWaste"`
@@ -70,7 +70,7 @@ func (d *DriveService) FolderStats(account, folderID string) (FolderStats, error
 	}
 	for _, g := range dups.Groups {
 		out.DupGroups++
-		out.DupCopies += g.Count - 1
+		out.DupCopies += g.Removable
 		out.DupWaste += g.Waste
 	}
 

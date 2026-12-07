@@ -99,9 +99,15 @@ func init() {
 		"种子里没有第 %d 个文件":                      {Hant: "種子裡沒有第 %d 個檔案", En: "The torrent has no file #%d", Ja: "トレントに %d 番目のファイルはありません", Ko: "토렌트에 %d번째 파일이 없습니다"},
 
 		// Duplicates
-		"索引还没建完，建完才能扫描": {Hant: "索引尚未建立完成，完成後才能掃描", En: "The index isn't built yet; scan once it's done", Ja: "インデックスの作成が完了していません。完了後にスキャンできます", Ko: "인덱스가 아직 완성되지 않았습니다. 완료된 후 검사할 수 있습니다"},
+		"本地索引尚未建立完成，完成后方可扫描": {Hant: "本機索引尚未建立完成，完成後方可掃描", En: "The index isn't built yet; scan once it's done", Ja: "インデックスの作成が完了していません。完了後にスキャンできます", Ko: "인덱스가 아직 완성되지 않았습니다. 완료된 후 검사할 수 있습니다"},
 		"不支持的排序方式「%s」":  {Hant: "不支援的排序方式「%s」", En: "Unsupported sort order \"%s\"", Ja: "未対応の並べ替え方法「%s」", Ko: "지원하지 않는 정렬 방식 ‘%s’"},
 		"每组至少要保留一份：「%s」的所有副本都被选中了，没有删除任何文件": {Hant: "每組至少要保留一份：「%s」的所有副本都被選取了，沒有刪除任何檔案", En: "Each group must keep one copy: every copy of \"%s\" was selected, so nothing was deleted", Ja: "各グループで 1 つは残す必要があります：「%s」のすべてのコピーが選択されているため、何も削除しませんでした", Ko: "각 그룹에서 하나는 남겨야 합니다: ‘%s’의 모든 사본이 선택되어 아무 파일도 삭제하지 않았습니다"},
+		"已收藏的文件不能删除：「%s」，没有删除任何文件": {Hant: "已收藏的檔案不能刪除：「%s」，沒有刪除任何檔案", En: "Starred file \"%s\" cannot be removed; nothing was deleted", Ja: "お気に入りのファイル「%s」は削除できないため、何も削除しませんでした", Ko: "즐겨찾는 파일 ‘%s’은(는) 삭제할 수 없어 아무 파일도 삭제하지 않았습니다"},
+		"已收藏的文件，未处理": {Hant: "已收藏的檔案，未處理", En: "Starred file; skipped", Ja: "お気に入りのファイルのため、未処理", Ko: "즐겨찾는 파일이라 처리하지 않음"},
+		"文件内容已变化，未处理": {Hant: "檔案內容已變更，未處理", En: "File content changed; skipped", Ja: "ファイルの内容が変更されたため、未処理", Ko: "파일 내용이 바뀌어 처리하지 않음"},
+		"获取保留副本的最新状态失败，没有删除任何文件：%w": {Hant: "取得保留副本的最新狀態失敗，沒有刪除任何檔案：%w", En: "Couldn't check retained copies; nothing was deleted: %w", Ja: "残すコピーの最新状態を確認できなかったため、何も削除しませんでした：%w", Ko: "남길 사본의 최신 상태를 확인하지 못해 아무 파일도 삭제하지 않았습니다: %w"},
+		"无法确认「%s」仍有保留副本，没有删除任何文件": {Hant: "無法確認「%s」仍有保留副本，沒有刪除任何檔案", En: "Couldn't confirm a retained copy of \"%s\"; nothing was deleted", Ja: "「%s」の残すコピーを確認できなかったため、何も削除しませんでした", Ko: "‘%s’의 남길 사본을 확인할 수 없어 아무 파일도 삭제하지 않았습니다"},
+		"有文件尚未完成校验索引，无法确认保留副本，没有删除任何文件": {Hant: "有檔案尚未完成校驗索引，無法確認保留副本，沒有刪除任何檔案", En: "Some files aren't hashed in the index yet to confirm retained copies; nothing was deleted", Ja: "ハッシュのインデックスが未完了のファイルがあり残すコピーを確認できないため、何も削除しませんでした", Ko: "해시 색인이 완료되지 않은 파일이 있어 남길 사본을 확인할 수 없으므로 아무 파일도 삭제하지 않았습니다"},
 
 		// TMDB
 		"本机没有可用的%s，无法保存 TMDB 凭据": {Hant: "本機沒有可用的%s，無法儲存 TMDB 憑證", En: "%s is not available on this computer, so the TMDB credential can't be saved", Ja: "このコンピュータでは%sを使用できないため、TMDB 認証情報を保存できません", Ko: "이 컴퓨터에서 %s을(를) 사용할 수 없어 TMDB 자격 증명을 저장할 수 없습니다"},

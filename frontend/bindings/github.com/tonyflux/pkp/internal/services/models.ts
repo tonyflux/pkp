@@ -1105,7 +1105,7 @@ export interface DupGroup {
     "count": number;
 
     /**
-     * Size × (Count − 1)
+     * bytes removable while protecting starred copies and keeping one
      */
     "waste": number;
     "sameFolder": boolean;
@@ -1128,7 +1128,7 @@ export interface DupPage {
     "total": number;
 
     /**
-     * redundant copies over all matching groups
+     * default removable copies over all matching groups
      */
     "copies": number;
 
@@ -1529,8 +1529,8 @@ export interface FolderStats {
 
     /**
      * The duplicates are Cleanup's: same content hash, counted within the
-     * folder; DupCopies and DupWaste are what deleting all but one of each
-     * would remove and free.
+     * folder; DupCopies and DupWaste are what default cleanup would remove
+     * and free, protecting every starred copy and keeping at least one.
      */
     "dupGroups": number;
     "dupCopies": number;
