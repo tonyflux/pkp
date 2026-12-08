@@ -96,9 +96,9 @@ func platformIdentity(path string) (Identity, error) {
 	if filesystem != "NTFS" && filesystem != "ReFS" {
 		return Identity{}, ErrUnsupported
 	}
-	var caseFlags uint32
-	if err = windows.GetFileInformationByHandleEx(h, 23, (*byte)(unsafe.Pointer(&caseFlags)), 4); err != nil {
-		return Identity{}, ErrUnsupported
+	caseSensitive, err := queryCaseSensitive(h)
+	if err != nil {
+		return Identity{}, err
 	}
 	// Canonical DOS path resolves short-name aliases without following reparse points.
 	var final [32768]uint16
@@ -113,7 +113,20 @@ func platformIdentity(path string) (Identity, error) {
 	if strings.HasPrefix(canonical, `UNC\`) {
 		return Identity{}, ErrUnsupported
 	}
-	return Identity{Path: canonical, Volume: volume, File: fmt.Sprintf("%08x:%08x%08x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow), CaseSensitive: caseFlags&1 != 0, UnicodeSensitive: true}, nil
+	return Identity{Path: canonical, Volume: volume, File: fmt.Sprintf("%08x:%08x%08x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow), CaseSensitive: caseSensitive, UnicodeSensitive: true}, nil
+}
+
+// queryCaseSensitive reads Win10 1803+ FileCaseSensitiveInfo (class 23) and
+// falls back to case-insensitive when older Windows builds do not support it.
+func queryCaseSensitive(h windows.Handle) (bool, error) {
+	var caseFlags uint32
+	if err := windows.GetFileInformationByHandleEx(h, 23, (*byte)(unsafe.Pointer(&caseFlags)), 4); err != nil {
+		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_SUPPORTED) || errors.Is(err, windows.ERROR_INVALID_FUNCTION) {
+			return false, nil
+		}
+		return false, ErrUnsupported
+	}
+	return caseFlags&1 != 0, nil
 }
 func platformFile(info fs.FileInfo, path string) (string, string, error) {
 	st, h, err := winInfo(path)

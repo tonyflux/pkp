@@ -161,6 +161,7 @@ func (d *DriveService) OpenViewerWindow(ctx context.Context, state ViewerWindowS
 		d.applyWebviewProxy(d.proxyConfig(settings))
 	})
 	window.Show()
+	ApplyWindowTheme(window)
 	return nil
 }
 

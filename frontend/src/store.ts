@@ -41,6 +41,7 @@ import type {
   DupCopy,
   DupGroup,
   DupPage,
+  EdgeDockState,
   EmptyFolder,
   EmptyFolderPage,
   Entry,
@@ -203,6 +204,7 @@ const AccountsEvent = "drive:accounts";
 const OrganizeProgressEvent = "organize:progress";
 const RemoveProgressEvent = "drive:remove";
 const MenuBarOpenEvent = "menubar:open";
+const EdgeDockStateEvent = "edgedock:state";
 const AIDeltaEvent = "ai:delta";
 const InboxChangedEvent = "inbox:changed";
 const AppLockStateEvent = "applock:state";
@@ -217,6 +219,9 @@ export const inPlayerWindow = new URLSearchParams(location.search).get("window")
 
 /** inMenuBarWindow is true in the menu bar panel's page (MenuBarWindow), which reads Go only. */
 export const inMenuBarWindow = new URLSearchParams(location.search).get("window") === "menubar";
+
+/** inEdgeDockWindow is true in the desktop right-edge floating dock window. */
+export const inEdgeDockWindow = new URLSearchParams(location.search).get("window") === "edgedock";
 
 export const inViewerWindow = new URLSearchParams(location.search).get("window") === "viewer";
 
@@ -592,9 +597,17 @@ export function holePath(
   return `path(evenodd, "${rect} ${round}")`;
 }
 
+function syncWindowTheme() {
+  if (inMenuBarWindow || inEdgeDockWindow || inPlayerWindow || inViewerWindow) return;
+  try {
+    void Events?.Emit?.("ui:theme", { dark: ui.theme === "dark" });
+  } catch {}
+}
+
 function applyTheme() {
   ui.theme = ui.themeMode === "system" ? (systemDark.matches ? "dark" : "light") : ui.themeMode;
   document.documentElement.dataset.theme = ui.theme;
+  syncWindowTheme();
 }
 
 export function setThemeMode(mode: ThemeMode) {
@@ -1074,7 +1087,7 @@ export async function forgetAppLock(): Promise<string> {
 // the window (Space plays, ⌘K searches…) would act on it unseen. This runs
 // before any of them, being registered as the store loads. Keys typed into
 // the lock screen itself pass; LockScreen stops them from bubbling further.
-if (typeof window !== "undefined" && !inMenuBarWindow) {
+if (typeof window !== "undefined" && !inMenuBarWindow && !inEdgeDockWindow) {
   const guard = (event: KeyboardEvent) => {
     if (!appLock.state?.locked) return;
     if (event.target instanceof Element && event.target.closest("[data-lock-screen]")) return;
@@ -1349,7 +1362,7 @@ export async function loadAccounts() {
   if (scopeReset && !enteringAccount && status.configured && status.accountId === currentId.value && ui.view === "all") {
     void reload(true);
   }
-  if (!inPlayerWindow && !inMenuBarWindow) {
+  if (!inPlayerWindow && !inMenuBarWindow && !inEdgeDockWindow) {
     for (const a of list) if (a.id !== status.accountId) void loadInbox(a.id);
   }
   if (player.owner && player.presentation !== "off") {
@@ -1717,7 +1730,7 @@ async function stageExternalOpen(): Promise<void> {
 
 /** Only the main window consumes OS requests; other windows leave them in Go. */
 export async function watchExternalOpen(): Promise<void> {
-  if (inPlayerWindow || inMenuBarWindow || inViewerWindow) return;
+  if (inPlayerWindow || inMenuBarWindow || inEdgeDockWindow || inViewerWindow) return;
   if (!externalListening) {
     externalListening = true;
     Events.On("external:open", () => {
@@ -2576,7 +2589,7 @@ function recentListAvailable(): boolean {
 }
 
 function captureRecentOverlayPlace() {
-  if (inViewerWindow || inPlayerWindow || inMenuBarWindow || ui.route !== "files" || ui.view !== "recent" || localSearchShown.value) return;
+  if (inViewerWindow || inPlayerWindow || inMenuBarWindow || inEdgeDockWindow || ui.route !== "files" || ui.view !== "recent" || localSearchShown.value) return;
   const anchor = filesPlace.save();
   if (anchor) overlayPlace = { context: listContextVersion, anchor, changed: false };
   else if (overlayPlace?.context !== listContextVersion) overlayPlace = null;
@@ -7749,7 +7762,7 @@ export async function dismissArrivals(arrivals: Arrival[]): Promise<boolean> {
 watch(
   () => [ui.route, currentId.value] as const,
   ([route, id], before) => {
-    if (inPlayerWindow || inMenuBarWindow || !id) return;
+    if (inPlayerWindow || inMenuBarWindow || inEdgeDockWindow || !id) return;
     if (id !== before?.[1]) void loadInbox(id);
     if (route === "assistant") {
       void loadConversations();
@@ -7762,7 +7775,7 @@ watch(
 watch(
   () => drive.indexProgress?.syncedAt,
   () => {
-    if (inPlayerWindow || inMenuBarWindow || inbox.account !== currentId.value) return;
+    if (inPlayerWindow || inMenuBarWindow || inEdgeDockWindow || inbox.account !== currentId.value) return;
     arrivalPlans.clear();
     inbox.summaries = {};
     void loadInbox(currentId.value);
@@ -8606,7 +8619,7 @@ let viewerReturnChain: Promise<unknown> = Promise.resolve();
 
 /** Receive a detached document on its owning account before closing its window. */
 export function restoreViewer(request: ViewerReturnRequest): Promise<unknown> {
-  if (inViewerWindow || inPlayerWindow || inMenuBarWindow) return Promise.resolve();
+  if (inViewerWindow || inPlayerWindow || inMenuBarWindow || inEdgeDockWindow) return Promise.resolve();
   viewerReturnChain = viewerReturnChain.then(() => run(t("回到主窗口查看"), async () => {
     let restored = false;
     try {
@@ -10322,7 +10335,7 @@ export const playerCommands = {
 watch(
   [() => player.state.aiSubtitles.errorRevision, () => player.state.aiSubtitles.error],
   ([, error]) => {
-    if (error && !inPlayerWindow && !inMenuBarWindow && !inViewerWindow && player.presentation === "bar") {
+    if (error && !inPlayerWindow && !inMenuBarWindow && !inEdgeDockWindow && !inViewerWindow && player.presentation === "bar") {
       notify(`${t("AI 字幕已关闭")}：${error}`, "error");
     }
   },
@@ -10364,7 +10377,7 @@ export const tmdb = reactive({
 watch(
   [() => aiSettings.value?.naming, () => aiSettings.value?.seriesTemplate, () => aiSettings.value?.movieTemplate, () => tmdb.settings?.tmdbKeyHint],
   () => {
-    if (inPlayerWindow || inMenuBarWindow) return;
+    if (inPlayerWindow || inMenuBarWindow || inEdgeDockWindow) return;
     arrivalPlans.clear();
     inbox.summaries = {};
     for (const a of accounts.list) void loadInbox(a.id);
@@ -10421,6 +10434,7 @@ let listening = false;
 export async function bootstrap() {
   document.documentElement.dataset.theme = ui.theme;
   document.documentElement.dataset.skin = ui.skin;
+  syncWindowTheme();
   applyTransparency();
   void loadTelemetry();
   void watchExternalOpen();

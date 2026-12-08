@@ -59,9 +59,10 @@ func init() {
 	application.RegisterEvent[application.Void](services.EventPlayerWindowClosed)
 	application.RegisterEvent[services.ViewerReturnRequest](services.EventViewerReturn)
 	application.RegisterEvent[uint](services.EventViewerReturnCancelled)
-	// The menu bar panel's state, and the main window brought back from it.
+	// The menu bar panel's state, the desktop edge dock's state, and the main window brought back from them.
 	application.RegisterEvent[services.MenuBarState](services.EventMenuBarState)
 	application.RegisterEvent[services.MenuBarOpen](services.EventMenuBarOpen)
+	application.RegisterEvent[services.EdgeDockState](services.EventEdgeDockState)
 	// App Lock: locked, unlocked, switched on or off.
 	application.RegisterEvent[services.AppLockState](services.EventAppLockState)
 	// UI Language: every window switches together.
@@ -202,6 +203,11 @@ func main() {
 	// normal frame beside the settings. Without one the window is still
 	// placed; nothing is remembered.
 	configDir, configErr := services.ResolveConfigDir(os.Getenv("PKP_CONFIG_DIR"))
+	edgeDockDir := ""
+	if configErr == nil {
+		edgeDockDir = configDir
+	}
+	edgeDock := services.NewEdgeDockService(library, player, menu, lock, edgeDockDir)
 
 	app := application.New(application.Options{
 		Name:        "pkp",
@@ -226,6 +232,7 @@ func main() {
 			application.NewService(updates),
 			application.NewService(external),
 			application.NewService(lan),
+			application.NewService(edgeDock),
 		},
 		Assets: application.AssetOptions{
 			Handler:    application.AssetFileServerFS(assets),
@@ -281,6 +288,8 @@ func main() {
 	// close that only hides the window must not reach them.
 	menu.Attach(app, window)
 	lock.Attach(app, window)
+	edgeDock.Attach(app)
+	services.AttachWindowThemeSync(app)
 	notify.Attach(app)
 	updates.Attach(app)
 	external.Attach(app, menu, workingDir)

@@ -242,6 +242,7 @@ func (m *MenuBarService) Attach(app *application.App, main *application.WebviewW
 		Frameless:        true,
 		Hidden:           true,
 		DisableResize:    true,
+		AlwaysOnTop:      true,
 		BackgroundType:   application.BackgroundTypeTransparent,
 		BackgroundColour: application.NewRGBA(0, 0, 0, 0),
 		Mac: application.MacWindow{
@@ -255,6 +256,12 @@ func (m *MenuBarService) Attach(app *application.App, main *application.WebviewW
 			// what the panel opens brings PKP forward.
 			WindowClass:      application.MacWindowClassPanel,
 			PanelPreferences: application.MacPanelPreferences{NonActivating: true},
+		},
+		Windows: application.WindowsWindow{
+			DisableFramelessWindowDecorations: true,
+			HiddenOnTaskbar:                   true,
+			DisableIcon:                       true,
+			DisableMenu:                       true,
 		},
 	})
 	m.panel.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
@@ -474,6 +481,9 @@ func (m *MenuBarService) toggle() {
 	m.mu.Unlock()
 	if reclick {
 		return
+	}
+	if runtime.GOOS == "windows" {
+		menubar.Prepare(m.panel.NativeWindow())
 	}
 	if err := m.tray.PositionWindow(m.panel, menuBarGap); err != nil {
 		m.log.Warn("menubar: panel not placed", "error", err)

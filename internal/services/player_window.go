@@ -141,6 +141,9 @@ func (p *PlayerService) OpenWindow(audio bool) error {
 			// move the window: nothing native takes its clicks.
 			TitleBar: application.MacTitleBarHiddenInset,
 		},
+		Windows: application.WindowsWindow{
+			DisableFramelessWindowDecorations: true,
+		},
 	})
 	// Closing leaves the same session in the main window's playback bar.
 	popout.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
@@ -184,6 +187,7 @@ func (p *PlayerService) OpenWindow(audio bool) error {
 		opened = true
 		p.popoutMu.Unlock()
 		popout.Show()
+		ApplyWindowTheme(popout)
 		p.shapePopout(true)
 	})
 	if !opened {
@@ -209,6 +213,7 @@ func (p *PlayerService) configurePopoutOnSurface(window *application.WebviewWind
 		window.SetFrameless(!audio)
 		if audio {
 			window.SetMaximiseButtonState(application.ButtonEnabled)
+			ApplyWindowTheme(window)
 		} else {
 			window.SetMaximiseButtonState(application.ButtonHidden)
 		}

@@ -61,3 +61,6 @@ func Fit(nsWindow unsafe.Pointer, height, margin int) {
 	}
 	C.pkp_menubar_fit(nsWindow, C.int(height), C.int(margin))
 }
+
+// Prepare is a no-op on macOS; Wails configures NSPanel and rounded corners via MacWindow.
+func Prepare(unsafe.Pointer) {}

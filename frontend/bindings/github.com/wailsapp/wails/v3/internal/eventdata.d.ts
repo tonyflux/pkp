@@ -22,6 +22,7 @@ declare module "@wailsio/runtime" {
             "drive:batch": services$0.FileBatchProgress;
             "drive:index": services$0.IndexProgress;
             "drive:remove": services$0.RemoveProgress;
+            "edgedock:state": services$0.EdgeDockState;
             "external:open": void;
             "inbox:changed": services$0.InboxChanged;
             "inbox:suggestions": services$0.InboxChanged;

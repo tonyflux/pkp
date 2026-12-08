@@ -1182,6 +1182,53 @@ export interface DupQuery {
 }
 
 /**
+ * EdgeDockPosition holds the lightweight edge and vertical ratio updated during drag frames.
+ */
+export interface EdgeDockPosition {
+    "side": string;
+    "yRatio": number;
+}
+
+/**
+ * EdgeDockState is the live snapshot rendered by the desktop edge floating dock.
+ */
+export interface EdgeDockState {
+    "enabled": boolean;
+    "collapsed": boolean;
+    "side": string;
+    "yRatio": number;
+    "lockedPosition": boolean;
+    "locked": boolean;
+    "account": string;
+    "quota": QuotaInfo | null;
+    "uploads": UploadTask[] | null;
+    "downloads": DownloadTask[] | null;
+    "cloudTasks": TaskSummary[] | null;
+    "playing": boolean;
+    "playPosition": number;
+    "playDuration": number;
+    "playName": string;
+    "syncPairs": EdgeDockSync[] | null;
+    "indexPhase": string;
+    "indexReady": boolean;
+    "indexPercent": number;
+    "pendingArrivals": number;
+    "aiUsed": number;
+    "aiLimit": number;
+}
+
+/**
+ * EdgeDockSync summarizes a folder sync pair's state and progress for the dock ring.
+ */
+export interface EdgeDockSync {
+    "state": string;
+    "done": number;
+    "total": number;
+    "completed": number;
+    "files": number;
+}
+
+/**
  * EmptyFolder is one top-level empty folder.
  */
 export interface EmptyFolder {

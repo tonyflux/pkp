@@ -129,7 +129,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main ref="panel" class="menubar" tabindex="-1" :aria-label="onMac ? t('PKP 菜单栏状态') : t('PKP 系统托盘状态')">
+  <main ref="panel" class="menubar" :class="{ framed: !onMac }" tabindex="-1" :aria-label="onMac ? t('PKP 菜单栏状态') : t('PKP 系统托盘状态')">
     <div ref="body" class="body">
       <header class="head">
         <Logo :size="38" />
@@ -309,6 +309,11 @@ onBeforeUnmount(() => {
   :root[data-theme="light"] .menubar {
     --mb-fill: #f4f8fc;
   }
+}
+
+.menubar.framed {
+  border-radius: 12px;
+  border: 1px solid var(--mb-line);
 }
 
 .head {

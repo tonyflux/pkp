@@ -838,6 +838,7 @@ func lockFreeMethods() (map[uint32]bool, map[string]bool) {
 	}
 	add((*AppLockService)(nil))
 	add((*MenuBarService)(nil), "State", "Fit", "Dismiss", "Open", "Quit", "SetUnsaved")
+	add((*EdgeDockService)(nil), "State", "Resize", "Open")
 	return ids, names
 }
 

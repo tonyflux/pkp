@@ -5,6 +5,7 @@ import * as AppLockService from "./applockservice.js";
 import * as AppearanceService from "./appearanceservice.js";
 import * as CrashFeedbackService from "./crashfeedbackservice.js";
 import * as DriveService from "./driveservice.js";
+import * as EdgeDockService from "./edgedockservice.js";
 import * as ExternalOpenService from "./externalopenservice.js";
 import * as LANService from "./lanservice.js";
 import * as MenuBarService from "./menubarservice.js";
@@ -17,6 +18,7 @@ export {
     AppearanceService,
     CrashFeedbackService,
     DriveService,
+    EdgeDockService,
     ExternalOpenService,
     LANService,
     MenuBarService,
@@ -90,6 +92,9 @@ export type {
     DupGroup,
     DupPage,
     DupQuery,
+    EdgeDockPosition,
+    EdgeDockState,
+    EdgeDockSync,
     EmptyFolder,
     EmptyFolderPage,
     Entry,
