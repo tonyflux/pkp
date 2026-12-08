@@ -189,7 +189,18 @@ RequestExecutionLevel "${REQUEST_EXECUTION_LEVEL}"
     CreateDirectory "$pluginsdir\webview2bootstrapper"
     SetOutPath "$pluginsdir\webview2bootstrapper"
     File "MicrosoftEdgeWebview2Setup.exe"
-    ExecWait '"$pluginsdir\webview2bootstrapper\MicrosoftEdgeWebview2Setup.exe" /silent /install'
+    ExecWait '"$pluginsdir\webview2bootstrapper\MicrosoftEdgeWebview2Setup.exe" /silent /install' $1
+
+    ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+    !if "${REQUEST_EXECUTION_LEVEL}" == "user"
+        ${If} $0 == ""
+            ReadRegStr $0 HKCU "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+        ${EndIf}
+    !endif
+    ${If} $0 == ""
+        DetailPrint "WebView2 Runtime installation did not complete (exit $1)."
+        !insertmacro pkp.message MB_OK|MB_ICONEXCLAMATION "$(PKPWebView2)"
+    ${EndIf}
     
     SetDetailsPrint both
     ok:

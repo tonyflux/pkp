@@ -130,7 +130,7 @@ async function openCommunity(href: string) {
       <h3 id="release-notes-title">{{ t("更新说明") }}</h3>
       <div ref="notesRoot" class="notes"><MarkdownDoc :blocks="releaseNotes" @link="followReleaseLink" /></div>
       <p v-if="releaseError" class="error" role="alert">{{ releaseError }}</p>
-      <p class="muted install-note"><template v-if="onLinux">{{ t("校验后将安装包保存到主目录的 PKP Updates 文件夹并显示，退出或重启后仍保留，可在安装后手动删除。请退出 PKP 后使用系统软件安装器或包管理器安装 deb/rpm；AppImage 请手动替换原文件并重新启动。不会自动写入系统目录或替换正在运行的应用，账号与本地设置保留。") }}</template><template v-else-if="onWindows">{{ manualInstall ? t("此版本的安装程序需要手动完成安装向导。请先退出其他 PKP 实例，确认退出后运行安装程序，并按提示完成安装及授权。账号与本地设置均会保留。") : t("确认退出并按需允许 Windows 授权后，将自动更新并重新打开 PKP；请先退出其他 PKP 实例。取消退出或授权不会关闭应用，账号与本地设置均会保留。") }}</template><template v-else>{{ t("退出后将替换为新版本并自动重启，账号与设置均会保留。替换时 macOS 可能会请求权限，新版本启动时也将按系统安全策略进行验证。") }}</template></p>
+      <p class="muted install-note"><template v-if="onLinux">{{ t("安装包校验后将保存至主目录的 PKP Updates 文件夹。请退出 PKP 后手动安装（deb/rpm 使用包管理器，AppImage 替换原文件）；不会自动写入系统目录或替换正在运行的应用，账号与本地设置会保留。") }}</template><template v-else-if="onWindows">{{ manualInstall ? t("此版本的安装程序需要手动完成安装向导。请先退出其他 PKP 实例，确认退出后运行安装程序，并按提示完成安装及授权。账号与本地设置均会保留。") : t("请先退出其他 PKP 窗口。确认退出并完成授权后，将自动更新并重启；账号与本地设置会保留。") }}</template><template v-else>{{ t("退出后将替换为新版本并自动重启，账号与设置均会保留。替换时 macOS 可能会请求权限，新版本启动时也将按系统安全策略进行验证。") }}</template></p>
     </section>
 
     <div class="update-card glass-well automatic">

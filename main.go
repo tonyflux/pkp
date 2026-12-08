@@ -28,6 +28,7 @@ import (
 	"github.com/tonyflux/pkp/internal/crashlog"
 	"github.com/tonyflux/pkp/internal/foldersync"
 	"github.com/tonyflux/pkp/internal/services"
+	"github.com/tonyflux/pkp/internal/update"
 	"github.com/tonyflux/pkp/internal/winframe"
 )
 
@@ -121,6 +122,19 @@ func instanceID(configDir string) string {
 	return "com.pkp.desktop." + hex.EncodeToString(sum[:6])
 }
 
+func acquireUpdateInstallLock(hold func() (func(), error), notify func(), record func(string, error)) (release func(), ok bool, err error) {
+	release, err = hold()
+	if err == nil {
+		return release, true, nil
+	}
+	if errors.Is(err, update.ErrInstallInProgress) {
+		notify()
+		return nil, false, nil
+	}
+	record("update install lock", err)
+	return nil, false, err
+}
+
 func main() {
 	if crashlog.RunMonitor() {
 		return
@@ -128,18 +142,32 @@ func main() {
 	if runUpdateWatcher() {
 		return
 	}
+	if runInstallBusyNotice() {
+		return
+	}
+	releaseInstallLock, ok, err := acquireUpdateInstallLock(
+		holdUpdateInstallLock,
+		notifyUpdateInstallInProgress,
+		func(stage string, recErr error) {
+			if c, cErr := crashlog.Start(cmp.Or(version, "unknown")); cErr == nil && c != nil {
+				c.Record(stage, recErr)
+				c.Close()
+			}
+		},
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if !ok {
+		return
+	}
+	defer releaseInstallLock()
+
 	crashes, crashErr := crashlog.Start(cmp.Or(version, "unknown"))
 	if crashErr != nil {
 		log.Printf("crash reporting unavailable: %v", crashErr)
 	}
 	defer crashes.Close()
-
-	releaseInstallLock, err := holdUpdateInstallLock()
-	if err != nil {
-		crashes.Record("update install lock", err)
-		log.Fatal(err)
-	}
-	defer releaseInstallLock()
 	player := services.NewPlayerService(services.PlayerOptions{})
 
 	library := services.NewDriveService(services.DriveOptions{

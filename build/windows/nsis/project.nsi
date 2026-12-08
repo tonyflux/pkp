@@ -45,6 +45,14 @@ Var installerMutex
 Var installingNew
 Var inAppUpdate
 
+!macro pkp.releaseInstallerMutex
+    ${If} $installerMutex != 0
+    ${AndIf} $installerMutex != ""
+        System::Call 'kernel32::CloseHandle(p $installerMutex)'
+        StrCpy $installerMutex 0
+    ${EndIf}
+!macroend
+
 !macro pkp.message FLAGS TEXT
     ${If} $inAppUpdate == 1
         ${If} ${Silent}
@@ -142,7 +150,6 @@ ManifestDPIAware true
 !define MUI_ICON "..\icon.ico"
 !define MUI_UNICON "..\icon.ico"
 # !define MUI_WELCOMEFINISHPAGE_BITMAP "resources\leftimage.bmp" #Include this to add a bitmap on the left side of the Welcome Page. Must be a size of 164x314
-!define MUI_FINISHPAGE_NOAUTOCLOSE # Wait on the INSTFILES page so the user can take a look into the details of the installation steps
 !define MUI_ABORTWARNING # This will warn the user if they exit from the installer.
 
 !insertmacro MUI_PAGE_WELCOME # Welcome to the installer page.
@@ -158,15 +165,17 @@ ManifestDPIAware true
 !insertmacro MUI_LANGUAGE "English"
 
 LangString PKPBusy ${LANG_SIMPCHINESE} "PKP 或另一个安装程序正在运行。请先退出所有 PKP 窗口和托盘程序再试。"
-LangString PKPBusy ${LANG_ENGLISH} "PKP or another installer is still running. Quit all PKP windows and the system tray app, then try again."
+LangString PKPBusy ${LANG_ENGLISH} "PKP or another installer is still running. Close all PKP windows and quit the system tray app, then try again."
 LangString PKPWait ${LANG_SIMPCHINESE} "PKP 未能在 30 秒内退出，安装已中止。请手动退出后重新运行安装程序。"
-LangString PKPWait ${LANG_ENGLISH} "PKP didn't exit within 30 seconds. Installation stopped. Quit PKP manually and run the installer again."
+LangString PKPWait ${LANG_ENGLISH} "PKP did not exit within 30 seconds. Installation stopped. Quit PKP manually and run the installer again."
 LangString PKPFailed ${LANG_SIMPCHINESE} "安装未完成，已取消升级并尝试恢复旧版本。请检查磁盘空间与文件夹权限后重试。"
 LangString PKPFailed ${LANG_ENGLISH} "Installation failed. The previous version was restored if available. Check disk space and folder permissions, then try again."
 LangString PKPRecovery ${LANG_SIMPCHINESE} "未能自动恢复旧版本，备份文件保留在安装目录的 .pkp-previous 中；请退出 PKP 后重新安装。"
-LangString PKPRecovery ${LANG_ENGLISH} "Couldn't restore the previous version automatically. Backups remain in .pkp-previous in the install folder; quit PKP and run the installer again."
+LangString PKPRecovery ${LANG_ENGLISH} "Could not restore the previous version automatically. Backups remain in .pkp-previous in the install folder; quit PKP and run the installer again."
 LangString PKPLocation ${LANG_SIMPCHINESE} "安装位置已更改或无法确定。请手动运行安装程序。"
 LangString PKPLocation ${LANG_ENGLISH} "The installation location changed or could not be determined. Run the installer manually."
+LangString PKPWebView2 ${LANG_SIMPCHINESE} "未能自动安装 Microsoft Edge WebView2 运行时，PKP 可能无法启动。请检查网络连接，或手动安装 WebView2 运行时后再运行 PKP。"
+LangString PKPWebView2 ${LANG_ENGLISH} "Could not install Microsoft Edge WebView2 Runtime automatically; PKP may fail to start. Check your network connection or install WebView2 Runtime manually before launching PKP."
 
 ## The following two statements can be used to sign the installer and the uninstaller. The path to the binaries are provided in %1
 #!uninstfinalize 'signtool --file "%1"'
@@ -201,6 +210,7 @@ Function .onInit
         SetErrorLevel 2
         Abort
     ${ElseIf} $1 == 183
+        !insertmacro pkp.releaseInstallerMutex
         !insertmacro pkp.message MB_OK|MB_ICONEXCLAMATION "$(PKPBusy)"
         SetErrorLevel 71
         Abort
@@ -268,6 +278,7 @@ Function .onInit
             System::Call 'kernel32::WaitForSingleObject(p r0, i 30000) i .r1'
             System::Call 'kernel32::CloseHandle(p r0)'
             ${If} $1 != 0
+                !insertmacro pkp.releaseInstallerMutex
                 !insertmacro pkp.message MB_OK|MB_ICONEXCLAMATION "$(PKPWait)"
                 SetErrorLevel 71
                 Abort
@@ -277,6 +288,7 @@ Function .onInit
     Call pkp.checkRunning
     Return
 locationChanged:
+    !insertmacro pkp.releaseInstallerMutex
     !insertmacro pkp.message MB_OK|MB_ICONSTOP "$(PKPLocation)"
     SetErrorLevel 73
     Abort
@@ -290,6 +302,7 @@ Function pkp.checkRunning
     ${EndIf}
     ${If} $0 != 0
     ${OrIf} $1 != 2
+        !insertmacro pkp.releaseInstallerMutex
         !insertmacro pkp.message MB_OK|MB_ICONEXCLAMATION "$(PKPBusy)"
         SetErrorLevel 71
         Abort
@@ -297,6 +310,7 @@ Function pkp.checkRunning
     # Pre-updater PKP versions do not own the named object. Include those too.
     System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0) p .r0'
     ${If} $0 == -1
+        !insertmacro pkp.releaseInstallerMutex
         SetErrorLevel 2
         Abort
     ${EndIf}
@@ -310,6 +324,7 @@ scanProcess:
         ${If} $3 == "${PRODUCT_EXECUTABLE}"
             System::Free $1
             System::Call 'kernel32::CloseHandle(p r0)'
+            !insertmacro pkp.releaseInstallerMutex
             !insertmacro pkp.message MB_OK|MB_ICONEXCLAMATION "$(PKPBusy)"
             SetErrorLevel 71
             Abort
@@ -417,15 +432,18 @@ rollback:
     !insertmacro pkp.restore "uninstall.exe"
     RMDir /r "$previous"
     RMDir /r "$stage"
+    !insertmacro pkp.releaseInstallerMutex
     !insertmacro pkp.message MB_OK|MB_ICONSTOP "$(PKPFailed)"
     SetErrorLevel 2
     Abort
 
 recoveryFailed:
+    !insertmacro pkp.releaseInstallerMutex
     !insertmacro pkp.message MB_OK|MB_ICONSTOP "$(PKPRecovery)"
     SetErrorLevel 72
     Abort
 complete:
+    !insertmacro pkp.releaseInstallerMutex
 SectionEnd
 
 Section "uninstall" 

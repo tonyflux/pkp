@@ -35,6 +35,7 @@ var (
 	ErrInstallPermission = errors.New("update: replacement authorization denied")
 	ErrInstallBusy       = errors.New("update: another app instance is using this installation")
 	ErrInstallRollback   = errors.New("update: could not restore the previous application")
+	ErrInstallInProgress = errors.New("PKP installation is in progress; try again when it finishes")
 )
 
 type Package struct {

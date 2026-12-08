@@ -32,8 +32,8 @@ describe("Windows updates", () => {
     expect(button).toBeDefined();
     button!.click();
     expect(installUpdate).toHaveBeenCalledOnce();
-    expect(host.textContent).toContain("approving Windows authorization if prompted");
-    expect(host.textContent).toContain("Quit other PKP instances first");
+    expect(host.textContent).toContain("confirming quit and any Windows prompt");
+    expect(host.textContent).toContain("Quit other PKP windows first");
     updates.state.error = "installLocation"; await nextTick();
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("portable or non-standard installations");
     expect(host.textContent).not.toContain("Quit & Run Installer");

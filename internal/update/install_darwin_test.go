@@ -3,6 +3,7 @@ package update
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,8 +21,12 @@ func TestUpdateInstallLockChild(t *testing.T) {
 	}
 	release, err := HoldInstallLock()
 	if err != nil {
-		fmt.Fprintln(os.Stdout, "blocked")
-		os.Exit(19)
+		if errors.Is(err, ErrInstallInProgress) {
+			fmt.Fprintln(os.Stdout, "blocked")
+			os.Exit(19)
+		}
+		fmt.Fprintln(os.Stdout, err)
+		os.Exit(20)
 	}
 	fmt.Fprintln(os.Stdout, "ready")
 	_, _ = io.Copy(io.Discard, os.Stdin)

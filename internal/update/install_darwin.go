@@ -64,7 +64,10 @@ func HoldInstallLock() (func(), error) {
 	}
 	if err := unix.Flock(fd, unix.LOCK_SH|unix.LOCK_NB); err != nil {
 		unix.Close(fd)
-		return nil, fmt.Errorf("PKP installation is in progress; try again when it finishes: %w", err)
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+			return nil, fmt.Errorf("%w: %w", ErrInstallInProgress, err)
+		}
+		return nil, fmt.Errorf("lock install file: %w", err)
 	}
 	return func() { _ = unix.Close(fd) }, nil
 }

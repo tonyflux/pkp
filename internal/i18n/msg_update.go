@@ -8,5 +8,11 @@ func init() {
 		"更新已在进行中":     {Hant: "更新已在進行中", En: "An update is already in progress", Ja: "更新がすでに進行中です", Ko: "업데이트가 이미 진행 중입니다"},
 		"没有适合当前系统的更新": {Hant: "沒有適合目前系統的更新", En: "No compatible update is available for this system", Ja: "このシステムに対応する更新はありません", Ko: "이 시스템에 맞는 업데이트가 없습니다"},
 		"请先下载并校验更新":   {Hant: "請先下載並驗證更新", En: "Download and verify the update first", Ja: "先に更新をダウンロードして検証してください", Ko: "먼저 업데이트를 다운로드하고 검증하세요"},
+		"PKP 正在安装或更新中，请等待完成并关闭安装程序后再打开。": {
+			Hant: "PKP 正在安裝或更新中，請等待完成並關閉安裝程式後再開啟。",
+			En:   "PKP is being installed or updated. Wait for it to finish and close the installer, then try again.",
+			Ja:   "PKP をインストールまたは更新中です。完了してインストーラーを閉じてから、もう一度開いてください。",
+			Ko:   "PKP를 설치하거나 업데이트하는 중입니다. 완료 후 설치 프로그램을 닫고 다시 열어 주세요.",
+		},
 	})
 }
