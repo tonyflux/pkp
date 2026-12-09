@@ -378,6 +378,49 @@ export interface AISkillRemovalPreview {
     "link": boolean;
 }
 
+/**
+ * AISkillUpdateStatus describes update availability for one catalog-installed skill.
+ */
+export interface AISkillUpdateStatus {
+    "name": string;
+    "source": string;
+    "currentRevision": string;
+    "latestRevision": string;
+
+    /**
+     * "up_to_date" | "update_available" | "error"
+     */
+    "status": string;
+    "error"?: string;
+}
+
+/**
+ * AISkillUpgradePreview carries remote files, diff summary, and a one-time confirmation token.
+ */
+export interface AISkillUpgradePreview {
+    "token": string;
+    "name": string;
+    "source": string;
+    "sourceURL": string;
+    "currentRevision": string;
+    "revision": string;
+    "description": string;
+    "instructions": string;
+    "license": string;
+    "files": string[] | null;
+    "addedFiles": string[] | null;
+    "changedFiles": string[] | null;
+    "removedFiles": string[] | null;
+
+    /**
+     * "unchanged" | "changed" | "unknown"
+     */
+    "localChange": string;
+    "upToDate": boolean;
+    "filesUnchanged": boolean;
+    "targetPath": string;
+}
+
 export interface AISkillsConfig {
     "path": string;
     "skills": AISkill[] | null;

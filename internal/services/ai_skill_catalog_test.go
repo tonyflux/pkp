@@ -393,11 +393,15 @@ func TestCatalogRequiresConfiguredRoot(t *testing.T) {
 		})}
 	}
 	d := &DriveService{configDir: t.TempDir()}
-	if _, err := d.SetAISkillsPath(""); err != nil {
+	if err := os.WriteFile(filepath.Join(d.configDir, aiSkillsConfigFile), []byte(`{"path":""}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.AISkillCatalogPreview("disabled-preview", "owner/repo", "sample", "github"); err == nil || !strings.Contains(err.Error(), "not configured") {
-		t.Fatalf("preview while disabled: %v", err)
+	preview, err := d.AISkillCatalogPreview("default-from-empty", "owner/repo", "sample", "github")
+	if err != nil || preview.TargetStatus != "available" {
+		t.Fatalf("preview with legacy empty path: %#v, %v", preview, err)
+	}
+	if config, err := d.AISkillsSettings(); err != nil || config.Path != filepath.Join(d.configDir, "skills") {
+		t.Fatalf("default root not initialized: %#v, %v", config, err)
 	}
 }
 

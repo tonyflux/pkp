@@ -34,6 +34,9 @@ func TestAIExtensionsServerRejectHostAccess(t *testing.T) {
 	if _, err := d.SetAISkillsPath(root); err == nil {
 		t.Fatal("server mode accepted a host skills directory")
 	}
+	if _, err := d.SetAISkillsPath(""); err == nil {
+		t.Fatal("server mode accepted an empty skills directory")
+	}
 	if _, err := d.SetAISkillsDefaultPath(); err == nil {
 		t.Fatal("server mode set a default host skills directory")
 	}

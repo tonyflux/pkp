@@ -71,6 +71,11 @@ func skillFilesDigest(files map[string][]byte) string {
 }
 
 func skillCurrentDigest(root *os.Root) (string, error) {
+	_, digest, err := skillFileHashes(root)
+	return digest, err
+}
+
+func skillFileHashes(root *os.Root) (map[string][32]byte, string, error) {
 	var names []string
 	count := 0
 	var collect func(string) error
@@ -109,35 +114,39 @@ func skillCurrentDigest(root *os.Root) (string, error) {
 		return nil
 	}
 	if err := collect("."); err != nil {
-		return "", err
+		return nil, "", err
 	}
 	sort.Strings(names)
+	hashes := make(map[string][32]byte, len(names))
 	h := sha256.New()
 	var total int64
 	for _, name := range names {
 		info, err := root.Lstat(name)
 		if err != nil || !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > aiSkillFileLimit || total+info.Size() > catalogArchiveLimit {
-			return "", errors.New("unverifiable skill file")
+			return nil, "", errors.New("unverifiable skill file")
 		}
 		f, err := catalogOpenSkillFile(root, name)
 		if err != nil {
-			return "", err
+			return nil, "", err
 		}
 		opened, err := f.Stat()
 		if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
 			f.Close()
-			return "", errors.New("skill file changed")
+			return nil, "", errors.New("skill file changed")
 		}
 		fileHash := sha256.New()
 		n, err := io.Copy(fileHash, io.LimitReader(f, aiSkillFileLimit+1))
 		f.Close()
 		if err != nil || n != info.Size() {
-			return "", errors.New("skill file changed")
+			return nil, "", errors.New("skill file changed")
 		}
 		total += n
-		fmt.Fprintf(h, "%d:%s:%d:%x", len(name), name, n, fileHash.Sum(nil))
+		var fileSum [32]byte
+		copy(fileSum[:], fileHash.Sum(nil))
+		hashes[name] = fileSum
+		fmt.Fprintf(h, "%d:%s:%d:%x", len(name), name, n, fileSum)
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hashes, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func skillProvenance(skill *AISkill, settings skillsSettings, skillRoot *os.Root) {
@@ -162,6 +171,18 @@ func skillProvenance(skill *AISkill, settings skillsSettings, skillRoot *os.Root
 	}
 }
 
+func migrateLegacyDisabledSkills(settings *skillsSettings) {
+	if len(settings.Disabled) == 0 || settings.Path == "" {
+		return
+	}
+	if settings.DisabledByRoot == nil {
+		settings.DisabledByRoot = make(map[string][]string)
+	}
+	root := filepath.Clean(settings.Path)
+	settings.DisabledByRoot[root] = append(settings.DisabledByRoot[root], settings.Disabled...)
+	settings.Disabled = nil
+}
+
 // skillsPathLocked and setSkillsPathLocked use settingsMu to serialize the
 // separate skills configuration along with the other service settings.
 func (d *DriveService) skillsSettingsLocked() (skillsSettings, error) {
@@ -184,17 +205,8 @@ func (d *DriveService) skillsSettingsLocked() (skillsSettings, error) {
 	if json.Unmarshal(data, &config) != nil || (config.Path != "" && !filepath.IsAbs(config.Path)) {
 		return skillsSettings{}, errors.New("invalid skills configuration")
 	}
-	if len(config.Disabled) != 0 {
-		if config.DisabledByRoot == nil {
-			config.DisabledByRoot = make(map[string][]string)
-		}
-		// Legacy disabled names applied to whichever root was active when saved.
-		if config.Path != "" {
-			root := filepath.Clean(config.Path)
-			config.DisabledByRoot[root] = append(config.DisabledByRoot[root], config.Disabled...)
-			config.Disabled = nil
-		}
-	}
+	// Legacy disabled names applied to whichever root was active when saved.
+	migrateLegacyDisabledSkills(&config)
 	return config, nil
 }
 
@@ -236,19 +248,17 @@ func (d *DriveService) saveSkillsSettingsLocked(config skillsSettings) error {
 	return nil
 }
 
-// initDefaultSkillsLocked runs only while no explicit settings file exists.
+// initDefaultSkillsLocked resolves an unset or empty path to the default directory.
 func (d *DriveService) initDefaultSkillsLocked(settings skillsSettings) (skillsSettings, error) {
-	_, err := os.Stat(filepath.Join(d.configDir, aiSkillsConfigFile))
-	if err == nil {
+	if settings.Path != "" {
 		return settings, nil
 	}
-	if !errors.Is(err, os.ErrNotExist) || !filepath.IsAbs(d.configDir) {
-		return skillsSettings{}, errors.New("skills configuration is unavailable")
-	}
+	var err error
 	settings, err = d.useDefaultSkillsLocked(settings)
 	if err != nil {
 		return skillsSettings{}, err
 	}
+	migrateLegacyDisabledSkills(&settings)
 	if err := d.saveSkillsSettingsLocked(settings); err != nil {
 		return skillsSettings{}, err
 	}
@@ -314,25 +324,15 @@ func (d *DriveService) SetAISkillsDefaultPath() (AISkillsConfig, error) {
 	if err != nil {
 		return AISkillsConfig{}, err
 	}
-	if settings.Path != "" {
-		return AISkillsConfig{}, errors.New("skills directory is already configured")
-	}
 	settings, err = d.useDefaultSkillsLocked(settings)
 	if err != nil {
 		return AISkillsConfig{}, err
 	}
-	if len(settings.Disabled) != 0 {
-		if settings.DisabledByRoot == nil {
-			settings.DisabledByRoot = make(map[string][]string)
-		}
-		root := filepath.Clean(settings.Path)
-		settings.DisabledByRoot[root] = append(settings.DisabledByRoot[root], settings.Disabled...)
-		settings.Disabled = nil
-	}
+	migrateLegacyDisabledSkills(&settings)
 	settings.Inspect = true
 	config, err := discoverAISkillsWithSettings(settings)
 	if err != nil {
-		return config, err
+		return AISkillsConfig{}, err
 	}
 	if err := d.saveSkillsSettingsLocked(settings); err != nil {
 		return AISkillsConfig{}, err
@@ -341,29 +341,24 @@ func (d *DriveService) SetAISkillsDefaultPath() (AISkillsConfig, error) {
 }
 
 func (d *DriveService) SetAISkillsPath(path string) (AISkillsConfig, error) {
-	if path != "" && application.System.IsServer() {
+	if application.System.IsServer() {
 		return AISkillsConfig{}, errors.New("local skills are unavailable in server mode")
+	}
+	if strings.TrimSpace(path) == "" {
+		return d.SetAISkillsDefaultPath()
 	}
 	d.settingsMu.Lock()
 	defer d.settingsMu.Unlock()
-	if path != "" {
-		if !filepath.IsAbs(path) {
-			return AISkillsConfig{}, errors.New("skills directory must be an absolute path")
-		}
-		path = filepath.Clean(path)
+	if !filepath.IsAbs(path) {
+		return AISkillsConfig{}, errors.New("skills directory must be an absolute path")
 	}
+	path = filepath.Clean(path)
 	settings, err := d.skillsSettingsLocked()
 	if err != nil {
 		return AISkillsConfig{}, err
 	}
-	if path != "" && settings.Path == "" && len(settings.Disabled) != 0 {
-		if settings.DisabledByRoot == nil {
-			settings.DisabledByRoot = make(map[string][]string)
-		}
-		settings.DisabledByRoot[path] = append(settings.DisabledByRoot[path], settings.Disabled...)
-		settings.Disabled = nil
-	}
 	settings.Path = path
+	migrateLegacyDisabledSkills(&settings)
 	settings.Inspect = true
 	config, err := discoverAISkillsWithSettings(settings)
 	if err != nil {
@@ -385,6 +380,10 @@ func (d *DriveService) SetAISkillEnabled(name string, enabled bool) (AISkillsCon
 	d.settingsMu.Lock()
 	defer d.settingsMu.Unlock()
 	settings, err := d.skillsSettingsLocked()
+	if err != nil {
+		return AISkillsConfig{}, err
+	}
+	settings, err = d.initDefaultSkillsLocked(settings)
 	if err != nil {
 		return AISkillsConfig{}, err
 	}
@@ -596,10 +595,14 @@ func (d *DriveService) AIReadSkill(name, path string) (string, error) {
 	}
 	d.settingsMu.Lock()
 	defer d.settingsMu.Unlock()
-	skillsPath, err := d.skillsPathLocked()
+	settings, err := d.skillsSettingsLocked()
+	if err == nil {
+		settings, err = d.initDefaultSkillsLocked(settings)
+	}
 	if err != nil {
 		return "", err
 	}
+	skillsPath := settings.Path
 	if skillsPath == "" {
 		return "", errors.New("skills directory is not configured")
 	}

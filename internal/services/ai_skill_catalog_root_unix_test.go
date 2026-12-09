@@ -76,7 +76,7 @@ func TestCatalogPreviewRejectsFIFORoot(t *testing.T) {
 		}
 		t.Fatal("preview blocked opening FIFO root")
 	}
-	if _, err := d.SetAISkillsPath(""); err != nil {
+	if _, err := d.SetAISkillsPath(t.TempDir()); err != nil {
 		t.Fatalf("settings lock remained held: %v", err)
 	}
 }
@@ -107,7 +107,7 @@ func TestAISkillsRejectReplacedFIFORoot(t *testing.T) {
 			done <- fmt.Errorf("discovery accepted FIFO root")
 			return
 		}
-		_, err := d.SetAISkillsPath("")
+		_, err := d.SetAISkillsPath(t.TempDir())
 		done <- err
 	}()
 	select {
@@ -199,7 +199,7 @@ func TestCatalogInstallRejectsFIFOAfterPreview(t *testing.T) {
 		}
 		t.Fatal("install blocked opening FIFO root")
 	}
-	if _, err := d.SetAISkillsPath(""); err != nil {
+	if _, err := d.SetAISkillsPath(t.TempDir()); err != nil {
 		t.Fatalf("settings lock remained held: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root+"-old", "sample")); !os.IsNotExist(err) {

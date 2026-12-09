@@ -2,10 +2,20 @@
 import { onBeforeUnmount, ref, watch } from "vue";
 import { Browser } from "@wailsio/runtime";
 import { DriveService, type AISkillCatalogEntry, type AISkillCatalogPreview } from "../../bindings/github.com/tonyflux/pkp/internal/services";
-import { num, t } from "../i18n";
+import { N_, num, t } from "../i18n";
 import { extensionRequestId } from "../extensionrequest";
 import { notify } from "../store";
+import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
+
+const recommendedQueries = [
+  { query: "video-search", label: N_("影视搜索") },
+  { query: "subtitle", label: N_("字幕处理") },
+  { query: "media", label: N_("媒体整理") },
+  { query: "pdf", label: N_("PDF 文档") },
+  { query: "markdown", label: N_("Markdown 文档") },
+  { query: "organize", label: N_("文件整理") },
+] as const;
 
 const emit = defineEmits<{ installed: []; installing: [value: boolean]; "inspect-local": [name: string] }>();
 const query = ref("");
@@ -85,6 +95,11 @@ async function search() {
   } finally {
     if (searchId === id) { searchId = ""; searching.value = false; }
   }
+}
+function searchPreset(term: string) {
+  if (installing.value) return;
+  query.value = term;
+  void search();
 }
 async function resolveSource() {
   const input = source.value.trim();
@@ -169,11 +184,12 @@ async function install() {
   try {
     const result = await DriveService.AISkillCatalogInstall(token);
     installedEnabled.value = result?.skills?.find((skill) => skill.name === targetName)?.enabled ?? null;
+    notify(t("技能已安装。"), "success");
     if (active) {
       installed.value = true;
       if (selectedFile.value) void viewFile(selectedFile.value);
       emit("installed");
-    } else notify(t("技能已安装。"), "success");
+    }
   } catch (cause) {
     const message = t("安装未完成，请重新选择技能后重试：{error}", { error: String(cause) });
     if (active) { clearFile(); error.value = message; preview.value = null; emit("installed"); }
@@ -189,6 +205,22 @@ async function install() {
       <button type="submit" class="primary" :disabled="Array.from(query.trim()).length < 2 || searching || installing">{{ t("搜索") }}</button>
     </form>
     <p>{{ t("输入至少两个字符。") }} {{ t("搜索仅在点击时发送到 skills.sh。目录使用非公开搜索接口，可能随时失效。") }}</p>
+    <div class="recommended-bar">
+      <span class="recommended-label">{{ t("推荐搜索") }}</span>
+      <button
+        v-for="item in recommendedQueries"
+        :key="item.query"
+        type="button"
+        class="chip"
+        :disabled="installing"
+        :title="item.query"
+        :aria-pressed="query.trim() === item.query && (searching || (searched && !sourceResults))"
+        @click="searchPreset(item.query)"
+      >
+        {{ t(item.label) }}
+      </button>
+      <button type="button" class="quiet browse-link" @click="openSource('https://skills.sh/')">{{ t("在浏览器中打开 skills.sh") }} ↗</button>
+    </div>
     <details class="source-lookup">
       <summary>{{ t("通过来源链接查找") }}</summary>
       <form @submit.prevent="resolveSource">
@@ -196,7 +228,6 @@ async function install() {
         <p>{{ t("支持 owner/repo、owner/repo@skill、GitHub 仓库链接、skills.sh 技能链接或 skills.sh/site/域名/技能链接。") }}</p>
         <p>{{ t("网站来源仅能直连公网；为保护内网，不支持通过代理加载。") }}</p>
         <button type="submit" :disabled="!source.trim() || searching || installing">{{ t("查找来源技能") }}</button>
-        <button type="button" @click="openSource('https://skills.sh/')">{{ t("在浏览器中打开 skills.sh") }}</button>
       </form>
     </details>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -204,7 +235,7 @@ async function install() {
       <div class="results-panel">
         <h4>{{ t("搜索结果") }}<template v-if="searched"> ({{ results.length }})</template></h4>
         <div v-if="searching" class="loading-status"><p role="status"><Orbit :size="16" aria-hidden="true" />{{ t("正在查找技能…") }}</p><button type="button" class="quiet" @click="clearRequests">{{ t("取消") }}</button></div>
-        <p v-else-if="searched && !results.length" role="status">{{ t("没有找到匹配的技能。") }}</p>
+        <p v-else-if="searched && !results.length" role="status">{{ t("未找到匹配技能") }}</p>
         <ul v-if="results.length" class="results">
           <li v-for="entry in results" :key="`${entry.origin}:${entry.source}:${entry.name}`">
             <button type="button" :disabled="installing" :aria-pressed="preview?.source === entry.source && preview?.name === entry.name" @click="select(entry)">
@@ -221,11 +252,31 @@ async function install() {
         <div class="detail-title"><h4>{{ preview.name }}</h4><button type="button" class="quiet source-link" :aria-label="t('打开来源链接')" @click="openSource(preview.sourceURL)">{{ preview.source }} ↗</button></div>
         <p v-if="preview.description" class="description">{{ !descriptionExpanded && (Array.from(preview.description).length > 180 || preview.description.includes('\n')) ? Array.from(preview.description.replace(/\s+/g, ' ')).slice(0, 180).join('') + '…' : preview.description }}</p>
         <button v-if="Array.from(preview.description).length > 180 || preview.description.includes('\n')" type="button" class="quiet description-toggle" :aria-expanded="descriptionExpanded" @click="descriptionExpanded = !descriptionExpanded">{{ descriptionExpanded ? t("收起描述") : t("展开完整描述") }}</button>
-        <p v-if="preview.targetStatus === 'exists'" class="conflict" role="status">{{ t("已存在同名本地项目；不能仅凭名称确认来源，安装不会覆盖它。") }}</p>
+        <p v-if="preview.targetStatus === 'exists'" class="conflict" role="status">{{ t("已存在同名本地项目。仅凭名称无法确认来源，安装时不会覆盖。") }}</p>
         <p v-else-if="preview.targetStatus !== 'available' && !installed" class="conflict" role="status">{{ t("无法检查安装位置，请重新选择技能后重试。") }}</p>
-        <p class="warning">{{ t("第三方技能的指令和引用文件可能发送给模型；PKP 不会执行技能脚本。请在安装前审查技能；现有文件不会被覆盖。") }}</p>
-        <div class="detail-actions"><button type="button" class="primary" :disabled="installing || installed || preview.targetStatus !== 'available'" @click="install">{{ installing ? t("正在安装…") : t("安装技能") }}</button><button v-if="preview.targetStatus === 'exists' && preview.targetSkillName" type="button" :disabled="installing" @click="emit('inspect-local', preview.targetSkillName)">{{ t("查看同名本地技能") }}</button></div>
-        <p v-if="installed" role="status">{{ t("技能已安装。") }} {{ installedEnabled === null ? t("启用状态未知") : installedEnabled ? t("已启用") : t("未启用") }} {{ t("可在下方审查文件，或返回已安装技能查看。") }}</p>
+        <p class="warning">{{ t("第三方技能的指令、引用文件和脚本可能发送给模型或经批准后运行（全自动模式下自动运行）。安装前请先审查，现有文件不会被覆盖。") }}</p>
+        <div class="detail-actions">
+          <button
+            type="button"
+            :class="['primary', { working: installing, installed }]"
+            :disabled="installing || installed || preview.targetStatus !== 'available'"
+            @click="install"
+          >
+            <Orbit v-if="installing" :size="14" aria-hidden="true" />
+            <Icon v-else-if="installed" name="check" :size="15" />
+            <span>{{ installing ? t("正在安装…") : installed ? t("已安装") : t("安装技能") }}</span>
+          </button>
+          <button v-if="installed" type="button" @click="emit('inspect-local', preview.name)">
+            {{ t("查看已安装技能") }}
+          </button>
+          <button v-else-if="preview.targetStatus === 'exists' && preview.targetSkillName" type="button" :disabled="installing" @click="emit('inspect-local', preview.targetSkillName)">
+            {{ t("查看同名本地技能") }}
+          </button>
+        </div>
+        <p v-if="installed" class="installed-status" role="status">
+          <Icon name="check" :size="15" />
+          <span>{{ t("技能已安装。") }} {{ installedEnabled === null ? t("启用状态未知") : installedEnabled ? t("已启用") : t("未启用") }} {{ t("可在下方审查文件，或返回已安装技能查看。") }}</span>
+        </p>
       </header>
       <details v-if="preview.license" class="license"><summary>{{ t("许可证") }}</summary><pre>{{ preview.license }}</pre></details>
       <p v-else>{{ t("未指定许可证，请在使用前核实。") }}</p>
@@ -259,6 +310,12 @@ p { color: var(--fg-dim); line-height: 1.5; font-size: 13px; }
 .field { display: grid; gap: 6px; margin: 12px 0; font-size: 13px; font-weight: 600; min-width: 0; }
 input { box-sizing: border-box; width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--fg); font: inherit; }
 button { padding: 7px 12px; }
+.recommended-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 10px 0 6px; }
+.recommended-label { color: var(--fg-dim); font-size: 12px; }
+.chip { min-height: 28px; padding: 4px 10px; border-radius: 999px; font-size: 12px; color: var(--fg-dim); }
+.chip:hover:not(:disabled) { color: var(--fg); }
+.chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
+.browse-link { margin-left: auto; min-height: 28px; padding: 4px 8px; font-size: 12px; color: var(--accent); }
 summary { cursor: pointer; color: var(--fg-dim); font-size: 13px; }
 .source-lookup { margin: 14px 0; }
 .source-lookup form > button { margin: 0 8px 8px 0; }
@@ -279,6 +336,9 @@ summary { cursor: pointer; color: var(--fg-dim); font-size: 13px; }
 .detail-header { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .detail-header .warning { margin: 0 0 10px; }
 .detail-title, .detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.detail-actions button.installed:disabled { opacity: 1; cursor: default; background: var(--aui-ok-bg); border: 1px solid color-mix(in srgb, var(--success) 45%, transparent); color: var(--success); }
+.installed-status { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--aui-ok-bg); border: 1px solid color-mix(in srgb, var(--success) 35%, transparent); color: var(--success); font-weight: 500; }
+.installed-status svg { flex: none; margin-top: 2px; }
 .detail-title h4 { margin: 0; }
 .source-link, .description-toggle { min-height: 0; padding: 2px 0; color: var(--accent); font-size: 12px; white-space: normal; text-align: left; overflow-wrap: anywhere; }
 .description { color: var(--fg); white-space: pre-wrap; }

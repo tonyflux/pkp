@@ -110,15 +110,18 @@ func TestAISkillsDiscoveryAndResources(t *testing.T) {
 		t.Fatalf("reference: %q, %v", content, err)
 	}
 	config, err = service.SetAISkillsPath("")
-	if err != nil || config.Path != "" || len(config.Skills) != 0 {
-		t.Fatalf("clearing: %#v, %v", config, err)
+	if err != nil || config.Path != defaultPath || len(config.Skills) != 1 || config.Skills[0].Name != "default" {
+		t.Fatalf("restoring default on empty path: %#v, %v", config, err)
 	}
 	service = &DriveService{configDir: service.configDir}
-	if config, err := service.AISkillsSettings(); err != nil || config.Path != "" || len(config.Skills) != 0 {
-		t.Fatalf("clearing did not persist: %#v, %v", config, err)
+	if config, err := service.AISkillsSettings(); err != nil || config.Path != defaultPath || len(config.Skills) != 1 || config.Skills[0].Name != "default" {
+		t.Fatalf("restored default did not persist: %#v, %v", config, err)
+	}
+	if content, err := service.AIReadSkill("default", ""); err != nil || !strings.Contains(content, "instructions") {
+		t.Fatalf("read after restoring default directory: %q, %v", content, err)
 	}
 	if _, err := service.AIReadSkill("分析", ""); err == nil {
-		t.Fatal("read after clearing directory")
+		t.Fatal("read custom skill after restoring default directory")
 	}
 }
 
@@ -142,43 +145,43 @@ func TestAISkillsRestoreDefaultPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, aiSkillsConfigFile), []byte(`{"path":"","disabled":["disabled"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	service := &DriveService{configDir: configDir}
-	if config, err := service.AISkillsSettings(); err != nil || config.Path != "" {
-		t.Fatalf("existing disabled root changed: %#v, %v", config, err)
-	}
 	defaultPath := filepath.Join(configDir, "skills")
 	writeSkillTestFile(t, defaultPath, "disabled/SKILL.md", "---\nname: disabled\ndescription: test\n---\ncontent")
-	config, err := service.SetAISkillsDefaultPath()
+	service := &DriveService{configDir: configDir}
+	config, err := service.AISkillsSettings()
 	if err != nil || config.Path != defaultPath || len(config.Skills) != 1 || config.Skills[0].Enabled {
-		t.Fatalf("restore default: %#v, %v", config, err)
+		t.Fatalf("empty root did not auto-default: %#v, %v", config, err)
 	}
 	service = &DriveService{configDir: configDir}
 	if config, err := service.AISkillsSettings(); err != nil || config.Path != defaultPath || len(config.Skills) != 1 || config.Skills[0].Enabled {
 		t.Fatalf("default not persisted: %#v, %v", config, err)
 	}
-	if _, err := service.SetAISkillsPath(""); err != nil {
-		t.Fatal(err)
-	}
-	service = &DriveService{configDir: configDir}
-	if config, err := service.AISkillsSettings(); err != nil || config.Path != "" || len(config.Skills) != 0 {
-		t.Fatalf("explicit clear did not persist: %#v, %v", config, err)
-	}
 	custom := t.TempDir()
+	if config, err := service.SetAISkillsPath(custom); err != nil || config.Path != custom {
+		t.Fatalf("set custom root: %#v, %v", config, err)
+	}
+	config, err = service.SetAISkillsDefaultPath()
+	if err != nil || config.Path != defaultPath || len(config.Skills) != 1 || config.Skills[0].Enabled {
+		t.Fatalf("restore default from custom: %#v, %v", config, err)
+	}
 	if _, err := service.SetAISkillsPath(custom); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.SetAISkillsDefaultPath(); err == nil {
-		t.Fatal("default replaced a custom root")
+	config, err = service.SetAISkillsPath("")
+	if err != nil || config.Path != defaultPath || len(config.Skills) != 1 || config.Skills[0].Enabled {
+		t.Fatalf("restore default with empty path: %#v, %v", config, err)
 	}
-	if config, err := service.AISkillsSettings(); err != nil || config.Path != custom {
-		t.Fatalf("custom root changed: %#v, %v", config, err)
+	service = &DriveService{configDir: configDir}
+	if config, err := service.AISkillsSettings(); err != nil || config.Path != defaultPath || len(config.Skills) != 1 || config.Skills[0].Enabled {
+		t.Fatalf("restored default not persisted: %#v, %v", config, err)
 	}
 }
 
 func TestAISkillsRestoreDefaultRejectsUnlistableRoot(t *testing.T) {
 	configDir := t.TempDir()
 	service := &DriveService{configDir: configDir}
-	if _, err := service.SetAISkillsPath(""); err != nil {
+	custom := t.TempDir()
+	if _, err := service.SetAISkillsPath(custom); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(configDir, "skills")
@@ -197,7 +200,10 @@ func TestAISkillsRestoreDefaultRejectsUnlistableRoot(t *testing.T) {
 	if _, err := service.SetAISkillsDefaultPath(); err == nil {
 		t.Fatal("accepted an unlistable default root")
 	}
-	if config, err := service.AISkillsSettings(); err != nil || config.Path != "" {
+	if _, err := service.SetAISkillsPath(""); err == nil {
+		t.Fatal("accepted an unlistable default root via empty path")
+	}
+	if config, err := service.AISkillsSettings(); err != nil || config.Path != custom {
 		t.Fatalf("failed restore changed settings: %#v, %v", config, err)
 	}
 }
@@ -261,8 +267,8 @@ func TestAISkillsMalformedMetadata(t *testing.T) {
 			if config, err := service.AISkillsSettings(); err != nil || config.Path != root || len(config.Problems) != 1 {
 				t.Fatalf("configured path after failure: %#v, %v", config, err)
 			}
-			if config, err := service.SetAISkillsPath(""); err != nil || config.Path != "" {
-				t.Fatalf("clear after failure: %#v, %v", config, err)
+			if config, err := service.SetAISkillsPath(""); err != nil || config.Path != filepath.Join(service.configDir, "skills") || len(config.Problems) != 0 {
+				t.Fatalf("restore default after failure: %#v, %v", config, err)
 			}
 		})
 	}

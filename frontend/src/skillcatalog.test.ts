@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp, h, nextTick, type App } from "vue";
 import type { Dialogs } from "@wailsio/runtime";
 
-const backend = vi.hoisted(() => ({ search: vi.fn(), source: vi.fn(), preview: vi.fn(), readFile: vi.fn(), install: vi.fn(), cancel: vi.fn(), open: vi.fn(), settings: vi.fn(), setPath: vi.fn(), setDefaultPath: vi.fn(), setEnabled: vi.fn(), readSkill: vi.fn(), prepareRemoval: vi.fn(), trashSkill: vi.fn(), notify: vi.fn() }));
+const backend = vi.hoisted(() => ({ search: vi.fn(), source: vi.fn(), preview: vi.fn(), readFile: vi.fn(), install: vi.fn(), cancel: vi.fn(), open: vi.fn(), settings: vi.fn(), setPath: vi.fn(), setDefaultPath: vi.fn(), setEnabled: vi.fn(), readSkill: vi.fn(), prepareRemoval: vi.fn(), trashSkill: vi.fn(), checkUpdates: vi.fn(), prepareUpgrade: vi.fn(), upgradeReadFile: vi.fn(), applyUpgrade: vi.fn(), notify: vi.fn() }));
 const pickFolder = vi.hoisted(() => vi.fn<(options: Dialogs.OpenFileDialogOptions) => Promise<string>>());
 vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => ({
-  DriveService: { AISkillCatalogSearch: backend.search, AISkillCatalogSource: backend.source, AISkillCatalogPreview: backend.preview, AISkillCatalogReadFile: backend.readFile, AISkillCatalogInstall: backend.install, AICancel: backend.cancel, AIInspectSkills: backend.settings, AISkillsSettings: backend.settings, SetAISkillsPath: backend.setPath, SetAISkillsDefaultPath: backend.setDefaultPath, SetAISkillEnabled: backend.setEnabled, AIReadSkill: backend.readSkill, AIPrepareSkillRemoval: backend.prepareRemoval, AITrashSkill: backend.trashSkill },
+  DriveService: { AISkillCatalogSearch: backend.search, AISkillCatalogSource: backend.source, AISkillCatalogPreview: backend.preview, AISkillCatalogReadFile: backend.readFile, AISkillCatalogInstall: backend.install, AICancel: backend.cancel, AIInspectSkills: backend.settings, AISkillsSettings: backend.settings, SetAISkillsPath: backend.setPath, SetAISkillsDefaultPath: backend.setDefaultPath, SetAISkillEnabled: backend.setEnabled, AIReadSkill: backend.readSkill, AIPrepareSkillRemoval: backend.prepareRemoval, AITrashSkill: backend.trashSkill, AICheckSkillUpdates: backend.checkUpdates, AIPrepareSkillUpgrade: backend.prepareUpgrade, AISkillUpgradeReadFile: backend.upgradeReadFile, AIApplySkillUpgrade: backend.applyUpgrade },
 }));
 vi.mock("@wailsio/runtime", () => ({ Browser: { OpenURL: backend.open }, Dialogs: { OpenFile: pickFolder }, System: { IsDesktop: () => true } }));
 vi.mock("./store", () => ({ notify: backend.notify }));
@@ -73,7 +73,7 @@ describe("In-app skill catalog", () => {
     expect(host.textContent).toContain("MIT");
     const header = host.querySelector(".detail header")!;
     expect(header.querySelector("h4")?.textContent).toBe(preview.name);
-    expect(header.querySelector(".warning")?.textContent).toContain("请在安装前审查技能");
+    expect(header.querySelector(".warning")?.textContent).toContain("安装前请先审查");
     expect(header.querySelector(".warning")!.compareDocumentPosition(button("安装技能")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const license = host.querySelector<HTMLDetailsElement>(".detail details")!;
     expect(license.open).toBe(false);
@@ -85,7 +85,12 @@ describe("In-app skill catalog", () => {
     expect(host.textContent).toContain("技能已安装。");
     expect(host.textContent).toContain("未启用");
     expect(host.textContent).toContain("可在下方审查文件");
-    expect(backend.notify).not.toHaveBeenCalled();
+    const installButton = host.querySelector<HTMLButtonElement>(".detail .primary")!;
+    expect(installButton.textContent).toContain("已安装");
+    expect(installButton.classList.contains("installed")).toBe(true);
+    expect(installButton.disabled).toBe(true);
+    expect(button("查看已安装技能")).toBeDefined();
+    expect(backend.notify).toHaveBeenCalledWith("技能已安装。", "success");
   });
   it("expands the original catalog description and keeps full installation details available", async () => {
     const description = "A description of the catalog skill ".repeat(10) + "distinct ending";
@@ -123,7 +128,7 @@ describe("In-app skill catalog", () => {
     installed.resolve("stale installed reference"); await settle();
     expect(host.textContent).not.toContain("stale installed reference");
     expect(backend.readFile).toHaveBeenCalledTimes(1);
-    expect(backend.notify).not.toHaveBeenCalled();
+    expect(backend.notify).toHaveBeenCalledWith("技能已安装。", "success");
   });
 
   it("ignores an installed-file reply after selecting a different skill", async () => {
@@ -343,6 +348,47 @@ describe("In-app skill catalog", () => {
     expect(host.textContent).toContain("12000");
   });
 
+  it("triggers catalog search from recommended search chips only on click", async () => {
+    backend.search.mockResolvedValue([entry]);
+    host = document.createElement("div"); document.body.append(host);
+    app = createApp(AISkillCatalog); app.mount(host); await nextTick();
+    expect(backend.search).not.toHaveBeenCalled();
+    const chip = button("影视搜索");
+    chip.click(); await settle();
+    expect(host.querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe("video-search");
+    expect(backend.search).toHaveBeenCalledWith(expect.any(String), "video-search");
+    expect(chip.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("shows installing spinner, installed state, and jumps to the installed skill", async () => {
+    const pending = deferred<unknown>();
+    backend.source.mockResolvedValue([entry]);
+    backend.preview.mockResolvedValue(preview);
+    backend.install.mockReturnValue(pending.promise);
+    const onInspectLocal = vi.fn();
+    host = document.createElement("div"); document.body.append(host);
+    app = createApp({ render: () => h(AISkillCatalog, { onInspectLocal }) }); app.mount(host);
+    source("owner/repo@example"); await settle();
+
+    const installBtn = host.querySelector<HTMLButtonElement>(".detail .primary")!;
+    installBtn.click(); await nextTick();
+    expect(installBtn.classList.contains("working")).toBe(true);
+    expect(installBtn.textContent).toContain("正在安装…");
+    expect(installBtn.querySelector("svg")).not.toBeNull();
+    expect(installBtn.disabled).toBe(true);
+
+    pending.resolve({ path: "/skills", skills: [{ name: "example", enabled: true }] });
+    await settle();
+    expect(installBtn.classList.contains("working")).toBe(false);
+    expect(installBtn.classList.contains("installed")).toBe(true);
+    expect(installBtn.textContent).toContain("已安装");
+    expect(host.querySelector(".installed-status")?.textContent).toContain("技能已安装。");
+    expect(backend.notify).toHaveBeenCalledWith("技能已安装。", "success");
+
+    button("查看已安装技能").click();
+    expect(onInspectLocal).toHaveBeenCalledWith("example");
+  });
+
 });
 
 describe("Installed skills settings", () => {
@@ -356,7 +402,7 @@ describe("Installed skills settings", () => {
     expect(backend.prepareRemoval).toHaveBeenCalledWith("example", "/skills");
     expect(host.querySelector(".confirm")?.textContent).toContain("actual-name");
     expect(host.querySelector(".confirm")?.textContent).toContain("/real/actual-name");
-    expect(host.querySelector(".confirm")?.textContent).toContain("整个文件夹及其中的用户修改");
+    expect(host.querySelector(".confirm")?.textContent).toContain("其中修改会一并移入");
     expect(host.querySelector(".confirm")?.textContent).toContain("共享该目录的其他工具");
     expect(backend.trashSkill).not.toHaveBeenCalled();
     button("移入系统回收站").click(); await settle();
@@ -460,29 +506,30 @@ describe("Installed skills settings", () => {
     expect(expand.getAttribute("aria-expanded")).toBe("false");
     expect(long.textContent).not.toContain("important ending");
   });
-  it("requires a configured root before discovering skills", async () => {
+  it("keeps discovery disabled without showing an unconfigured root error when no path is available", async () => {
     backend.settings.mockResolvedValue({ path: "", skills: [], problems: [] });
     host = document.createElement("div"); document.body.append(host); app = createApp(AISkillsSettings); app.mount(host); await settle();
     expect(button("发现技能").disabled).toBe(true);
-    expect(host.textContent).toContain("技能根目录未设置");
+    expect(host.textContent).not.toContain("技能根目录未设置");
   });
-  it("restores the default root when skills are disabled", async () => {
-    backend.settings.mockResolvedValue({ path: "", skills: [], problems: [] });
+  it("restores the default root from path settings", async () => {
+    backend.settings.mockResolvedValue({ path: "/custom/skills", skills: [], problems: [] });
     backend.setDefaultPath.mockResolvedValue({ path: "/config/pkp/skills", skills: [], problems: [] });
     host = document.createElement("div"); document.body.append(host); app = createApp(AISkillsSettings); app.mount(host); await settle();
-    expect(button("发现技能").disabled).toBe(true);
+    host.querySelector("summary")!.click();
     button("使用默认目录").click(); await settle();
     expect(backend.setDefaultPath).toHaveBeenCalledOnce();
     expect(host.querySelector<HTMLInputElement>("#skills-root")!.value).toBe("/config/pkp/skills");
+    expect(host.querySelector("summary")!.textContent).toContain("/config/pkp/skills");
     expect(button("发现技能").disabled).toBe(false);
-    expect(host.textContent).not.toContain("技能根目录未设置");
   });
   it("preserves a path edited while restoring the default", async () => {
     const pending = deferred<unknown>();
     const refresh = deferred<unknown>();
-    backend.settings.mockResolvedValueOnce({ path: "", skills: [], problems: [] }).mockReturnValueOnce(refresh.promise);
+    backend.settings.mockResolvedValueOnce({ path: "/custom/skills", skills: [], problems: [] }).mockReturnValueOnce(refresh.promise);
     backend.setDefaultPath.mockReturnValue(pending.promise);
     host = document.createElement("div"); document.body.append(host); app = createApp(AISkillsSettings); app.mount(host); await settle();
+    host.querySelector("summary")!.click();
     button("使用默认目录").click(); await settle();
     const input = host.querySelector<HTMLInputElement>("#skills-root")!;
     input.value = "/draft"; input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -754,5 +801,128 @@ describe("Installed skills settings", () => {
     expect(host.querySelector<HTMLInputElement>("#skills-root")!.value).toBe("/draft");
     expect(host.textContent).toContain("path save failed");
     expect(host.textContent).toContain("installed");
+  });
+  it("checks updates across catalog skills and supports cancellation", async () => {
+    const pending = deferred<unknown>();
+    backend.settings.mockResolvedValue({
+      path: "/skills",
+      skills: [
+        { name: "alpha", description: "a", enabled: true, source: "owner/repo", revision: "111111111111", change: "unchanged" },
+        { name: "beta", description: "b", enabled: true, source: "owner/repo2", revision: "222222222222", change: "unchanged" },
+        { name: "broken", description: "x", enabled: true, source: "owner/fail", revision: "333333333333", change: "unchanged" },
+        { name: "manual", description: "m", enabled: true, source: "", revision: "", change: "no_record" },
+      ],
+      problems: [],
+    });
+    backend.checkUpdates.mockReturnValueOnce(pending.promise).mockResolvedValueOnce([
+      { name: "alpha", source: "owner/repo", currentRevision: "111111111111", latestRevision: "aaaaaaaaaaaa", status: "update_available" },
+      { name: "beta", source: "owner/repo2", currentRevision: "222222222222", latestRevision: "222222222222", status: "up_to_date" },
+      { name: "broken", source: "owner/fail", currentRevision: "333333333333", latestRevision: "", status: "error", error: "upstream 500" },
+    ]);
+    host = document.createElement("div"); document.body.append(host); app = createApp(AISkillsSettings); app.mount(host); await settle();
+    button("检查更新").click(); await nextTick();
+    expect(backend.checkUpdates).toHaveBeenCalledWith(expect.any(String), "/skills");
+    button("取消").click(); await nextTick();
+    expect(backend.cancel).toHaveBeenCalledTimes(1);
+    pending.resolve([]); await settle();
+
+    button("检查更新").click(); await settle();
+    expect(host.textContent).toContain("发现 1 个技能有更新。");
+    expect(host.textContent).toContain("发现新版本 · aaaaaaaaaaaa");
+    expect(host.textContent).toContain("已是最新版本");
+    expect(host.textContent).toContain("检查更新失败：upstream 500");
+    expect(button("查看更新").classList.contains("primary")).toBe(true);
+  });
+  it("previews file diffs, reads staged files safely, warns on local changes, and applies upgrade", async () => {
+    const applyPending = deferred<unknown>();
+    backend.settings.mockResolvedValue({
+      path: "/skills",
+      skills: [{ name: "example", description: "v1", enabled: false, source: "owner/repo", revision: "111111111111", change: "changed" }],
+      problems: [],
+    });
+    backend.prepareUpgrade.mockResolvedValue({
+      token: "upgrade-token",
+      name: "example",
+      source: "owner/repo",
+      sourceURL: "https://github.com/owner/repo",
+      currentRevision: "111111111111",
+      revision: "222222222222",
+      description: "v2",
+      instructions: "---\nname: example\n---\nnew body",
+      license: "MIT",
+      files: ["SKILL.md", "references/new.md"],
+      addedFiles: ["references/new.md"],
+      changedFiles: ["SKILL.md"],
+      removedFiles: ["references/old.md"],
+      localChange: "changed",
+      upToDate: false,
+      filesUnchanged: false,
+      targetPath: "/skills/example",
+    });
+    backend.upgradeReadFile.mockResolvedValue("<script>alert(1)</script>");
+    backend.applyUpgrade.mockReturnValue(applyPending.promise);
+
+    const onInstalling = vi.fn();
+    host = document.createElement("div"); document.body.append(host);
+    app = createApp({ render: () => h(AISkillsSettings, { onInstalling }) }); app.mount(host); await settle();
+    const row = host.querySelector('[data-skill-name="example"]')!;
+    const checkBtn = Array.from(row.querySelectorAll("button")).find((el) => el.textContent?.includes("检查更新"))!;
+    checkBtn.click(); await settle();
+    expect(backend.prepareUpgrade).toHaveBeenCalledWith(expect.any(String), "example", "/skills");
+    expect(host.textContent).toContain("本地内容曾有修改");
+    expect(host.textContent).toContain("升级前请先审查");
+    expect(host.textContent).toContain("references/new.md");
+    expect(host.textContent).toContain("references/old.md");
+
+    button("references/new.md").click(); await settle();
+    expect(backend.upgradeReadFile).toHaveBeenCalledWith("upgrade-token", "references/new.md");
+    expect(host.textContent).toContain("<script>alert(1)</script>");
+    expect(host.querySelector("script")).toBeNull();
+
+    button("确认升级").click(); await nextTick();
+    expect(onInstalling).toHaveBeenCalledWith(true);
+    expect(backend.applyUpgrade).toHaveBeenCalledWith("upgrade-token");
+    applyPending.resolve({
+      path: "/skills",
+      skills: [{ name: "example", description: "v2", enabled: false, source: "owner/repo", revision: "222222222222", change: "unchanged" }],
+      problems: [],
+    });
+    await settle();
+    expect(onInstalling).toHaveBeenLastCalledWith(false);
+    expect(backend.notify).toHaveBeenCalledWith("技能已升级。", "success");
+    expect(host.textContent).toContain("222222222222");
+    expect(host.textContent).not.toContain("确认升级");
+  });
+  it("shows monorepo files-unchanged notice when commit bumped without skill file changes", async () => {
+    backend.settings.mockResolvedValue({
+      path: "/skills",
+      skills: [{ name: "example", description: "v1", enabled: true, source: "owner/mono", revision: "111111111111", change: "unchanged" }],
+      problems: [],
+    });
+    backend.prepareUpgrade.mockResolvedValue({
+      token: "",
+      name: "example",
+      source: "owner/mono",
+      sourceURL: "https://github.com/owner/mono",
+      currentRevision: "111111111111",
+      revision: "333333333333",
+      description: "v1",
+      instructions: "",
+      license: "",
+      files: ["SKILL.md"],
+      addedFiles: [],
+      changedFiles: [],
+      removedFiles: [],
+      localChange: "unchanged",
+      upToDate: true,
+      filesUnchanged: true,
+      targetPath: "/skills/example",
+    });
+    host = document.createElement("div"); document.body.append(host); app = createApp(AISkillsSettings); app.mount(host); await settle();
+    const row = host.querySelector('[data-skill-name="example"]')!;
+    Array.from(row.querySelectorAll("button")).find((el) => el.textContent?.includes("检查更新"))!.click();
+    await settle();
+    expect(host.textContent).toContain("远端仓库有新提交，但该技能文件内容未变化，无需升级。");
+    expect(host.textContent).toContain("333333333333");
   });
 });

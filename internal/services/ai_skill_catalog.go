@@ -955,12 +955,20 @@ func catalogSiteURL(base *url.URL, raw string) (string, error) {
 	}
 	return u.String(), nil
 }
-func catalogSite(ctx context.Context, host, name string) (map[string][]byte, string, string, string, error) {
-	client := catalogSiteClient(host)
-	defer client.CloseIdleConnections()
-	return catalogSiteUsing(ctx, client, "https://"+host, name)
+type catalogSiteSkillEntry struct {
+	Name   string   `json:"name"`
+	Type   string   `json:"type"`
+	URL    string   `json:"url"`
+	Digest string   `json:"digest"`
+	Files  []string `json:"files"`
 }
-func catalogSiteUsing(ctx context.Context, client *http.Client, root, name string) (map[string][]byte, string, string, string, error) {
+
+type catalogSiteIndex struct {
+	Schema string                  `json:"$schema"`
+	Skills []catalogSiteSkillEntry `json:"skills"`
+}
+
+func catalogSiteFetchIndex(ctx context.Context, client *http.Client, root string) (catalogSiteIndex, string, error) {
 	indexURL := root + "/.well-known/agent-skills/index.json"
 	data, status, err := catalogFetch(ctx, client, indexURL, catalogBodyLimit)
 	if status == http.StatusNotFound {
@@ -972,20 +980,56 @@ func catalogSiteUsing(ctx context.Context, client *http.Client, root, name strin
 		data, _, err = catalogFetch(ctx, client, indexURL, catalogBodyLimit)
 	}
 	if err != nil {
-		return nil, "", "", "", err
+		return catalogSiteIndex{}, "", err
 	}
-	var index struct {
-		Schema string `json:"$schema"`
-		Skills []struct {
-			Name   string   `json:"name"`
-			Type   string   `json:"type"`
-			URL    string   `json:"url"`
-			Digest string   `json:"digest"`
-			Files  []string `json:"files"`
-		} `json:"skills"`
-	}
+	var index catalogSiteIndex
 	if json.Unmarshal(data, &index) != nil || (index.Schema != "" && index.Schema != catalogSchema) || len(index.Skills) > catalogFileLimit {
-		return nil, "", "", "", errors.New("invalid or unsupported site index")
+		return catalogSiteIndex{}, "", errors.New("invalid or unsupported site index")
+	}
+	return index, indexURL, nil
+}
+
+func catalogSite(ctx context.Context, host, name string) (map[string][]byte, string, string, string, error) {
+	client := catalogSiteClient(host)
+	defer client.CloseIdleConnections()
+	return catalogSiteUsing(ctx, client, "https://"+host, name)
+}
+
+func catalogSiteRevision(ctx context.Context, host, name string) (string, error) {
+	client := catalogSiteClient(host)
+	defer client.CloseIdleConnections()
+	return catalogSiteRevisionUsing(ctx, client, "https://"+host, name)
+}
+
+func catalogSiteRevisionUsing(ctx context.Context, client *http.Client, root, name string) (string, error) {
+	index, _, err := catalogSiteFetchIndex(ctx, client, root)
+	if err != nil {
+		return "", err
+	}
+	var matched *catalogSiteSkillEntry
+	for i := range index.Skills {
+		if index.Skills[i].Name != name {
+			continue
+		}
+		if matched != nil {
+			return "", errors.New("duplicate site skill")
+		}
+		matched = &index.Skills[i]
+	}
+	if matched == nil {
+		return "", errors.New("skill not found in site index")
+	}
+	if index.Schema != "" && matched.Digest != "" {
+		return matched.Digest, nil
+	}
+	_, _, _, revision, err := catalogSiteUsing(ctx, client, root, name)
+	return revision, err
+}
+
+func catalogSiteUsing(ctx context.Context, client *http.Client, root, name string) (map[string][]byte, string, string, string, error) {
+	index, indexURL, err := catalogSiteFetchIndex(ctx, client, root)
+	if err != nil {
+		return nil, "", "", "", err
 	}
 	base, _ := url.Parse(indexURL)
 	var files []catalogArchiveFile
@@ -1242,6 +1286,34 @@ func (d *DriveService) AISkillCatalogReadFile(token, name string) (string, error
 	return string(data), nil
 }
 
+func writeCatalogFiles(root *os.Root, dirName string, files map[string][]byte) error {
+	if err := root.Mkdir(dirName, 0700); err != nil {
+		return err
+	}
+	for name, data := range files {
+		rel := dirName + "/" + name
+		if err := root.MkdirAll(path.Dir(rel), 0700); err != nil {
+			return err
+		}
+		f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return err
+		}
+		n, writeErr := f.Write(data)
+		closeErr := f.Close()
+		if writeErr != nil {
+			return writeErr
+		}
+		if n != len(data) {
+			return io.ErrShortWrite
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
+}
+
 func (d *DriveService) AISkillCatalogInstall(token string) (AISkillsConfig, error) {
 	if application.System.IsServer() {
 		return AISkillsConfig{}, errors.New("local skills are unavailable in server mode")
@@ -1300,30 +1372,9 @@ func (d *DriveService) AISkillCatalogInstall(token string) (AISkillsConfig, erro
 	}
 	defer dir.Close()
 	tmp := ".pkp-skill-" + token
-	if err = root.Mkdir(tmp, 0700); err != nil {
-		return AISkillsConfig{}, err
-	}
 	defer root.RemoveAll(tmp)
-	for name, data := range stage.files {
-		rel := tmp + "/" + name
-		if err = root.MkdirAll(path.Dir(rel), 0700); err != nil {
-			return AISkillsConfig{}, err
-		}
-		f, e := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if e != nil {
-			return AISkillsConfig{}, e
-		}
-		n, e := f.Write(data)
-		closeErr := f.Close()
-		if e != nil {
-			return AISkillsConfig{}, e
-		}
-		if n != len(data) {
-			return AISkillsConfig{}, io.ErrShortWrite
-		}
-		if closeErr != nil {
-			return AISkillsConfig{}, closeErr
-		}
+	if err = writeCatalogFiles(root, tmp, stage.files); err != nil {
+		return AISkillsConfig{}, err
 	}
 	current, err := os.Stat(stage.root)
 	if err != nil || !os.SameFile(current, info) {

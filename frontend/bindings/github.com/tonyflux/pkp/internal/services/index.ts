@@ -47,6 +47,8 @@ export type {
     AISkillCatalogEntry,
     AISkillCatalogPreview,
     AISkillRemovalPreview,
+    AISkillUpdateStatus,
+    AISkillUpgradePreview,
     AISkillsConfig,
     AISubtitleQuota,
     AISubtitleState,
