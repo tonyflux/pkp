@@ -43,6 +43,9 @@ func TestAIExtensionsServerRejectHostAccess(t *testing.T) {
 	if _, err := d.AIReadSkill("private", ""); err == nil {
 		t.Fatal("server mode exposed a host skill")
 	}
+	if _, err := d.AIRunSkillScript("run", "private", "scripts/run.sh", nil); err == nil {
+		t.Fatal("server mode ran a host skill script")
+	}
 	if _, err := d.SetAISkillEnabled("private", true); err == nil {
 		t.Fatal("server mode enabled a host skill")
 	}

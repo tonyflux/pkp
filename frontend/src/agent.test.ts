@@ -211,6 +211,49 @@ describe("runTurn · extensions", () => {
     expect(json.requests[0].outputSchema).toContain(tool.name);
     expect(callExternal).toHaveBeenCalledWith(tool, '{"query":"a"}', undefined);
   });
+
+  it("exposes run_skill_script when provided and routes validated calls", async () => {
+    const chat = fakeChat([
+      reply("", [["run_skill_script", { name: "media", path: "scripts/run.py", args: ["--q", "cats"] }]]),
+      reply("Done"),
+    ]);
+    const readSkill = vi.fn(async () => "instructions");
+    const runSkillScript = vi.fn(async () => '{"exitCode":0,"stdout":"ok"}');
+    const deps = makeDeps({ chat: chat.fn, skills: [{ name: "media", description: "Media" }], readSkill, runSkillScript });
+    const turn = await runTurn(deps, fresh(), "Run", opts());
+    expect(chat.requests[0].system).toContain("run_skill_script");
+    expect(chat.requests[0].system).not.toContain("Scripts cannot be executed.");
+    expect(chat.requests[0].tools.some((item) => item.name === "run_skill_script")).toBe(true);
+    expect(runSkillScript).toHaveBeenCalledWith("media", "scripts/run.py", ["--q", "cats"], undefined);
+    expect(turn.traces[0]).toMatchObject({ tool: "run_skill_script", detail: "media / scripts/run.py", label: t("已运行技能脚本"), state: "done" });
+    expect(chat.requests[1].messages.find((m) => m.role === "tool")?.content).toBe('{"exitCode":0,"stdout":"ok"}');
+  });
+
+  it("rejects invalid run_skill_script inputs and flags truncated script output", async () => {
+    const chat = fakeChat([
+      reply("", [
+        ["run_skill_script", { name: "unknown", path: "scripts/run.py" }],
+        ["run_skill_script", { name: "media", path: "" }],
+        ["run_skill_script", { name: "media", path: "scripts/run.py", args: [123] }],
+        ["run_skill_script", { name: "media", path: "scripts/run.py" }],
+      ]),
+      reply("Done"),
+    ]);
+    const readSkill = vi.fn(async () => "instructions");
+    const runSkillScript = vi.fn(async () => "y".repeat(12005));
+    const turn = await runTurn(makeDeps({ chat: chat.fn, skills: [{ name: "media", description: "Media" }], readSkill, runSkillScript }), fresh(), "Run", opts());
+    expect(runSkillScript).toHaveBeenCalledTimes(1);
+    expect(runSkillScript).toHaveBeenCalledWith("media", "scripts/run.py", [], undefined);
+    expect(turn.traces.map((tr) => tr.state)).toEqual(["failed", "failed", "failed", "done"]);
+    expect(turn.traces[3].label).toBe(t("脚本输出已截断"));
+  });
+
+  it("keeps scripts disabled when runSkillScript is omitted", async () => {
+    const chat = fakeChat([reply("Done")]);
+    await runTurn(makeDeps({ chat: chat.fn, skills: [{ name: "media", description: "Media" }], readSkill: async () => "instructions" }), fresh(), "Hi", opts());
+    expect(chat.requests[0].system).toContain("Scripts cannot be executed.");
+    expect(chat.requests[0].tools.some((item) => item.name === "run_skill_script")).toBe(false);
+  });
 });
 
 describe("runTurn · explicit search presentation", () => {

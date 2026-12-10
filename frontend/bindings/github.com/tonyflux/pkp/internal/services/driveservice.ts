@@ -144,6 +144,14 @@ export function AIRemoveMCPServer(name: string): $CancellablePromise<void> {
     return $Call.ByID(1451916726, name);
 }
 
+/**
+ * AIRunSkillScript executes a script or executable strictly inside an enabled
+ * skill's directory without invoking a shell, returning JSON output.
+ */
+export function AIRunSkillScript(id: string, name: string, scriptPath: string, args: string[] | null): $CancellablePromise<string> {
+    return $Call.ByID(3238007002, id, name, scriptPath, args);
+}
+
 export function AISetMCPEnvironment(name: string, envJSON: string): $CancellablePromise<void> {
     return $Call.ByID(2312988300, name, envJSON);
 }
