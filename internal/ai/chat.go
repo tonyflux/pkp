@@ -83,8 +83,9 @@ func Probe(ctx context.Context, cfg Config) Capabilities {
 		defer wg.Done()
 		_, err := ask([]Tool{probeTool}, false)
 		var e *Error
+		answered := err == nil || (errors.As(err, &e) && e.Kind == KindTruncated)
 		switch {
-		case err == nil:
+		case answered:
 			caps.Tools = CapYes
 		case errors.As(err, &e) && e.Kind == KindNoTools:
 			caps.Tools = CapNo
@@ -94,11 +95,13 @@ func Probe(ctx context.Context, cfg Config) Capabilities {
 		defer wg.Done()
 		streamed, err := ask(nil, true)
 		key := base + "\x00" + cfg.Model
+		var e *Error
+		answered := err == nil || (errors.As(err, &e) && e.Kind == KindTruncated)
 		switch {
-		case err == nil && streamed:
+		case answered && streamed:
 			caps.Stream = CapYes
 			noStream.Delete(key)
-		case err == nil, errors.Is(err, errStreamRefused):
+		case answered, errors.Is(err, errStreamRefused):
 			// A plain JSON answer to a streamed request is as good as a
 			// refusal: the text would only ever arrive in one piece.
 			caps.Stream = CapNo
@@ -330,6 +333,28 @@ func stopOf(length bool, calls int) string {
 		return StopTool
 	}
 	return StopEnd
+}
+
+func isContentFilteredFinish(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "content_filter", "refusal", "safety", "recitation", "prohibited_content", "spii", "blocklist":
+		return true
+	}
+	return false
+}
+
+func (cfg Config) validateChatFinish(out Response, finishReason string) (Response, error) {
+	reason := strings.ToLower(strings.TrimSpace(finishReason))
+	if len(out.ToolCalls) == 0 && isContentFilteredFinish(reason) {
+		return out, cfg.fail(KindRefused, 0, strings.TrimSpace(finishReason))
+	}
+	if len(out.ToolCalls) == 0 && strings.TrimSpace(out.Text) == "" {
+		if reason == "length" || reason == "max_tokens" {
+			return out, cfg.fail(KindTruncated, 0, i18n.T("回答达到输出上限"))
+		}
+		return out, cfg.fail(KindEmpty, 0, i18n.T("模型未返回任何内容"))
+	}
+	return out, nil
 }
 
 // whole hands a chat answer that came in one piece to OnText.

@@ -446,6 +446,17 @@ func TestProbe(t *testing.T) {
 	if got := Probe(context.Background(), Config{Provider: OpenAI, BaseURL: down.URL, Model: "m", APIKey: testKey}); got != (Capabilities{}) {
 		t.Errorf("service down: %+v", got)
 	}
+
+	thinking := newFake(t, func(w http.ResponseWriter, body map[string]any) {
+		if body["stream"] == true {
+			sse(w, `{"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":0}}}`, `{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`, `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"step"}}`, `{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":16}}`, `{"type":"message_stop"}`)
+			return
+		}
+		io.WriteString(w, `{"content":[{"type":"thinking","thinking":"step"}],"stop_reason":"max_tokens","usage":{"input_tokens":5,"output_tokens":16}}`)
+	})
+	if got := Probe(context.Background(), Config{Provider: Anthropic, BaseURL: thinking.URL, Model: "m", APIKey: testKey}); got != (Capabilities{Tools: CapYes, Stream: CapYes}) {
+		t.Errorf("thinking truncated probe: %+v", got)
+	}
 }
 
 // A chat request with a broken turn or tool is refused before sending.
@@ -496,5 +507,92 @@ func TestThinkFilter(t *testing.T) {
 		if got := stripThink(text); got != want {
 			t.Errorf("stripThink(%q) = %q, want %q", text, got, want)
 		}
+	}
+}
+
+func TestChatEmptyAndFilteredResponses(t *testing.T) {
+	cases := []struct {
+		name     string
+		provider Provider
+		stream   bool
+		handler  func(w http.ResponseWriter, body map[string]any)
+		wantKind string
+	}{
+		{
+			name:     "openai non-stream content_filter",
+			provider: OpenAI,
+			handler: func(w http.ResponseWriter, _ map[string]any) {
+				io.WriteString(w, `{"choices":[{"message":{"content":""},"finish_reason":"content_filter"}]}`)
+			},
+			wantKind: KindRefused,
+		},
+		{
+			name:     "openai stream safety filter",
+			provider: OpenAI,
+			stream:   true,
+			handler: func(w http.ResponseWriter, _ map[string]any) {
+				sse(w, `{"choices":[{"delta":{},"finish_reason":"safety"}]}`, `[DONE]`)
+			},
+			wantKind: KindRefused,
+		},
+		{
+			name:     "openai stream think-only empty",
+			provider: OpenAI,
+			stream:   true,
+			handler: func(w http.ResponseWriter, _ map[string]any) {
+				sse(w, `{"choices":[{"delta":{"content":"<think>hidden</think>"},"finish_reason":"stop"}]}`, `[DONE]`)
+			},
+			wantKind: KindEmpty,
+		},
+		{
+			name:     "openai length with empty visible text",
+			provider: OpenAI,
+			handler: func(w http.ResponseWriter, _ map[string]any) {
+				io.WriteString(w, `{"choices":[{"message":{"content":"<think>cut"},"finish_reason":"length"}]}`)
+			},
+			wantKind: KindTruncated,
+		},
+		{
+			name:     "openai uppercase MAX_TOKENS with empty visible text",
+			provider: OpenAI,
+			handler: func(w http.ResponseWriter, _ map[string]any) {
+				io.WriteString(w, `{"choices":[{"message":{"content":""},"finish_reason":"MAX_TOKENS"}]}`)
+			},
+			wantKind: KindTruncated,
+		},
+		{
+			name:     "anthropic refusal",
+			provider: Anthropic,
+			handler: func(w http.ResponseWriter, _ map[string]any) {
+				io.WriteString(w, `{"content":[],"stop_reason":"refusal","usage":{"input_tokens":1,"output_tokens":0}}`)
+			},
+			wantKind: KindRefused,
+		},
+		{
+			name:     "anthropic stream empty end_turn",
+			provider: Anthropic,
+			stream:   true,
+			handler: func(w http.ResponseWriter, _ map[string]any) {
+				sse(w,
+					`{"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":0}}}`,
+					`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":0}}`,
+					`{"type":"message_stop"}`,
+				)
+			},
+			wantKind: KindEmpty,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newFake(t, tc.handler)
+			cfg := Config{Provider: tc.provider, BaseURL: srv.URL, Model: "m", APIKey: testKey}
+			req := chatRequest(Message{Role: RoleUser, Content: "hello"})
+			if tc.stream {
+				req.OnText = func(string) {}
+			}
+			_, err := Complete(context.Background(), cfg, req)
+			asError(t, err, tc.wantKind)
+		})
 	}
 }

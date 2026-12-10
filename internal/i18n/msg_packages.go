@@ -80,15 +80,16 @@ func init() {
 		"工具调用的输入不是 JSON 对象：%s":                 {Hant: "工具呼叫的輸入不是 JSON 物件：%s", En: "The tool call's input isn't a JSON object: %s", Ja: "ツール呼び出しの入力が JSON オブジェクトではありません：%s", Ko: "도구 호출의 입력이 JSON 객체가 아닙니다: %s"},
 		"回答里没有工具调用：%s":                         {Hant: "回答中沒有工具呼叫：%s", En: "The answer has no tool call: %s", Ja: "回答にツール呼び出しがありません：%s", Ko: "답변에 도구 호출이 없습니다: %s"},
 		"（空）":                                  {Hant: "（空）", En: "(empty)", Ja: "（空）", Ko: "(비어 있음)"},
-		"这个地址的回答不像 Anthropic 模型服务：%s":          {Hant: "此位址的回應不像 Anthropic 模型服務：%s", En: "The answer from this URL doesn't look like an Anthropic model service: %s", Ja: "この URL の応答は Anthropic のモデルサービスのものではないようです：%s", Ko: "이 주소의 응답은 Anthropic 모델 서비스로 보이지 않습니다: %s"},
+		"该地址的响应不符合 Anthropic 模型服务格式：%s":          {Hant: "此位址的回應不符合 Anthropic 模型服務格式：%s", En: "The answer from this URL doesn't look like an Anthropic model service: %s", Ja: "この URL の応答は Anthropic のモデルサービスのものではないようです：%s", Ko: "이 주소의 응답은 Anthropic 모델 서비스로 보이지 않습니다: %s"},
 		"工具调用「%s」不合要求":                         {Hant: "工具呼叫「%s」不符合要求", En: "Tool call \"%s\" isn't valid", Ja: "ツール呼び出し「%s」は要件を満たしていません", Ko: "도구 호출 ‘%s’이(가) 요구 사항에 맞지 않습니다"},
 		"工具结果没有对应的调用":                          {Hant: "工具結果沒有對應的呼叫", En: "A tool result has no matching call", Ja: "ツールの結果に対応する呼び出しがありません", Ko: "도구 결과에 대응하는 호출이 없습니다"},
 		"工具名称「%s」不合要求":                         {Hant: "工具名稱「%s」不符合要求", En: "Tool name \"%s\" isn't valid", Ja: "ツール名「%s」は要件を満たしていません", Ko: "도구 이름 ‘%s’이(가) 요구 사항에 맞지 않습니다"},
 		"工具 %s 的参数格式（JSON Schema）不是一个 JSON 对象": {Hant: "工具 %s 的參數格式（JSON Schema）不是一個 JSON 物件", En: "The parameter format (JSON Schema) of tool %s isn't a JSON object", Ja: "ツール %s のパラメータ形式（JSON Schema）が JSON オブジェクトではありません", Ko: "도구 %s의 매개변수 형식(JSON Schema)이 JSON 객체가 아닙니다"},
 		"模型服务的回答中途断开":                          {Hant: "模型服務的回答中途中斷", En: "The model service's answer was cut off", Ja: "モデルサービスの回答が途中で切断されました", Ko: "모델 서비스의 답변이 도중에 끊어졌습니다"},
 		"回答里没有内容：%s":                           {Hant: "回答中沒有內容：%s", En: "The answer has no content: %s", Ja: "回答に内容がありません：%s", Ko: "답변에 내용이 없습니다: %s"},
+		"模型未返回任何内容":                             {Hant: "模型未傳回任何內容", En: "The model returned no content", Ja: "モデルから内容が返されませんでした", Ko: "모델이 아무 내용도 반환하지 않았습니다"},
 		"回答里没有 JSON 对象：%s":                     {Hant: "回答中沒有 JSON 物件：%s", En: "The answer has no JSON object: %s", Ja: "回答に JSON オブジェクトがありません：%s", Ko: "답변에 JSON 객체가 없습니다: %s"},
-		"这个地址的回答不像 OpenAI 兼容的模型服务：%s":          {Hant: "此位址的回應不像 OpenAI 相容的模型服務：%s", En: "The answer from this URL doesn't look like an OpenAI-compatible model service: %s", Ja: "この URL の応答は OpenAI 互換のモデルサービスのものではないようです：%s", Ko: "이 주소의 응답은 OpenAI 호환 모델 서비스로 보이지 않습니다: %s"},
+		"该地址的响应不符合 OpenAI 兼容服务格式：%s":          {Hant: "此位址的回應不符合 OpenAI 相容服務格式：%s", En: "The answer from this URL doesn't look like an OpenAI-compatible model service: %s", Ja: "この URL の応答は OpenAI 互換のモデルサービスのものではないようです：%s", Ko: "이 주소의 응답은 OpenAI 호환 모델 서비스로 보이지 않습니다: %s"},
 
 		// tmdb
 		"请求超时":                  {Hant: "請求逾時", En: "Request timed out", Ja: "リクエストがタイムアウトしました", Ko: "요청 시간이 초과되었습니다"},

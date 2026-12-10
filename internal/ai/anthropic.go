@@ -268,6 +268,11 @@ func chatAnthropic(ctx context.Context, cfg Config, base string, req Request, st
 	}
 	out.Text = text.String()
 	out.Stop = stopOf(answer.StopReason == "max_tokens", len(out.ToolCalls))
+	var errValidate error
+	out, errValidate = cfg.validateChatFinish(out, answer.StopReason)
+	if errValidate != nil {
+		return out, false, errValidate
+	}
 	whole(req, out)
 	return out, false, nil
 }
@@ -360,7 +365,7 @@ func (cfg Config) anthropicStream(ctx context.Context, resp *http.Response, req 
 	}
 	out.Text = text.String()
 	out.Stop = stopOf(stopReason == "max_tokens", len(out.ToolCalls))
-	return out, nil
+	return cfg.validateChatFinish(out, stopReason)
 }
 
 func testAnthropic(ctx context.Context, cfg Config, base string) error {
@@ -378,7 +383,7 @@ func testAnthropic(ctx context.Context, cfg Config, base string) error {
 	}
 	var answer anthropicResponse
 	if json.Unmarshal(data, &answer) != nil || answer.Type != "message" {
-		return cfg.fail(KindServer, status, i18n.F("这个地址的回答不像 Anthropic 模型服务：%s", data))
+		return cfg.fail(KindServer, status, i18n.F("该地址的响应不符合 Anthropic 模型服务格式：%s", data))
 	}
 	return nil
 }

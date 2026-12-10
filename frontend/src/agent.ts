@@ -390,7 +390,8 @@ export function indexBlocked(turn: Pick<Turn, "traces">): boolean {
  * the user acted on (every plan-like card still a draft).
  */
 export function retryable(t: Turn): boolean {
-  return (t.stop === "error" || (t.stop === "end" && indexBlocked(t))) && t.cards.every((c) => c.state === "draft" || c.kind === "files" || c.kind === "stats" || c.kind === "resources");
+  const emptyLegacy = t.stop === "end" && !t.text.trim() && !t.cards.length && !t.traces.length;
+  return (t.stop === "error" || (t.stop === "end" && indexBlocked(t)) || emptyLegacy) && t.cards.every((c) => c.state === "draft" || c.kind === "files" || c.kind === "stats" || c.kind === "resources");
 }
 
 /* ---------------- tools ---------------- */
@@ -1913,7 +1914,12 @@ export async function runTurn(deps: AgentDeps, state: ConversationState, userTex
       publish();
       const calls = reply.toolCalls ?? [];
       chatMessages.push({ role: "assistant", content: reply.text, toolCalls: calls, toolCallId: "" });
-      if (!calls.length) return finish(reply.stop === "length" ? "length" : "end", reply.stop === "length" ? t("回答超出长度，已截断。") : "");
+      if (!calls.length) {
+        if (!turn.text.trim() && !turn.cards.length) {
+          return finish("error", "", t("模型未返回任何内容，请点击重试或换个问法。"));
+        }
+        return finish(reply.stop === "length" ? "length" : "end", reply.stop === "length" ? t("回答超出长度，已截断。") : "");
+      }
       for (const [i, c] of calls.entries()) {
         // Every call gets an answer, or the next request is malformed for the provider.
         const result =

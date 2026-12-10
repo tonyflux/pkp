@@ -642,6 +642,8 @@ func (d *DriveService) aiFailure(err error) error {
 		return i18n.New("模型输出不完整（达到输出上限）")
 	case ai.KindInvalid:
 		return i18n.Errorf("模型没有按要求的格式回答：%s", e.Message)
+	case ai.KindEmpty:
+		return i18n.New("模型未返回任何内容，请稍后重试")
 	case ai.KindNoTools:
 		return errAINoTools
 	case ai.KindRefused:

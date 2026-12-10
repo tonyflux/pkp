@@ -84,6 +84,7 @@ const (
 	KindConfig      = "config"      // the connection or request is incomplete
 	KindNoTools     = "notools"     // the service refused a chat request's tools
 	KindRefused     = "refused"     // the service's content check turned the request down
+	KindEmpty       = "empty"       // the model returned neither text nor tool calls
 )
 
 // The roles of Message.

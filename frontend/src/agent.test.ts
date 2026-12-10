@@ -567,6 +567,16 @@ describe("indexBlocked and retryable", () => {
     expect(retryable(turn)).toBe(false);
     expect(retryable({ ...turn, stop: "error" })).toBe(false);
   });
+
+  it("turns empty no-tool replies into retryable errors and keeps legacy empty turns retryable", async () => {
+    const chat = fakeChat([reply("")]);
+    const deps = makeDeps({ chat: chat.fn });
+    const turn = await runTurn(deps, fresh(), "找一部电影", opts());
+    expect(turn.stop).toBe("error");
+    expect(turn.error).toContain("模型未返回任何内容");
+    expect(retryable(turn)).toBe(true);
+    expect(retryable({ ...turn, stop: "end", error: "" })).toBe(true);
+  });
 });
 
 describe("runTurn · limits", () => {

@@ -328,6 +328,10 @@ func chatOpenAI(ctx context.Context, cfg Config, base string, req Request, strea
 		out.ToolCalls = append(out.ToolCalls, call)
 	}
 	out.Stop = stopOf(choice.FinishReason == "length", len(out.ToolCalls))
+	out, err = cfg.validateChatFinish(out, choice.FinishReason)
+	if err != nil {
+		return out, false, err
+	}
 	whole(req, out)
 	return out, false, nil
 }
@@ -424,7 +428,7 @@ func (cfg Config) openAIStream(ctx context.Context, resp *http.Response, req Req
 	}
 	out.Text = text.String()
 	out.Stop = stopOf(finish == "length", len(out.ToolCalls))
-	return out, nil
+	return cfg.validateChatFinish(out, finish)
 }
 
 // callID is the call's id, or one made up for a service that gives none
@@ -451,7 +455,7 @@ func testOpenAI(ctx context.Context, cfg Config, base string) error {
 	}
 	var answer openAIResponse
 	if json.Unmarshal(data, &answer) != nil || len(answer.Choices) == 0 {
-		return cfg.fail(KindServer, status, i18n.F("这个地址的回答不像 OpenAI 兼容的模型服务：%s", data))
+		return cfg.fail(KindServer, status, i18n.F("该地址的响应不符合 OpenAI 兼容服务格式：%s", data))
 	}
 	return nil
 }

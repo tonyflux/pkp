@@ -31,6 +31,7 @@ func init() {
 		"模型服务返回错误（HTTP %d）：%s":       {Hant: "模型服務傳回錯誤（HTTP %d）：%s", En: "The model service returned an error (HTTP %d): %s", Ja: "モデルサービスがエラーを返しました（HTTP %d）：%s", Ko: "모델 서비스가 오류를 반환했습니다(HTTP %d): %s"},
 		"模型输出不完整（达到输出上限）":            {Hant: "模型輸出不完整（達到輸出上限）", En: "The model's output is incomplete (output limit reached)", Ja: "モデルの出力が不完全です（出力上限に達しました）", Ko: "모델 출력이 불완전합니다(출력 한도 도달)"},
 		"模型没有按要求的格式回答：%s":            {Hant: "模型沒有依要求的格式回答：%s", En: "The model didn't answer in the required format: %s", Ja: "モデルが指定の形式で回答しませんでした：%s", Ko: "모델이 요구된 형식으로 답하지 않았습니다: %s"},
+		"模型未返回任何内容，请稍后重试":             {Hant: "模型未傳回任何內容，請稍後重試", En: "The model returned no content. Please try again later", Ja: "モデルから内容が返されませんでした。しばらくしてから再試行してください", Ko: "모델이 아무 내용도 반환하지 않았습니다. 잠시 후 다시 시도하세요"},
 
 		// AI search
 		"本地索引还在建立，完成后才能查找":       {Hant: "本機索引仍在建立，完成後才能搜尋", En: "The local index is still being built; search once it's done", Ja: "ローカルインデックスを作成中です。完了後に検索できます", Ko: "로컬 인덱스를 만드는 중입니다. 완료된 후 검색할 수 있습니다"},
