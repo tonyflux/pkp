@@ -69,6 +69,7 @@ import {
   askAssistant,
   setAssistantScope,
   organizeAssistantResults,
+  cleanAssistantResults,
   cleanupAssistantResults,
   planCleanupEntries,
   planBackTo,
@@ -108,6 +109,9 @@ import {
   submitComposer,
   runCard,
   stopAssistantOperation,
+  setAssistantAutonomy,
+  approvePlanCardInline,
+  undoRecordById,
   cloudAdd,
   shares,
   openShares,
@@ -119,10 +123,17 @@ import {
   player,
   viewer,
   closeViewer,
+  clearExtensionConsent,
+  cleanArrivalTitles,
+  setAIConsent,
+  openPlanDrawer,
+  openCopilotFullPage,
+  summarizeViewerDocument,
+  viewerCopilot,
   type AskScope,
 } from "./store";
 import { emptyQuery } from "./searchquery";
-import type { CardRow, OperationAction, OperationCard } from "./agent";
+import type { CardRow, OperationAction, OperationCard, PlanCard } from "./agent";
 import { conversationBody, type ConversationView } from "./assistantcore";
 
 /* ---------------- the drive ---------------- */
@@ -324,9 +335,11 @@ const defaultAnswers = new Map(backend.answers);
 afterEach(() => {
   backend.answers.clear();
   for (const [name, fn] of defaultAnswers) backend.answers.set(name, fn);
+  clearExtensionConsent();
 });
 
 beforeEach(async () => {
+  clearExtensionConsent();
   nativePicker.open.mockReset();
   nativePicker.open.mockResolvedValue(null);
   consent.a = { metadata: false, content: false };
@@ -506,6 +519,32 @@ describe("AI assistant · Scope and execution set", () => {
     expect(callsOf("Organize")).toHaveLength(0);
   });
 
+  it("previews only changed displayed filenames without invoking a model or writing", async () => {
+    const image = entry("image", "HD - 海报 #promo.jpg", "dl");
+    const clean = entry("clean", "IMG_2024.jpg", "dl");
+    const rows = [image, clean, image].map((e) => ({ id: e.id, name: e.name, folder: false, path: "待分类", size: e.size, modified: e.modifiedTime, played: "" }));
+    answer("FileDetail", (id: string) => [image, clean].find((e) => e.id === id));
+    answer("PlanTree", () => [inbox0, image, clean]);
+    await cleanAssistantResults(rows);
+    await settle();
+    expect(assistant.plan!.changes.map((change) => [change.item.id, change.name, change.op])).toEqual([["image", "海报.jpg", "move"]]);
+    expect(assistant.plan!.basis).toContain("确认后才会改名");
+    expect(modelCalls()).toBe(0);
+    expect(callsOf("Organize")).toHaveLength(0);
+  });
+
+  it("refuses filename cleanup when a displayed file changed", async () => {
+    const file = entry("image", "HD - 海报.jpg", "dl");
+    const row: CardRow = { id: file.id, name: file.name, folder: false, path: "待分类", size: file.size, modified: file.modifiedTime, played: "" };
+    answer("FileDetail", () => ({ ...file, name: "Changed.jpg" }));
+    await cleanAssistantResults([row]);
+    await settle();
+    expect(assistant.plan).toBeNull();
+    expect(assistant.notice).toContain("操作对象已变化");
+    expect(callsOf("PlanTree")).toHaveLength(0);
+    expect(callsOf("Organize")).toHaveLength(0);
+  });
+
   it.each([
     { label: "files", entries: [series[0], clips[0], series[0]], ids: ["s1", "c1"] },
     { label: "a folder without expanding its children", entries: [inbox0, inbox0], ids: ["dl"] },
@@ -638,7 +677,7 @@ describe("AI assistant · Per-turn authorization", () => {
     expect(assistant.conversation?.turns.at(-1)?.text).toBe("done");
   });
 
-  it("remembers extension consent within the same conversation until extensions, model, or conversation change", async () => {
+  it("remembers extension consent across conversations until extensions, model, or settings consent change", async () => {
     let revision = "rev-1";
     const makeTool = () => ({ name: "mcp_demo_lookup", server: "demo", tool: "lookup", description: "Lookup", schema: '{"type":"object"}', revision });
     backend.answers.set("AIMCPServers", () => [{ name: "demo", enabled: true, transport: "http" }]);
@@ -651,7 +690,7 @@ describe("AI assistant · Per-turn authorization", () => {
     expect(assistant.consent?.extensions).toBe(true);
     answerConsent(true, true);
     await settle();
-    expect(callsOf("SetAIConsent")).toHaveLength(0);
+    expect(callsOf("SetAIConsent")).toEqual([{ name: "SetAIConsent", args: ["a", "metadata", true] }]);
     expect(assistant.externalApproval).toEqual({ server: "demo", tool: "lookup", arguments: '{"query":"first"}' });
     answerExternalTool(true);
     await settle();
@@ -684,10 +723,18 @@ describe("AI assistant · Per-turn authorization", () => {
     answerConsent(true, true);
     await settle();
 
-    // Starting a new conversation requires fresh consent.
+    // Starting a new conversation with unchanged extensions & model preserves consent.
     newConversation();
     chatScript = [() => reply("new-chat-done")];
     await say("turn 5");
+    expect(consentSheets).toBe(3);
+    expect(assistant.consent).toBeNull();
+    expect(assistant.conversation?.turns.at(-1)?.text).toBe("new-chat-done");
+
+    // Revoking metadata consent in Settings invalidates remembered extension consent and prompts again.
+    await setAIConsent("a", "metadata", false);
+    chatScript = [() => reply("after-revoke-done")];
+    await say("turn 6");
     expect(consentSheets).toBe(4);
     answerConsent(false, false);
     await settle();
@@ -705,6 +752,59 @@ describe("AI assistant · Per-turn authorization", () => {
     await settle();
     expect(assistant.externalApproval).toBeNull();
     expect(callsOf("AICallMCPTool")).toHaveLength(0);
+  });
+
+  it("requires explicit approval before running a skill script and passes output to model", async () => {
+    backend.answers.set("AISkillsSettings", () => ({ path: "/skills", skills: [{ name: "video-search", description: "Search", enabled: true }], problems: [] }));
+    backend.answers.set("AIRunSkillScript", () => '{"exitCode":0,"stdout":"magnet:?xt=urn:btih:123"}');
+    chatScript = [
+      () => reply("", [{ name: "run_skill_script", arguments: { name: "video-search", path: "scripts/btsearch.py", args: ["query"] } }]),
+      () => reply("Found magnet"),
+    ];
+    await say("search");
+    expect(assistant.consent?.extensions).toBe(true);
+    answerConsent(true, false);
+    await settle();
+    expect(assistant.externalApproval).toEqual({
+      kind: "skill",
+      server: "video-search",
+      tool: "scripts/btsearch.py",
+      arguments: '["query"]',
+      args: ["query"],
+    });
+    expect(callsOf("AIRunSkillScript")).toHaveLength(0);
+    answerExternalTool(true);
+    await settle();
+    expect(callsOf("AIRunSkillScript")).toHaveLength(1);
+    expect(callsOf("AIRunSkillScript")[0].args.slice(1)).toEqual(["video-search", "scripts/btsearch.py", ["query"]]);
+    expect(assistant.conversation?.turns.at(-1)?.text).toBe("Found magnet");
+  });
+
+  it("does not run a rejected or cancelled skill script", async () => {
+    backend.answers.set("AISkillsSettings", () => ({ path: "/skills", skills: [{ name: "video-search", description: "Search", enabled: true }], problems: [] }));
+    chatScript = [
+      () => reply("", [{ name: "run_skill_script", arguments: { name: "video-search", path: "scripts/btsearch.py", args: ["q"] } }]),
+      () => reply("rejected"),
+    ];
+    await say("search");
+    answerConsent(true, false);
+    await settle();
+    answerExternalTool(false);
+    await settle();
+    expect(assistant.externalApproval).toBeNull();
+    expect(callsOf("AIRunSkillScript")).toHaveLength(0);
+
+    chatScript = [
+      () => reply("", [{ name: "run_skill_script", arguments: { name: "video-search", path: "scripts/btsearch.py", args: ["q"] } }]),
+    ];
+    await say("search again");
+    answerConsent(true, false);
+    await settle();
+    expect(assistant.externalApproval?.kind).toBe("skill");
+    cancelAssistantTask();
+    await settle();
+    expect(assistant.externalApproval).toBeNull();
+    expect(callsOf("AIRunSkillScript")).toHaveLength(0);
   });
 
   it("requires explicit recovery before continuing without a failed server", async () => {
@@ -770,7 +870,7 @@ describe("AI assistant · Per-turn authorization", () => {
     expect(assistant.conversation!.turns.at(-1)!.extensionSelection?.skills).toEqual([]);
   });
 
-  it("keeps exclusions through connect and uses fresh selection on the next turn", async () => {
+  it("keeps exclusions through connect and across turns until a new conversation", async () => {
     aiSettings.value = { ...settings, configured: false };
     answer("AISkillsSettings", () => ({ path: "", skills: [{ name: "included-skill", description: "yes", enabled: true }, { name: "excluded-skill", description: "no", enabled: true }], problems: [] }));
     answer("AIMCPServers", () => [{ name: "included", enabled: true, transport: "http" }, { name: "excluded", enabled: true, transport: "http" }]);
@@ -787,21 +887,31 @@ describe("AI assistant · Per-turn authorization", () => {
     expect(await connecting).toBe(true);
     expect(modelBodies()).toContain("included-skill");
     expect(modelBodies()).not.toContain("excluded-skill");
-    expect(assistant.extensionSelection).toBeNull();
+    expect(assistant.extensionSelection).toEqual({ skills: ["included-skill"], servers: ["included"] });
+
+    // Next turn in the same conversation keeps the custom selection.
     await say("next turn");
-    expect(callsOf("AIMCPServerTools").map((call) => call.args[1])).toEqual(["included", "included", "excluded"]);
+    expect(callsOf("AIMCPServerTools").map((call) => call.args[1])).toEqual(["included", "included"]);
+    answerConsent(true, false);
+    await settle();
+    expect(modelBodies()).not.toContain("excluded-skill");
+
+    // Starting a new conversation clears custom selection and uses all enabled extensions.
+    newConversation();
+    await say("fresh conversation");
+    expect(callsOf("AIMCPServerTools").map((call) => call.args[1])).toEqual(["included", "included", "included", "excluded"]);
     answerConsent(true, false);
     await settle();
     expect(modelBodies()).toContain("excluded-skill");
   });
 
-  it("does not connect excluded servers and resets the selection after sending", async () => {
+  it("does not connect excluded servers and preserves the custom selection in the same conversation", async () => {
     backend.answers.set("AIMCPServers", () => [{ name: "excluded", enabled: true, transport: "http" }, { name: "included", enabled: true, transport: "http" }]);
     backend.answers.set("AIMCPServerTools", () => []);
     assistant.extensionSelection = { skills: [], servers: ["included"] };
     await say("hello");
     expect(callsOf("AIMCPServerTools").map((call) => call.args[1])).toEqual(["included"]);
-    expect(assistant.extensionSelection).toBeNull();
+    expect(assistant.extensionSelection).toEqual({ skills: [], servers: ["included"] });
     answerConsent(true, false);
     await settle();
   });
@@ -865,7 +975,7 @@ describe("AI assistant · Per-turn authorization", () => {
 
   it("sends nothing before Send, and nothing at all after Do not send", async () => {
     await say("待分类里都有什么？");
-    expect(assistant.consent?.title).toBe("这一轮，要把哪些信息发给模型？");
+    expect(assistant.consent?.title).toBe("确认本轮发送给模型的内容");
     expect(assistant.consent?.to).toBe("发送给 DeepSeek · deepseek-chat");
     expect(modelCalls()).toBe(0);
 
@@ -972,7 +1082,7 @@ describe("AI assistant · Retry", () => {
     await settle();
     expect(modelBodies()).not.toContain("excluded-skill");
     expect(assistant.conversation!.turns.at(-1)!.extensionSelection).toEqual({ skills: ["kept-skill"], servers: ["kept"] });
-    expect(assistant.extensionSelection).toBeNull();
+    expect(assistant.extensionSelection).toEqual({ skills: ["excluded-skill"], servers: ["excluded"] });
   });
 
   it("offers Retry on a failed turn and asks the same words again in its place", async () => {
@@ -2322,5 +2432,384 @@ describe("AI assistant · Confirmed cloud operations", () => {
     await runCard(turn.id, card.id);
     expect(paused).toBe(true);
     expect(card.state).toBe("done");
+  });
+});
+
+describe("AI assistant · Autonomy modes, inline AffectUI execution & rule plans", () => {
+  it("runs completely locally with zero model calls when autonomy is 'local'", async () => {
+    drive.indexProgress = { ready: true } as NonNullable<typeof drive.indexProgress>;
+    setAssistantAutonomy("local");
+    answer("SearchIndex", () => ({
+      hits: [entry("f1", "Blackwell_Keynote.mp4", "")],
+      total: 1,
+      aggregate: [],
+      under: "",
+      underMissing: false,
+    }));
+    await say("找一下 Blackwell");
+    await settle();
+    expect(modelCalls()).toBe(0);
+    expect(assistant.consent).toBeNull();
+    const turn = assistant.conversation!.turns.at(-1)!;
+    expect(turn.stop).toBe("end");
+    expect(turn.cards.some((c) => c.kind === "files" && c.rows.length === 1)).toBe(true);
+    setAssistantAutonomy("careful");
+  });
+
+  it("executes a draft PlanCard inline and supports immediate inline undo", async () => {
+    drive.indexProgress = { ready: true } as NonNullable<typeof drive.indexProgress>;
+    setAssistantAutonomy("careful");
+    const dirtyFile = entry("f-tw1", "HD - 黄仁勋演讲 ⬇️ 先码住，慢慢看.mp4", "");
+    answer("SearchIndex", () => ({ hits: [dirtyFile], total: 1, aggregate: [], under: "", underMissing: false }));
+    answer("PlanTree", () => [dirtyFile]);
+    answer("Organize", (_account: string, req: OrganizeRequest): OrganizeRecord => ({
+      id: "rec-inline-1",
+      scope: "",
+      task: req.task,
+      items: (req.changes ?? []).map((c) => ({ fileId: c.fileId, name: c.newName ?? "", toPath: "", op: "rename", done: true, error: "" })),
+      created: [],
+      finished: true,
+      stopped: false,
+      undo: { available: true, done: 0, undoneAt: "" },
+    } as unknown as OrganizeRecord));
+    answer("UndoOrganize", () => ({
+      id: "rec-inline-1",
+      items: [{ fileId: "f-tw1", done: true, error: "" }],
+      created: [],
+      finished: true,
+      stopped: false,
+      undo: { available: false, done: 1, undoneAt: "2026-12-07T10:01:00Z" },
+    }));
+
+    chatScript = [
+      () => reply("", [{ name: "search_files", arguments: { keywords: ["黄仁勋"] } }]),
+      () => reply("", [{ name: "propose_changes", arguments: { title: "清洗标题", items: [{ handle: "f1", name: "黄仁勋演讲.mp4" }] } }]),
+      () => reply("请确认修改。"),
+    ];
+    await say("清洗黄仁勋视频标题");
+    answerConsent(true, false);
+    await settle();
+    const turn = assistant.conversation!.turns.at(-1)!;
+    const planCard = turn.cards.find((c): c is PlanCard => c.kind === "plan")!;
+    expect(planCard.state).toBe("draft");
+
+    await approvePlanCardInline(turn.id, planCard.id);
+    const doneCard = turn.cards.find((c): c is PlanCard => c.id === planCard.id)!;
+    expect(doneCard.state).toBe("done");
+    expect(doneCard.recordId).toBe("rec-inline-1");
+
+    await undoRecordById("rec-inline-1");
+    expect(callsOf("UndoOrganize")).toHaveLength(1);
+    const undoneCard = turn.cards.find((c): c is PlanCard => c.id === planCard.id)!;
+    expect(undoneCard.state).toBe("undone");
+  });
+
+  it("generates a rule-driven batch PlanCard via propose_rule_changes", async () => {
+    drive.indexProgress = { ready: true } as NonNullable<typeof drive.indexProgress>;
+    setAssistantAutonomy("careful");
+    const dirty1 = entry("f-r1", "HD - 公开课 ⬇️ 先码住，慢慢看.mp4", "");
+    answer("SearchIndex", () => ({ hits: [dirty1], total: 1, aggregate: [], under: "", underMissing: false }));
+    answer("PlanTree", () => [dirty1]);
+    chatScript = [
+      () => reply("", [{ name: "propose_rule_changes", arguments: { title: "清洗公开课", keywords: ["公开课"], stripBoilerplate: true, targetPath: "学习资料", trash: false } }]),
+      () => reply("已生成规则清洗方案。"),
+    ];
+    await say("把公开课清洗并归类到学习资料");
+    answerConsent(true, false);
+    await settle();
+    const turn = assistant.conversation!.turns.at(-1)!;
+    const card = turn.cards.find((c): c is PlanCard => c.kind === "plan")!;
+    expect(card.counts.changes).toBe(1);
+    expect(card.sample?.to).toContain("公开课.mp4");
+  });
+
+  it("cleans folder arrivals, reports info when already clean, and settles matching arrivals after chat organize", async () => {
+    drive.indexProgress = { ready: true } as NonNullable<typeof drive.indexProgress>;
+    const folderArrival = {
+      id: "arr-folder",
+      account: "a",
+      name: "Twitter 합집",
+      fileId: "dir-1",
+      parentId: "",
+      savedTo: "My Twitter",
+      source: "cloud",
+      completedAt: "2026-12-10T00:00:00Z",
+      state: "new",
+      recordId: "",
+      hasSuggestions: true,
+    } as Arrival;
+    const childFile = entry("f-arr-1", "HD - 黄仁勋听证会 ⬇️ 先码住，慢慢看。我们一起看看老黄的智慧。.mp4", "dir-1");
+    const folderEntry = entry("dir-1", folderArrival.name, "", true);
+    arrivals = [folderArrival];
+    await loadInbox("a");
+    answer("PlanTree", () => [folderEntry, childFile]);
+
+    await cleanArrivalTitles([folderArrival]);
+    expect(assistant.screen).toBe("plan");
+    expect(assistant.plan?.changes).toHaveLength(1);
+    expect(assistant.plan?.changes[0].name).toBe("黄仁勋听证会.mp4");
+
+    // Clean entries show a calm info notice rather than a red error and stay on home.
+    assistantHome();
+    const cleanFile = entry("f-clean-1", "黄仁勋听证会.mp4", "");
+    const cleanArrival: Arrival = { ...folderArrival, id: "arr-clean", fileId: "f-clean-1", name: cleanFile.name };
+    arrivals = [cleanArrival];
+    await loadInbox("a");
+    answer("PlanTree", () => [cleanFile]);
+    await cleanArrivalTitles([cleanArrival]);
+    expect(assistant.screen).toBe("home");
+    expect(assistant.notice).toBe("所选文件名称已经较规范，无需清洗");
+    expect(assistant.noticeTone).toBe("info");
+
+    // Chat plan execution settles matching inbox arrivals even when plan.arrivals is empty.
+    consent.a.metadata = true;
+    accounts.list.find((a) => a.id === "a")!.aiConsent = true;
+    setAssistantAutonomy("smooth");
+    const searchFile = entry("f-chat-1", "HD - 访谈 ⬇️ 先码住，慢慢看.mp4", "");
+    const chatArrival: Arrival = { ...folderArrival, id: "arr-chat", fileId: searchFile.id, name: searchFile.name };
+    arrivals = [chatArrival];
+    await loadInbox("a");
+    answer("SearchIndex", () => ({ hits: [searchFile], total: 1, aggregate: [], under: "", underMissing: false }));
+    answer("PlanTree", () => [searchFile]);
+    answer("Organize", (_account: string, req: OrganizeRequest) => ({
+      id: "rec-chat-1",
+      task: req.task,
+      items: (req.changes ?? []).map((c) => ({ fileId: c.fileId, name: c.newName ?? "", toPath: "", op: "rename", done: true, error: "" })),
+      created: [],
+      finished: true,
+      stopped: false,
+      undo: { available: true, done: 0, undoneAt: "" },
+    } as unknown as OrganizeRecord));
+    chatScript = [
+      () => reply("", [{ name: "search_files", arguments: { keywords: ["访谈"] } }]),
+      () => reply("", [{ name: "propose_changes", arguments: { title: "清洗标题", items: [{ handle: "f1", name: "访谈.mp4" }] } }]),
+      () => reply("请确认。"),
+    ];
+    await say("帮我清洗这个访谈标题");
+    await settle();
+    const turn = assistant.conversation!.turns.at(-1)!;
+    const planCard = turn.cards.find((c): c is PlanCard => c.kind === "plan")!;
+    await approvePlanCardInline(turn.id, planCard.id);
+    expect(callsOf("SetArrival").some((c) => c.args[1] === "arr-chat" && c.args[2] === "organized" && c.args[3] === "rec-chat-1")).toBe(true);
+    setAssistantAutonomy("careful");
+  });
+
+  it("skips consent and high-risk approvals when autonomy is 'auto'", async () => {
+    drive.indexProgress = { ready: true } as NonNullable<typeof drive.indexProgress>;
+    setAssistantAutonomy("auto");
+    try {
+      const f = entry("f-auto-1", "Movie.mp4", "");
+      backend.answers.set("AISkillsSettings", () => ({ path: "/skills", skills: [{ name: "video-search", description: "Search", enabled: true }], problems: [] }));
+      backend.answers.set("AIRunSkillScript", () => '{"exitCode":0,"stdout":"ok"}');
+      answer("SearchIndex", () => ({ hits: [f], total: 1, aggregate: [], under: "", underMissing: false }));
+      answer("FileDetail", () => f);
+      answer("AssistantOperate", (_account: string, req: { ids: string[] }) => ({
+        results: req.ids.map((id) => ({ id, name: f.name, error: "" })),
+      }));
+      chatScript = [
+        () => reply("", [
+          { name: "run_skill_script", arguments: { name: "video-search", path: "scripts/btsearch.py", args: ["q"] } },
+          { name: "search_files", arguments: { keywords: ["Movie"] } },
+        ]),
+        () => reply("", [{ name: "propose_operation", arguments: { action: "star", handles: ["f1"] } }]),
+        () => reply("All done."),
+      ];
+      await say("search and star");
+      await settle();
+      expect(consentSheets).toBe(0);
+      expect(assistant.externalApproval).toBeNull();
+      expect(callsOf("AIRunSkillScript")).toHaveLength(1);
+      expect(callsOf("AssistantOperate")).toHaveLength(1);
+      const turn = assistant.conversation!.turns.at(-1)!;
+      expect(turn.cards.find((c) => c.kind === "operation")?.state).toBe("done");
+    } finally {
+      setAssistantAutonomy("careful");
+    }
+  });
+
+  it("isolates localOnlyTurn conversations across accounts, preserves search_all_accounts row account, closes copilot on openPlanDrawer, and routes subtitle summaries", async () => {
+    drive.indexProgress = { ready: true } as NonNullable<typeof drive.indexProgress>;
+    answer("SearchIndex", (account: string) => ({
+      hits: [entry(`f-${account}`, `Blackwell_${account}.mp4`, "p1")],
+      total: 1,
+      aggregate: [],
+      under: "",
+      underMissing: false,
+    }));
+
+    // 1. localOnlyTurn creates a fresh conversation when active account changes.
+    setAssistantAutonomy("local");
+    try {
+      await say("查找电影");
+      const convA = assistant.conversation!;
+      expect(convA.turns).toHaveLength(1);
+      drive.status = statusOf("b");
+      await settle();
+      await say("查找电影");
+      const convB = assistant.conversation!;
+      expect(convB.id).not.toBe(convA.id);
+      expect(convA.turns).toHaveLength(1);
+      expect(convB.turns).toHaveLength(1);
+      expect(assistant.account).toBe("b");
+    } finally {
+      drive.status = statusOf("a");
+      setAssistantAutonomy("careful");
+      await settle();
+    }
+
+    // 2. search_all_accounts attaches each item's owning account to CardRow.
+    assistantHome();
+    consent.a.metadata = true;
+    accounts.list.find((a) => a.id === "a")!.aiConsent = true;
+    answer("ListAllAccounts", () => ({
+      entries: [
+        { account: "a", entry: entry("f-a", "Blackwell_a.mp4", "p1") },
+        { account: "b", entry: entry("f-b", "Blackwell_b.mp4", "p1") },
+      ],
+      total: 2,
+    }));
+    chatScript = [
+      () => reply("", [{ name: "search_all_accounts", arguments: { keywords: ["Blackwell"], category: "video", limit: 10 } }]),
+      () => reply("Found across accounts."),
+    ];
+    await say("全账号搜 Blackwell");
+    await settle();
+    const multiTurn = assistant.conversation!.turns.at(-1)!;
+    const filesCard = multiTurn.cards.find((c) => c.kind === "files");
+    expect(filesCard?.kind === "files" ? filesCard.rows.map((r) => r.account).sort() : []).toEqual(["a", "b"]);
+
+    // 3. openPlanDrawer closes Copilot drawer and navigates to assistant view.
+    answer("PlanTree", () => [series[0]]);
+    chatScript = [
+      () => reply("", [{ name: "propose_changes", arguments: { title: "整理", items: [{ handle: "f1", name: "Show S01E01.mkv" }] } }]),
+      () => reply("Ready."),
+    ];
+    await say("重命名刚才文件");
+    await settle();
+    const planTurn = assistant.conversation!.turns.at(-1)!;
+    const planCard = planTurn.cards.find((c): c is PlanCard => c.kind === "plan")!;
+    ui.route = "files";
+    ui.copilotOpen = true;
+    try {
+      await openPlanDrawer(planCard.id);
+      expect(assistant.planDrawer).toBe(true);
+      expect(ui.copilotOpen).toBe(false);
+      expect(ui.route).toBe("assistant");
+    } finally {
+      assistant.planDrawer = false;
+      ui.copilotOpen = false;
+      ui.route = "assistant";
+    }
+  });
+
+  it("enforces smooth L1 consent, local plan guards, search_all_accounts privacy, viewer copilot gating, and live openCopilotFullPage", async () => {
+    drive.indexProgress = { ready: true } as NonNullable<typeof drive.indexProgress>;
+    consent.a.metadata = false;
+    consent.a.content = false;
+    consent.b = { metadata: false, content: false };
+    accounts.list.find((a) => a.id === "a")!.aiConsent = false;
+    accounts.list.find((a) => a.id === "a")!.aiContentConsent = false;
+    accounts.list.find((a) => a.id === "b")!.aiConsent = false;
+
+    // 1. "smooth" still asks L1 metadata consent when aiConsent is false.
+    setAssistantAutonomy("smooth");
+    chatScript = [() => reply("Smooth consented.")];
+    try {
+      await say("检查连接");
+      await settle();
+      expect(consentSheets).toBe(1);
+      await vi.waitFor(() => expect(assistant.consent).not.toBeNull());
+      answerConsent(false, false);
+      await settle();
+      assistantHome();
+    } finally {
+      setAssistantAutonomy("careful");
+    }
+
+    // 2. "local" blocks identifyRemaining() and reviewPlan() with zero model calls.
+    await organizeFolder([{ id: "dl", name: "待分类" }]);
+    expect(assistant.plan?.low.length).toBeGreaterThan(0);
+    setAssistantAutonomy("local");
+    try {
+      const beforeChats = callsOf("AIChat").length;
+      const beforeCompletes = callsOf("AIComplete").length;
+      await identifyRemaining();
+      await reviewPlan();
+      expect(callsOf("AIChat")).toHaveLength(beforeChats);
+      expect(callsOf("AIComplete")).toHaveLength(beforeCompletes);
+      expect(assistant.notice).toContain("仅本地");
+    } finally {
+      setAssistantAutonomy("careful");
+    }
+
+    // 3. search_all_accounts withholds unconsented Account B filename from tool output while keeping it locally.
+    assistantHome();
+    consent.a.metadata = true;
+    accounts.list.find((a) => a.id === "a")!.aiConsent = true;
+    answer("ListAllAccounts", () => ({
+      entries: [
+        { account: "a", entry: entry("f-a", "Allowed_a.mp4", "p1") },
+        { account: "b", entry: entry("f-b", "Secret_b.mp4", "p1") },
+      ],
+      total: 2,
+    }));
+    chatScript = [
+      () => reply("", [{ name: "search_all_accounts", arguments: { keywords: ["mp4"], category: "video", limit: 10 } }]),
+      () => reply("Done."),
+    ];
+    await say("全账号搜 mp4");
+    await settle();
+    const sentText = JSON.stringify(callsOf("AIChat").map((c) => c.args[1]));
+    expect(sentText).toContain("Allowed_a.mp4");
+    expect(sentText).not.toContain("Secret_b.mp4");
+    expect(sentText).toContain("withheld from the model");
+    const multiCard = assistant.conversation!.turns.at(-1)!.cards.find((c) => c.kind === "files");
+    expect(multiCard?.kind === "files" ? multiCard.query : "wrong").toBeNull();
+    expect(multiCard?.kind === "files" ? multiCard.rows.map((r) => r.name) : []).toEqual(["Allowed_a.mp4", "Secret_b.mp4"]);
+
+    // 4. summarizeViewerDocument sets fileId when !aiReady, requires L2 consent in 'auto', and resets on closeViewer.
+    const savedAI = aiSettings.value;
+    aiSettings.value = null;
+    viewer.entry = entry("doc-1", "notes.txt", "");
+    viewer.text = { encoding: "utf-8", text: "Secret document body", truncated: false } as unknown as typeof viewer.text;
+    try {
+      await summarizeViewerDocument();
+      expect(viewerCopilot.fileId).toBe("doc-1");
+      expect(viewerCopilot.error).toContain("配置模型");
+
+      aiSettings.value = savedAI;
+      setAssistantAutonomy("auto");
+      const beforeChats = callsOf("AIChat").length;
+      const running = summarizeViewerDocument();
+      await vi.waitFor(() => expect(assistant.consent?.level).toBe("content"));
+      answerConsent(false, false);
+      await running;
+      expect(callsOf("AIChat")).toHaveLength(beforeChats);
+      expect(viewerCopilot.error).toContain("未向外部模型发送文档内容");
+
+      closeViewer();
+      expect(viewerCopilot.fileId).toBe("");
+      expect(viewerCopilot.error).toBe("");
+    } finally {
+      aiSettings.value = savedAI;
+      setAssistantAutonomy("careful");
+      closeViewer();
+    }
+
+    // 5. openCopilotFullPage preserves "chat" when assistant.live is active on Turn 1.
+    assistant.conversation = null;
+    assistant.screen = "home";
+    assistant.live = { turnId: "live-1", user: "hi", text: "", traces: [], cards: [] };
+    ui.route = "files";
+    ui.copilotOpen = true;
+    try {
+      openCopilotFullPage();
+      expect(ui.route).toBe("assistant");
+      expect(ui.copilotOpen).toBe(false);
+      expect(assistant.screen).toBe("chat");
+    } finally {
+      assistant.live = null;
+      assistantHome();
+    }
   });
 });

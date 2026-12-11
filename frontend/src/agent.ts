@@ -215,6 +215,10 @@ export interface CardRow {
   modified: string;
   /** 「Watched」「Didn't finish 42%」 or "". */
   played: string;
+  /** Account display name for cross-account search results. */
+  accountLabel?: string;
+  /** Owning account id for cross-account search results. */
+  account?: string;
 }
 
 export interface CardAggregateRow {
@@ -400,6 +404,7 @@ export function retryable(t: Turn): boolean {
 
 export const READ_TOOLS = [
   "search_files",
+  "search_all_accounts",
   "show_results",
   "find_folders",
   "folder_summary",
@@ -412,7 +417,7 @@ export const READ_TOOLS = [
   "list_shares",
 ] as const;
 
-export const PLAN_TOOLS = ["organize_media", "propose_changes", "propose_offline_add", "propose_download", "propose_share", "propose_operation"] as const;
+export const PLAN_TOOLS = ["organize_media", "propose_changes", "propose_rule_changes", "propose_offline_add", "propose_download", "propose_share", "propose_operation"] as const;
 
 export type ToolName = (typeof READ_TOOLS)[number] | (typeof PLAN_TOOLS)[number];
 
@@ -441,6 +446,7 @@ export interface ProposedItem extends Target {
 /** ToolArgsMap is each tool's arguments after strict parsing, handles already resolved to real ids. */
 export interface ToolArgsMap {
   search_files: { query: AIQuery };
+  search_all_accounts: { keywords: string[]; category: string; limit: number };
   show_results: { groups: { title: string; searches: number[]; fileIds?: string[] }[] };
   find_folders: { path: string };
   folder_summary: { folder: FolderRef };
@@ -453,6 +459,17 @@ export interface ToolArgsMap {
   list_shares: { pageToken: string };
   organize_media: { folder: FolderRef | null; targets: Target[]; instructions: string };
   propose_changes: { title: string; items: ProposedItem[] };
+  propose_rule_changes: {
+    title: string;
+    folder: FolderRef | null;
+    keywords: string[];
+    category: string;
+    minSize: number;
+    played: Played;
+    stripBoilerplate: boolean;
+    targetPath: string[] | null;
+    trash: boolean;
+  };
   propose_offline_add: { urls: string[]; taskIds: string[]; folder: FolderRef | null };
   propose_download: { targets: Target[] };
   propose_share: { targets: Target[] };
@@ -546,6 +563,22 @@ export const TOOL_DEFS: readonly ToolDef[] = [
           },
           required: ["by"],
         },
+      },
+    },
+  },
+  {
+    name: "search_all_accounts",
+    description: "Search files across all signed-in PKP accounts in the local aggregate index (read-only). Use when the user asks which account holds a file or wants cross-account results.",
+    plan: false,
+    running: N_("正在跨账号检索本地索引"),
+    done: N_("已跨账号检索本地索引"),
+    failed: N_("无法跨账号检索"),
+    schema: {
+      type: "object",
+      properties: {
+        keywords: { type: "array", items: { type: "string" }, description: "Name keywords; any match is sufficient, at most 10" },
+        category: { type: "string", enum: [...CATEGORIES], description: "video, image, document, other" },
+        limit: { type: "integer", description: "Item count 1–40" },
       },
     },
   },
@@ -688,6 +721,30 @@ export const TOOL_DEFS: readonly ToolDef[] = [
         },
       },
       required: ["title", "items"],
+    },
+  },
+  {
+    name: "propose_rule_changes",
+    description:
+      "Batch plan driven by local index filter criteria (handles up to 200 matching items without listing every handle). Supports stripping social/Twitter title clutter and/or moving to a target folder, or proposing trash review. Executes only after user confirmation.",
+    plan: true,
+    running: N_("正在按规则生成批量方案"),
+    done: N_("已按规则生成批量方案"),
+    failed: N_("无法按规则生成方案"),
+    schema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Plan title, concise" },
+        folder: FOLDER_FIELD,
+        keywords: { type: "array", items: { type: "string" } },
+        category: { type: "string", enum: [...CATEGORIES] },
+        minSize: { type: "integer", description: "Minimum size in bytes" },
+        played: { type: "string", enum: [...PLAYED] },
+        stripBoilerplate: { type: "boolean", description: "Clean social prefixes, emojis, and trailing hashtags from filenames" },
+        targetPath: { type: "array", items: { type: "string" }, description: "Destination folder layers from the root; omit to rename in place" },
+        trash: { type: "boolean", description: "Move matching items to the recycle bin (unticked until user checks)" },
+      },
+      required: ["title"],
     },
   },
   {
@@ -948,6 +1005,15 @@ export function parseToolCall(name: string, args: unknown, handles: Handles): Pa
   switch (def.name) {
     case "search_files":
       return { tool: def.name, args: { query: parseQuery(o, handles) } };
+    case "search_all_accounts":
+      return {
+        tool: def.name,
+        args: {
+          keywords: textList(o, "keywords", 10, 64),
+          category: choice(o, "category", CATEGORIES, ""),
+          limit: integer(o, "limit", 1, ROW_LIMIT) ?? ROW_LIMIT,
+        },
+      };
     case "show_results": {
       if (!Array.isArray(o.groups)) throw new ModelOutputError(t("{key} 应为数组", { key: "groups" }));
       if (o.groups.length > 8) throw new ModelOutputError(t("{key} 一次最多 {n} 项", { key: "groups", n: 8 }));
@@ -1009,6 +1075,37 @@ export function parseToolCall(name: string, args: unknown, handles: Handles): Pa
     }
     case "propose_changes":
       return { tool: def.name, args: { title: text(o, "title", 60) || t("整理计划"), items: parseItems(o, handles) } };
+    case "propose_rule_changes": {
+      const stripBoilerplate = flag(o, "stripBoilerplate");
+      const trash = flag(o, "trash");
+      let targetPath: string[] | null = null;
+      const rawPath = o.targetPath;
+      if (!trash && rawPath !== undefined && rawPath !== null) {
+        const layers = typeof rawPath === "string" ? modelPath(rawPath).split("/").filter((s) => s) : textList(o, "targetPath", 32, 255);
+        for (const layer of layers) {
+          const why = nameError(layer);
+          if (why) throw new ModelOutputError(t("目标文件夹「{name}」不可用：{error}", { name: layer.slice(0, 40), error: why }));
+        }
+        targetPath = layers;
+      }
+      if (!stripBoilerplate && targetPath === null && !trash) {
+        throw new ModelOutputError(t("规则至少需包含清洗文件名、目标路径或移入回收站之一"));
+      }
+      return {
+        tool: def.name,
+        args: {
+          title: text(o, "title", 60) || t("批量整理方案"),
+          folder: folderArg(o, "folder", handles),
+          keywords: textList(o, "keywords", 10, 64),
+          category: choice(o, "category", CATEGORIES, ""),
+          minSize: integer(o, "minSize", 0, Number.MAX_SAFE_INTEGER) ?? 0,
+          played: choice(o, "played", PLAYED, ""),
+          stripBoilerplate,
+          targetPath,
+          trash,
+        },
+      };
+    }
     case "propose_offline_add": {
       const urls = textList(o, "urls", 20, 4096);
       const badUrl = urls.find((u) => !URL_SCHEME.test(u));
@@ -1388,6 +1485,8 @@ export function systemPrompt(today: Date, context = "", externalTools = false): 
     externalTools ? "5. Use organize_media for movies/TV; propose_changes for moves, renames and moving to Trash; propose_operation for the other listed actions. Built-in tools cannot empty the recycle bin or permanently delete a file. Built-in uploads and archive passwords are chosen in native/dedicated UI, never sent to you. Copy and task controls acknowledge submission, not eventual completion." : "5. Use organize_media for movies/TV; propose_changes for moves, renames and moving to Trash; propose_operation for the other listed actions. Never empty the recycle bin or permanently delete any file, including one by one. These capabilities do not exist. Upload paths and archive passwords are chosen in native/dedicated UI, never sent to you. Copy and task controls acknowledge submission, not eventual completion.",
     externalTools ? "6. Built-in tools do not provide file contents, subtitles, or metadata database (TMDB) information. Groups marked 'Matched' have already been identified locally; do not guess their titles." : "6. You do not have access to file contents, subtitles, or metadata database (TMDB) information. Groups marked 'Matched' have already been identified locally; do not guess their titles.",
     "7. Answer concisely. Do not show users IDs, JSON, or your reasoning process; use filenames when mentioning files.",
+    "When search result cards are shown, summarize the findings without repeating full file lists in prose or tables. Include details in the answer when they are needed to explain the result, requested explicitly, or not shown on the cards.",
+    "Only suggest actions supported by the actual results and the user's request; do not imply files are duplicates, disposable, or movies solely from their presence in a search result.",
     "Resource catalogs are paginated: follow nextPageToken to inspect further items; do not pretend a page is the full drive. Canceling shares invalidates existing links. Removing a cloud-add task preserves saved files. Canceling local transfers may discard partial bytes; the confirmation card explains the effect.",
     "8. All intermediate searches are kept only in the collapsed search process; neither the last query nor the broadest query is automatically treated as the answer. After completing searches, if you are not generating an action plan, you must call show_results before your final response, using search IDs returned by tools in the current turn to select genuinely relevant result groups. Name and group different intents separately; one group may combine multiple related searches, and handles may select only the relevant files within them. Do not select irrelevant searches or searches with zero hits; if there are no relevant results, use groups=[]. Titles must summarize the content in the user's language, not just say 'Search results'. Statistical searches must be in separate groups without handles. Answer normally in the final text; do not repeat the JSON.",
     `Always use ${lang} to reply to the user.`,
@@ -1772,9 +1871,9 @@ export async function runTurn(deps: AgentDeps, state: ConversationState, userTex
     const go = await deps.consent({
       title: t("这一轮要发给模型的内容"),
       sends: t(
-        "将发送您本次输入的问题、历史对话记录，以及工具查询到的文件名、路径、大小、时间、回收站/分享/传输任务元数据（每页最多 40 条）；对话中包含的敏感信息也会一并发送。",
+        "将发送本次输入的问题、历史对话记录，以及工具查询到的文件名、路径、大小、时间、回收站/分享/传输任务元数据（每页最多 40 条）；对话中包含的敏感信息也会一并发送。",
       ) + (skills.length || externalByName.size ? ` ${t("技能描述、按需读取的技能资料，以及经确认的第三方工具结果也会发送给模型，可能包含敏感内容。")}` : ""),
-      notSent: skills.length || externalByName.size ? t("内置工具不会主动发送文件内容或凭据；技能资料及经确认的第三方工具结果可能包含这些信息。") : t("工具查询不会主动读取并发送文件内容、字幕、账号凭据、下载或分享链接、提取码、本地路径或 TMDB 资料（除非您在提问中主动提供）。"),
+      notSent: skills.length || externalByName.size ? t("内置工具不会主动发送文件内容或凭据；技能资料及经确认的第三方工具结果可能包含这些信息。") : t("工具查询不会主动读取并发送文件内容、字幕、账号凭据、下载或分享链接、提取码、本地路径或 TMDB 资料（除非在提问中主动提供）。"),
       estimate: estimate(),
       level: "metadata",
     });
@@ -2014,5 +2113,5 @@ export async function runTurn(deps: AgentDeps, state: ConversationState, userTex
     const result = await execute(call.tool, call.args);
     plain.push({ role: "user", content: `Tool ${call.tool} results:\n${result}` });
   }
-  return finish("limit", t("本轮已调用 {n} 次模型并暂停，您可以继续提问。", { n: MAX_CALLS }));
+  return finish("limit", t("本轮已调用 {n} 次模型并暂停，可继续提问。", { n: MAX_CALLS }));
 }

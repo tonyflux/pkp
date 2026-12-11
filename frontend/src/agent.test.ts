@@ -1399,3 +1399,51 @@ describe("resource page completeness", () => {
     expect(turn.traces.map((trace) => trace.state)).toEqual(["done", "done"]);
   });
 });
+
+describe("Phase 1 new tools & trace timings", () => {
+  it("parses search_all_accounts & propose_rule_changes calls and records trace durationMs", async () => {
+    const searchAll = vi.fn(async () => ({
+      forModel: "Found 1 file across accounts.",
+      trace: "1 项",
+    }));
+    const proposeRule = vi.fn(async () => ({
+      forModel: planForModel({ changes: 3, kept: 0, trash: 0, conflicts: 0 }),
+      trace: "3 项",
+    }));
+    const chat = fakeChat([
+      reply("", [
+        ["search_all_accounts", { keywords: ["Blackwell"], category: "video", limit: 20 }],
+        ["propose_rule_changes", { title: "清洗社交视频", keywords: ["听证会"], stripBoilerplate: true, targetPath: "科技视频", trash: false }],
+      ]),
+      reply("已跨账号检索并生成批量规则方案。"),
+    ]);
+    const turn = await runTurn(
+      makeDeps({
+        chat: chat.fn,
+        tools: { ...makeTools(), search_all_accounts: searchAll, propose_rule_changes: proposeRule },
+      }),
+      fresh(),
+      "跨账号找 Blackwell 并清洗",
+      opts(),
+    );
+    expect(searchAll).toHaveBeenCalledWith(
+      { keywords: ["Blackwell"], category: "video", limit: 20 },
+      expect.objectContaining({ handles: expect.any(Handles) }),
+    );
+    expect(proposeRule).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "清洗社交视频", stripBoilerplate: true, targetPath: ["科技视频"], trash: false }),
+      expect.objectContaining({ handles: expect.any(Handles) }),
+    );
+    expect(turn.traces).toHaveLength(2);
+    for (const tr of turn.traces) {
+      expect(typeof tr.durationMs).toBe("number");
+      expect(tr.durationMs!).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("rejects propose_rule_changes when no action (stripBoilerplate, targetPath, trash) is requested", () => {
+    expect(() =>
+      parseToolCall("propose_rule_changes", { title: "空规则", stripBoilerplate: false, trash: false }, new Handles()),
+    ).toThrow(ModelOutputError);
+  });
+});

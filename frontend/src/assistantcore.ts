@@ -98,7 +98,7 @@ export function readConversation(body: string, id: string): ConversationView | n
       !Array.isArray(turn.extensionSelection.servers) || !turn.extensionSelection.servers.every((name) => typeof name === "string")))) return null;
   if (turns.some((turn) => turn.cards.some((card) => !storedCard(card)))) return null;
   for (const turn of turns) for (const card of turn.cards) {
-    if (["operation", "offline", "download", "share"].includes(card.kind) && card.state === "running") {
+    if (["plan", "operation", "offline", "download", "share"].includes(card.kind) && card.state === "running") {
       card.state = "failed";
       card.note = t("上一操作已中断（未自动重试），建议先查询当前状态。");
     }
@@ -163,7 +163,7 @@ const BASIS: Record<PlanOrigin, string> = {
   tmdb: N_("根据本地规则与 TMDB 匹配生成，确认后才会修改云盘。"),
   model: N_("结合本地规则与 AI 识别生成，确认后才会修改云盘。"),
   agent: N_("AI 在对话中建议的更改，逐项确认后才会修改云盘。"),
-  rename: N_("根据您设置的重命名规则生成，未使用 AI 模型。"),
+  rename: N_("按重命名规则生成，未使用 AI 模型。"),
 };
 
 export function basisOf(origin: PlanOrigin): string {

@@ -469,7 +469,7 @@ export function followUp(
     expectedOutput,
     disclosure: {
       title: t("按补充要求重新识别"),
-      sends: t("{groups} 个候选组的文件名模式、上一轮识别结果以及您补充的说明（不发送路径与样本）。", { groups: n }),
+      sends: t("{groups} 个候选组的文件名模式、上一轮识别结果及补充说明（不发送路径与样本）。", { groups: n }),
       files: 0,
       estimate: estimateTokens(request, expectedOutput),
     },

@@ -905,6 +905,13 @@ export function ReadText(fileID: string): $CancellablePromise<$models.TextPrevie
 }
 
 /**
+ * ReadTextAccount reads a text file's head using the explicitly specified account when provided.
+ */
+export function ReadTextAccount(account: string, fileID: string): $CancellablePromise<$models.TextPreview> {
+    return $Call.ByID(2368465361, account, fileID);
+}
+
+/**
  * ReadTorrent reads a .torrent picked on this computer and lists what it
  * contains. The drive API takes a link, so the torrent is turned into a
  * magnet link from its own bytes: no upload, and the file list is the

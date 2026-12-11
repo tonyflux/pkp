@@ -98,7 +98,7 @@ import type {
 import { WORKSPACE_QUERY, keychainName, onLinux, onWindows, settingsAppName } from "./dom";
 import { bytes, maskLogin } from "./format";
 import { playingLabel } from "./quality";
-import { active, edited, hasChange, nameError, problems, summarize, toChanges, treeOf, type Change, type Tree } from "./organizer";
+import { active, edited, hasChange, nameError, PLAN_LIMIT, problems, summarize, toChanges, treeOf, type Change, type Tree } from "./organizer";
 import { buildPlan, classify, emptiedFolders, groupMedia, type Identity, type MediaGroup, type MediaPlan } from "./media";
 import {
   estimateTokens,
@@ -158,6 +158,7 @@ import {
   type ToolArgsMap,
   type ToolImpls,
   type Trace,
+  type Turn,
   type TurnDisclosure,
 } from "./agent";
 import {
@@ -171,6 +172,7 @@ import {
   findCard,
   hasPendingPlan,
   originOf,
+  planCardOf,
   planCounts,
   planRoute,
   planTarget,
@@ -180,12 +182,21 @@ import {
   type ConversationView,
   type PlanOrigin,
 } from "./assistantcore";
+import {
+  cleanFileName,
+  loadAutonomyMode,
+  saveAutonomyMode,
+  saveOrgRule,
+  type AutonomyMode,
+  type SavedOrgRule,
+} from "./assistantux";
+import { clampEdgeDockYRatio, loadEdgeDockPref, normalizeEdgeDockSide, saveEdgeDockPref, type EdgeDockSide } from "./edgedock";
 import { AI_PRESETS, CUSTOM_PRESET_ID, presetOf } from "./aipresets";
 import { renameChanges, type RenameRule } from "./renamerules";
 import { namingFor, type Naming } from "./templates";
 import { failureOf, picksOf, taskFailure, type Failure } from "./extract";
 import { mergeMoving, pollDelay, retryLabel, taskMoving, type TransferFilter, type TransferItem } from "./transfers";
-import { parseSearch, searchText, sentenceSearch, type AIQuery, type ParsedSearch } from "./searchquery";
+import { emptyQuery, parseSearch, searchText, sentenceSearch, type AIQuery, type ParsedSearch } from "./searchquery";
 import { viewerError, viewerKind, type ViewerKind } from "./viewer";
 import type { FolderCover, FolderStats } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import { dropAccountSavedSearches, loadSavedSearches, removeSavedSearch, renameSavedSearch, savedSearches, saveSearch, updateSavedSearch, type SavedSearch, type SavedSearchCategory, type SavedSearchRange } from "./savedsearches";
@@ -251,8 +262,8 @@ export const skins: { key: Skin; label: string }[] = [
 ];
 const savedSkin = localStorage.getItem("pkp.skin");
 
-/** The right column's two views. */
-export type PanelTab = "overview" | "details";
+/** The right column's views. */
+export type PanelTab = "overview" | "details" | "assistant";
 
 export interface Crumb {
   id: string;
@@ -335,6 +346,7 @@ export const ui = reactive({
   // account's storage, transfers and recent plays; Details is what is picked.
   panelOpen: localStorage.getItem("pkp.panel") !== "0",
   panelTab: "overview" as PanelTab,
+  copilotOpen: false,
   // Under 960px there is no room for both: the files and the column become
   // two pages of one workspace, Files and Info.
   workspace: "files" as "files" | "info",
@@ -2067,6 +2079,17 @@ export async function removeAccount(id: string): Promise<boolean> {
     try {
       dropAccountSavedSearches(id);
       dropAccountMediaLibrary(id);
+      clearExtensionConsent(id);
+      const offlinePrefix = `${id}\n`;
+      let removedOffline = false;
+      for (const k of Object.keys(offlineLinkTasks)) {
+        if (k.startsWith(offlinePrefix)) {
+          delete offlineLinkTasks[k];
+          removedOffline = true;
+        }
+      }
+      if (removedOffline) saveOfflineLinkTasks();
+      clearLinkPreviewCache();
     } catch (err) {
       cleanupError = errorText(err);
     }
@@ -2175,7 +2198,22 @@ function clearSession() {
   connections.quota = null;
   connections.prefs = null;
   connections.selectedClient = "";
+  ui.copilotOpen = false;
   closeViewer();
+  resetViewerCopilot();
+  insightsSerial += 1;
+  Object.assign(assistantInsights, {
+    account: "",
+    loading: false,
+    dupGroups: 0,
+    dupWaste: 0,
+    unfinishedLarge: 0,
+    failedCloudTasks: 0,
+    usedBytes: 0,
+    limitBytes: 0,
+    topFolder: "",
+    topFolderBytes: 0,
+  });
   closeRelocate();
   resetAssistant();
   resetCleanup();
@@ -4740,9 +4778,7 @@ export async function setAIConsent(account: string, level: "metadata" | "content
   if (entry && level === "metadata") entry.aiConsent = always;
   else if (entry) entry.aiContentConsent = always;
   if (level === "metadata" && !always) {
-    for (const key of extensionConsents.keys()) {
-      if (key.startsWith(`${account}\0`)) extensionConsents.delete(key);
-    }
+    clearExtensionConsent(account);
   }
   return true;
 }
@@ -4930,7 +4966,7 @@ export interface AssistantPlan {
 
 export interface ConsentSheet {
   accountName: string;
-  level: "metadata";
+  level: "metadata" | "content";
   title: string;
   lede: string;
   sends: string;
@@ -4965,6 +5001,7 @@ export type AskScope = AssistantScope;
 export const assistant = reactive({
   account: "",
   screen: "home" as AssistantScreen,
+  autonomy: loadAutonomyMode() as AutonomyMode,
   prompt: "",
   scope: {} as AskScope,
   conversation: null as ConversationView | null,
@@ -4972,14 +5009,17 @@ export const assistant = reactive({
   /** The step in flight as the page says it; "" when idle. */
   busy: "",
   consent: null as ConsentSheet | null,
-  externalApproval: null as { server: string; tool: string; arguments: string } | null,
+  externalApproval: null as { kind?: "mcp" | "skill"; server: string; tool: string; arguments: string; args?: string[] } | null,
   extensionSelection: null as null | { skills: string[]; servers: string[] },
   extensionFailure: null as null | { kind: "skill" | "skills" | "mcp" | "servers"; name: string; error: string },
   /** The turn in progress. */
   live: null as null | { turnId: string; user: string; scope?: AskScope; text: string; traces: Trace[]; cards: Card[]; resultGroups?: SearchResultGroup[] },
+  freshCardIds: [] as string[],
   connect: null as ConnectSheet | null,
   // Raw: a plan holds the whole Scope; every edit replaces the object.
   plan: null as AssistantPlan | null,
+  planDrawer: false,
+  draftVersion: 0,
   planBack: "home" as "home" | "chat" | "files" | "transfers",
   confirming: false,
   running: false,
@@ -5014,8 +5054,61 @@ let deltaTo: { id: string; push: (text: string) => void } | null = null;
 let handles = new Handles();
 /** Draft plans of the open conversation's cards, by plan id. */
 const drafts = new Map<string, AssistantPlan>();
-/** Per-conversation consent fingerprint for turns using skills or MCP tools. */
-const extensionConsents = new Map<string, string>();
+const EXTENSION_CONSENT_KEY = "pkp.ai.extensionConsent";
+
+function loadExtensionConsents(): Map<string, string> {
+  const map = new Map<string, string>();
+  try {
+    const raw = localStorage.getItem(EXTENSION_CONSENT_KEY);
+    if (!raw) return map;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === "object" && parsed !== null) {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === "string" && v) map.set(k, v);
+      }
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+  return map;
+}
+
+function saveExtensionConsents(map: Map<string, string>): void {
+  try {
+    if (map.size === 0) localStorage.removeItem(EXTENSION_CONSENT_KEY);
+    else localStorage.setItem(EXTENSION_CONSENT_KEY, JSON.stringify(Object.fromEntries(map)));
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
+
+/** Per-account persisted consent fingerprint for turns using skills or MCP tools. */
+const extensionConsents = loadExtensionConsents();
+
+export function rememberExtensionConsent(account: string, fingerprint: string): void {
+  if (!account || !fingerprint) return;
+  extensionConsents.set(account, fingerprint);
+  saveExtensionConsents(extensionConsents);
+}
+
+export function hasRememberedExtensionConsent(account: string, fingerprint: string): boolean {
+  if (!account || !fingerprint) return false;
+  let stored = extensionConsents.get(account);
+  if (!stored) {
+    const disk = loadExtensionConsents().get(account);
+    if (disk) {
+      extensionConsents.set(account, disk);
+      stored = disk;
+    }
+  }
+  return stored === fingerprint;
+}
+
+export function clearExtensionConsent(account?: string): void {
+  if (account) extensionConsents.delete(account);
+  else extensionConsents.clear();
+  saveExtensionConsents(extensionConsents);
+}
 /** The confirmed card owns its account and receipt until submission ends. */
 let cardRun: { card: Card; account: string; stop: boolean } | null = null;
 /** What the connect sheet holds back until a model is connected. */
@@ -5058,7 +5151,8 @@ function dropTask() {
 function assistantPending(): string {
   if (assistant.account !== currentId.value) return "";
   if (assistant.live || assistant.consent || assistant.connect || assistant.externalApproval || assistant.extensionFailure || (assistant.busy && !assistant.running)) return t("AI 助手的任务");
-  if (assistant.plan?.touched && assistant.screen === "plan" && !assistant.running) return t("整理计划");
+  const hasTouchedDraft = [...drafts.values()].some((d) => d.touched);
+  if ((assistant.plan?.touched && (assistant.screen === "plan" || assistant.planDrawer)) || hasTouchedDraft) return t("整理计划");
   return "";
 }
 
@@ -5070,12 +5164,13 @@ function resetAssistant() {
   assistant.prompt = "";
   assistant.scope = {};
   assistant.extensionSelection = null;
+  assistant.freshCardIds = [];
   assistant.conversation = null;
   assistant.conversations = [];
   handles = new Handles();
   drafts.clear();
-  extensionConsents.clear();
   assistant.plan = null;
+  assistant.planDrawer = false;
   assistant.confirming = false;
   if (!assistant.running) {
     assistant.undoing = false;
@@ -5097,6 +5192,13 @@ function resetAssistant() {
 export function openAssistant() {
   if (!leaveSavedHistory(openAssistant)) return;
   ui.route = "assistant";
+}
+
+/** Sets the assistant autonomy tier and persists it locally. */
+export function setAssistantAutonomy(mode: AutonomyMode) {
+  assistant.autonomy = mode;
+  assistant.freshCardIds = [];
+  saveAutonomyMode(mode);
 }
 
 /** Whether a new task may start: nothing waits on the model, the user or a run. */
@@ -5126,7 +5228,7 @@ function modelLine(): string {
  */
 function askConsent(
   sheet: Pick<ConsentSheet, "title" | "lede" | "sends" | "estimate" | "limit"> &
-    Partial<Pick<ConsentSheet, "notSends" | "extensions">> & { onRemember?: () => void },
+    Partial<Pick<ConsentSheet, "level" | "notSends" | "extensions">> & { onRemember?: () => void | Promise<void> },
 ): Promise<boolean> {
   const account = assistant.account;
   const serial = taskSerial;
@@ -5134,7 +5236,7 @@ function askConsent(
   assistant.consent = {
     accountName: accountName(account),
     level: "metadata",
-    notSends: t("工具查询不会主动读取并发送文件内容、字幕、账号凭据、下载或分享链接、提取码、本地路径或 TMDB 资料（除非您在提问中主动提供）。"),
+    notSends: t("工具查询不会主动读取并发送文件内容、字幕、账号凭据、下载或分享链接、提取码、本地路径或 TMDB 资料（除非在提问中主动提供）。"),
     to: modelLine(),
     ...view,
   };
@@ -5144,7 +5246,7 @@ function askConsent(
       assistant.consent = null;
       void (async () => {
         if (go && remember && serial === taskSerial) {
-          if (onRemember) onRemember();
+          if (onRemember) await onRemember();
           else await setAIConsent(account, "metadata", true);
         }
         resolve(go && serial === taskSerial);
@@ -5191,35 +5293,62 @@ export function manageAssistantExtensions() {
   openSettings(mcp ? "ai-mcp" : "ai-extensions");
 }
 
-async function callExternalTool(tool: ExternalTool, args: string, signal?: AbortSignal): Promise<string> {
+async function runApprovedExtension(
+  approval: NonNullable<typeof assistant.externalApproval>,
+  idPrefix: string,
+  runCall: (id: string) => Promise<string>,
+  signal?: AbortSignal,
+): Promise<string> {
   if (signal?.aborted) throw new Error(t("已取消。"));
   const serial = taskSerial;
-  // The app supports older WebKit releases that predate Promise.withResolvers.
-  let resolveApproval!: (go: boolean) => void;
-  const approval = new Promise<boolean>((resolve) => { resolveApproval = resolve; });
-  const dismiss = () => answerExternalTool(false);
-  externalAnswer = resolveApproval;
-  assistant.externalApproval = { server: tool.server, tool: tool.tool, arguments: args };
-  signal?.addEventListener("abort", dismiss, { once: true });
-  if (signal?.aborted) dismiss();
-  const approved = await approval;
-  signal?.removeEventListener("abort", dismiss);
-  if (!approved || signal?.aborted || serial !== taskSerial) throw new Error(t("已取消，没有执行任何操作。"));
-  const id = `mcp-${++aiRequestSerial}`;
+  if (assistant.autonomy !== "auto") {
+    // The app supports older WebKit releases that predate Promise.withResolvers.
+    let resolveApproval!: (go: boolean) => void;
+    const approvalPromise = new Promise<boolean>((resolve) => { resolveApproval = resolve; });
+    const dismiss = () => answerExternalTool(false);
+    externalAnswer = resolveApproval;
+    assistant.externalApproval = approval;
+    signal?.addEventListener("abort", dismiss, { once: true });
+    if (signal?.aborted) dismiss();
+    const approved = await approvalPromise;
+    signal?.removeEventListener("abort", dismiss);
+    if (!approved || signal?.aborted || serial !== taskSerial) throw new Error(t("已取消，没有执行任何操作。"));
+  } else if (signal?.aborted || serial !== taskSerial) {
+    throw new Error(t("已取消，没有执行任何操作。"));
+  }
+  const id = `${idPrefix}-${++aiRequestSerial}`;
   requestId = id;
   const cancel = () => void DriveService.AICancel(id).catch(() => undefined);
   signal?.addEventListener("abort", cancel);
   try {
-    return await DriveService.AICallMCPTool(id, tool.server, tool.tool, args, tool.revision);
+    return await runCall(id);
   } finally {
     signal?.removeEventListener("abort", cancel);
     if (requestId === id) requestId = "";
   }
 }
 
-/** alwaysAllowed: the task's account sends metadata without asking (L1 Always Allow). */
+async function callExternalTool(tool: ExternalTool, args: string, signal?: AbortSignal): Promise<string> {
+  return runApprovedExtension(
+    { server: tool.server, tool: tool.tool, arguments: args },
+    "mcp",
+    (id) => DriveService.AICallMCPTool(id, tool.server, tool.tool, args, tool.revision),
+    signal,
+  );
+}
+
+async function runSkillScript(name: string, path: string, args: string[], signal?: AbortSignal): Promise<string> {
+  return runApprovedExtension(
+    { kind: "skill", server: name, tool: path, arguments: JSON.stringify(args), args: args.slice() },
+    "skill",
+    (id) => DriveService.AIRunSkillScript(id, name, path, args),
+    signal,
+  );
+}
+
+/** alwaysAllowed: the task's account sends metadata without asking (L1 Always Allow or Full Auto mode). */
 function alwaysAllowed(): boolean {
-  return !!accountById(assistant.account)?.aiConsent;
+  return assistant.autonomy === "auto" || !!accountById(assistant.account)?.aiConsent;
 }
 
 /** complete sends one structured request (identify, follow-up) and counts nothing: the caller does. */
@@ -5334,10 +5463,11 @@ export function newConversation() {
   assistant.conversation = null;
   assistant.scope = {};
   assistant.extensionSelection = null;
+  assistant.freshCardIds = [];
   handles = new Handles();
   drafts.clear();
-  extensionConsents.clear();
   assistant.plan = null;
+  assistant.planDrawer = false;
   assistant.screen = "home";
   say("");
 }
@@ -5346,6 +5476,7 @@ export function newConversation() {
 export async function openConversation(id: string) {
   if (assistant.running) return;
   dropTask();
+  assistant.freshCardIds = [];
   const account = currentId.value;
   const serial = taskSerial;
   let body: string;
@@ -5368,6 +5499,7 @@ export async function openConversation(id: string) {
   handles = new Handles(view.handles);
   drafts.clear();
   assistant.plan = null;
+  assistant.planDrawer = false;
   assistant.screen = "chat";
   say("");
 }
@@ -5381,8 +5513,6 @@ export async function deleteConversation(id: string) {
   });
   if (!ok || account !== currentId.value) return;
   assistant.conversations = assistant.conversations.filter((c) => c.id !== id);
-  extensionConsents.delete(`${account}\0${id}`);
-  extensionConsents.delete(`${assistant.account}\0${id}`);
   if (assistant.conversation?.id === id) newConversation();
 }
 
@@ -5455,7 +5585,8 @@ export async function askAssistant(text: string, scope?: AskScope) {
 export async function submitComposer() {
   const text = assistant.prompt.trim();
   if (!text || !idle()) return;
-  if (assistant.screen === "plan" && assistant.plan?.kind === "media" && assistant.account === currentId.value) {
+  const inPlan = (ui.route === "assistant" && assistant.screen === "plan") || assistant.planDrawer;
+  if (inPlan && assistant.plan?.kind === "media" && assistant.account === currentId.value) {
     await refinePlan(text);
     return;
   }
@@ -5469,7 +5600,10 @@ async function startTurn(text: string, range: AskScope = assistant.scope, retryS
   if (!account || !idle()) return;
   const chosen = retrySelection === undefined ? assistant.extensionSelection : retrySelection;
   const selection = chosen ? { skills: [...chosen.skills], servers: [...chosen.servers] } : null;
-  assistant.extensionSelection = null;
+  if (assistant.autonomy === "local") {
+    await localOnlyTurn(text, scope);
+    return;
+  }
   if (!aiReady.value) {
     await localFallback(text, scope, selection);
     return;
@@ -5494,12 +5628,13 @@ async function startTurn(text: string, range: AskScope = assistant.scope, retryS
   const scopeSnapshot = snapshotScope(scope);
   assistant.screen = "chat";
   assistant.prompt = "";
+  assistant.freshCardIds = [];
   say("");
   assistant.live = { turnId, user: text, scope: scopeSnapshot, text: "", traces: [], cards: [] };
   const spent = { turn: 0, tools: 0 };
   const s = aiSettings.value!;
   const context = contextLine(scope);
-  const extra = scope?.entries?.length ? t("另外会发送你从文件页带来的 {n} 项名称。", { n: scope.entries.length }) : "";
+  const extra = scope?.entries?.length ? t("同时会发送文件页所选 {n} 项的名称。", { n: scope.entries.length }) : "";
   let skillConfig: AISkillsConfig = { path: "", skills: [], problems: [] };
   const externalTools: MCPTool[] = [];
   const discoveredServers: string[] = [];
@@ -5572,15 +5707,14 @@ async function startTurn(text: string, range: AskScope = assistant.scope, retryS
     if (serial === taskSerial) {
       assistant.live = null;
       assistant.prompt = text;
-      assistant.extensionSelection = selection;
+      if (retrySelection === undefined) assistant.extensionSelection = selection;
       say(t("本轮尚未发送给模型，你的输入会保留。"));
     }
     return;
   }
   const hasExtensions = !!skillConfig.skills?.length || !!externalTools?.length;
-  const extKey = `${account}\0${conv.id}`;
   const extFingerprint = hasExtensions ? extensionConsentFingerprint(account, s, skillConfig.skills ?? [], externalTools) : "";
-  const extensionRemembered = hasExtensions && extensionConsents.get(extKey) === extFingerprint;
+  const extensionRemembered = hasExtensions && hasRememberedExtensionConsent(account, extFingerprint);
   const turn = await runTurn(
     {
       chat,
@@ -5588,18 +5722,24 @@ async function startTurn(text: string, range: AskScope = assistant.scope, retryS
       tools: turnTools(account, serial, conv, () => tokensLeft(conv.usage.limit, conv.usage.used + spent.turn + spent.tools), (n) => (spent.tools += n), scope),
       skills: skillConfig.skills ?? [],
       readSkill: (name, path) => DriveService.AIReadSkill(name, path),
+      runSkillScript,
       externalTools: externalTools ?? [],
       callExternal: callExternalTool,
       consent: (d: TurnDisclosure) =>
         askConsent({
-          title: t("这一轮，要把哪些信息发给模型？"),
+          title: t("确认本轮发送给模型的内容"),
           lede: hasExtensions ? t("本轮将使用已启用的 AI 扩展；请检查发送范围。每次第三方工具调用还会单独确认。") : t("本轮仅确认这一次：AI 查询本地文件的结果也将一并发送，不会逐步弹窗确认。"),
           sends: d.sends + extra,
           notSends: d.notSent,
           extensions: hasExtensions,
           estimate: d.estimate,
           limit: conv.usage.limit,
-          onRemember: hasExtensions ? () => { extensionConsents.set(extKey, extFingerprint); } : undefined,
+          onRemember: hasExtensions
+            ? async () => {
+                rememberExtensionConsent(account, extFingerprint);
+                await setAIConsent(account, "metadata", true);
+              }
+            : undefined,
         }),
       budget: Math.max(0, tokensLeft(conv.usage.limit, conv.usage.used)),
       describe: errorText,
@@ -5608,7 +5748,7 @@ async function startTurn(text: string, range: AskScope = assistant.scope, retryS
     text,
     {
       mode: s.tools === "no" ? "json" : "tools",
-      alwaysAllow: hasExtensions ? extensionRemembered : alwaysAllowed(),
+      alwaysAllow: assistant.autonomy === "auto" ? true : (hasExtensions ? extensionRemembered : alwaysAllowed()),
       stream: s.stream !== "no",
       signal: abort.signal,
       context,
@@ -5643,8 +5783,27 @@ async function startTurn(text: string, range: AskScope = assistant.scope, retryS
   conv.turns.push(turn);
   conv.usage.used += turn.usage.input + turn.usage.output + spent.tools;
   assistant.live = null;
+  assistant.freshCardIds =
+    assistant.autonomy === "smooth" && turn.stop === "end" && !turn.denied
+      ? turn.cards.filter((c) => c.state === "draft").map((c) => c.id)
+      : [];
   if (turn.modeNote) say(turn.modeNote);
   await saveConversation(conv);
+  if (assistant.autonomy === "auto" && turn.stop === "end" && !turn.denied && serial === taskSerial && assistant.conversation?.id === conv.id) {
+    for (const card of turn.cards) {
+      if (serial !== taskSerial || assistant.conversation?.id !== conv.id || assistant.autonomy !== "auto") break;
+      if (card.state !== "draft") continue;
+      if (card.kind === "plan" && card.counts.conflicts === 0 && card.counts.changes > 0) {
+        await approvePlanCardInline(turn.id, card.id);
+      } else if (
+        card.kind === "offline" ||
+        card.kind === "download" ||
+        (card.kind === "operation" && !["upload_files", "upload_folder", "upload_torrent", "extract_archive"].includes(card.action))
+      ) {
+        await runCard(turn.id, card.id);
+      }
+    }
+  }
 }
 
 /** Retry stays offered on the idle conversation's last failed or index-blocked turn, even while the index builds. */
@@ -5848,6 +6007,71 @@ function turnTools(account: string, serial: number, conv: ConversationView, room
       };
       return { forModel, trace: t("{n} 项", { n: result.total }), card };
     },
+    search_all_accounts: async ({ keywords, category, limit }) => {
+      requireDriveScope(scope);
+      const query: AIQuery = { ...emptyQuery(), keywords, category: category as AIQuery["category"], limit };
+      const req: ListRequest = {
+        view: "search",
+        parentId: "",
+        query: keywords.join(" "),
+        category: category || "all",
+        sort: "modified",
+        asc: false,
+        offset: 0,
+        pageToken: "",
+      };
+      const page = await DriveService.ListAllAccounts(req, "", query);
+      const items = page.entries ?? [];
+      const modelRows: ModelRow[] = items.slice(0, limit).map((item) => ({
+        id: item.entry.id,
+        name: item.entry.name,
+        folder: item.entry.folder,
+        path: item.account === account ? "" : accountName(item.account),
+        size: item.entry.size,
+        modifiedTime: item.entry.modifiedTime,
+        position: 0,
+        duration: item.entry.duration,
+      }));
+      const rows = cardRows(modelRows).map((row, idx) => ({
+        ...row,
+        account: items[idx].account,
+        accountLabel: accountName(items[idx].account),
+      }));
+      const card: FilesCard = {
+        kind: "files",
+        id: "",
+        title: t("跨账号检索结果"),
+        state: "done",
+        note: "",
+        total: page.total,
+        rows,
+        aggregate: [],
+        query: null,
+      };
+      const ownModelRows = modelRows.filter((_, idx) => items[idx].account === account);
+      const foreignApprovedLines: string[] = [];
+      let withheldForeign = 0;
+      items.slice(0, limit).forEach((item) => {
+        if (item.account === account) return;
+        if (accountById(item.account)?.aiConsent) {
+          foreignApprovedLines.push(`- [read-only · ${accountName(item.account)}] ${item.entry.name}${item.entry.folder ? " (folder)" : ""}`);
+        } else {
+          withheldForeign += 1;
+        }
+      });
+      const ownText = ownModelRows.length
+        ? searchForModel({ hits: ownModelRows, total: ownModelRows.length, aggregate: [], under: "" }, query, handles)
+        : "No matches in the active account.";
+      const parts = [ownText];
+      if (foreignApprovedLines.length) {
+        parts.push(`Other signed-in accounts with AI consent (read-only; switch account to inspect or modify):\n${foreignApprovedLines.join("\n")}`);
+      }
+      if (withheldForeign > 0) {
+        parts.push(`${withheldForeign} match(es) in other signed-in account(s) are visible locally to the user, withheld from the model because AI metadata consent is not enabled for those account(s).`);
+      }
+      const forModel = parts.join("\n");
+      return { forModel, trace: t("{n} 项", { n: page.total }), card };
+    },
     find_folders: async ({ path }) => {
       const found = scopeFolders((await DriveService.FindFolders(account, path)) ?? [], scope);
       return { forModel: foldersForModel(found, handles), trace: t("{n} 个文件夹", { n: found.length }) };
@@ -5863,7 +6087,7 @@ function turnTools(account: string, serial: number, conv: ConversationView, room
       const card: StatsCard = {
         kind: "stats",
         id: "",
-        title: t("「{name}」里都有什么", { name: f.path.split("/").pop() || t("全部文件") }),
+        title: t("「{name}」内容概览", { name: f.path.split("/").pop() || t("全部文件") }),
         state: "done",
         note: "",
         folderId: f.id,
@@ -5959,7 +6183,7 @@ function turnTools(account: string, serial: number, conv: ConversationView, room
         const prepared = followUp(plan.identities, plan.groups, plan.instructions);
         if (prepared.disclosure.estimate.low <= room()) {
           try {
-            const reply = await complete(prepared.request, t("正在按你的要求调整计划…"));
+            const reply = await complete(prepared.request, t("正在更新计划…"));
             if (serial !== taskSerial) throw new Error("Canceled");
             spend(reply.input + reply.outputTokens);
             plan = await withFollowUp(plan, parseIdentities(reply.output, plan.groups), "", 0);
@@ -5970,6 +6194,7 @@ function turnTools(account: string, serial: number, conv: ConversationView, room
       }
       plan.conversation = conv.id;
       drafts.set(plan.id, plan);
+      assistant.draftVersion += 1;
       conv.plans[plan.id] = { kind: "media", scope: plan.scope, ids: plan.ids ?? [], instructions: plan.instructions, identities: plan.modelIdentities };
       const counts = planCounts(plan.changes, plan.base.kept.length, problems(plan.changes, plan.tree));
       const matched = new Set(plan.identities.filter((i) => i.source === "tmdb").map((i) => i.id));
@@ -5997,6 +6222,7 @@ function turnTools(account: string, serial: number, conv: ConversationView, room
       const plan = await changesPlan(account, title, items);
       plan.conversation = conv.id;
       drafts.set(plan.id, plan);
+      assistant.draftVersion += 1;
       conv.plans[plan.id] = { kind: "changes", title, items };
       const errors = problems(plan.changes, plan.tree);
       const counts = planCounts(plan.changes, 0, errors);
@@ -6017,6 +6243,66 @@ function turnTools(account: string, serial: number, conv: ConversationView, room
       };
       const gone = items.length - plan.base.changes.length;
       return { forModel: planForModel(counts, gone ? `${gone} items are no longer in the index and were not included in the plan.` : ""), trace: t("{n} 项", { n: counts.changes }), card };
+    },
+    propose_rule_changes: async ({ title, folder, keywords, category, minSize, played, stripBoilerplate, targetPath, trash }) => {
+      const resolvedFolder = folder ? await resolveFolder(account, folder, scope) : null;
+      if (resolvedFolder) await checkScopeTargets(scope, [{ id: resolvedFolder.id, folder: true }]);
+      const baseQuery: AIQuery = {
+        ...emptyQuery(),
+        keywords,
+        category: category as AIQuery["category"],
+        minSize,
+        played,
+        under: "",
+        limit: 200,
+      };
+      const local = await scopedQuery(account, baseQuery, scope);
+      if (resolvedFolder) {
+        local.folderId = resolvedFolder.id;
+        local.under = resolvedFolder.path;
+      }
+      local.limit = 200;
+      const result = await DriveService.SearchIndex(account, local);
+      const hits = result.hits ?? [];
+      if (!hits.length) {
+        return { forModel: "No files matched the rule criteria; no plan card was generated.", trace: t("{n} 项", { n: 0 }) };
+      }
+      const items: ProposedItem[] = [];
+      for (const hit of hits) {
+        const cleaned = stripBoilerplate && !hit.folder ? cleanFileName(hit.name) : "";
+        const nextName = cleaned && cleaned !== hit.name ? cleaned : "";
+        if (!trash && !nextName && targetPath === null) continue;
+        items.push({ id: hit.id, folder: hit.folder, toPath: trash ? null : targetPath, name: nextName, trash });
+      }
+      if (!items.length) {
+        return { forModel: "All matched filenames were already clean and no move/trash rule applied.", trace: t("{n} 项", { n: 0 }) };
+      }
+      const plan = await changesPlan(account, title, items);
+      if (serial !== taskSerial) throw new Error("Canceled");
+      plan.conversation = conv.id;
+      drafts.set(plan.id, plan);
+      assistant.draftVersion += 1;
+      conv.plans[plan.id] = { kind: "changes", title, items };
+      const errors = problems(plan.changes, plan.tree);
+      const counts = planCounts(plan.changes, 0, errors);
+      const scopeId = resolvedFolder ? resolvedFolder.id : scope.folder?.at(-1)?.id ?? "";
+      const scopePath = resolvedFolder ? resolvedFolder.path : scope.folder?.map((c) => c.name).join("/") ?? "";
+      const card: PlanCard = {
+        kind: "plan",
+        id: plan.id,
+        title: oneLine(title),
+        state: "draft",
+        note: result.total > hits.length ? t("已按规则预览前 {n} 项（共命中 {total} 项）", { n: hits.length, total: result.total }) : "",
+        tool: "propose_changes",
+        planId: plan.id,
+        scopeId,
+        scopePath,
+        counts,
+        sample: planSample(plan.changes),
+        source: "rules",
+        recordId: "",
+      };
+      return { forModel: planForModel(counts), trace: t("{n} 项", { n: counts.changes }), card };
     },
     propose_offline_add: async ({ urls, taskIds, folder }) => {
       const f = folder ? await resolveFolder(account, folder, scope) : { id: scope.folder?.at(-1)?.id ?? "", path: scope.folder?.map((c) => c.name).join("/") ?? "" };
@@ -6076,6 +6362,30 @@ export async function organizeAssistantResults(rows: readonly CardRow[]): Promis
   await openPlan(t("正在读取所选文件…"), async (account) => unique.length === 1 && unique[0].folder
     ? localMediaPlan({ account, scope: await trailOf(unique[0].id) })
     : selectionPlan(account, unique.map((row) => row.id), {}));
+}
+
+/** Recheck the exact displayed names before making a local filename-cleanup preview. */
+export async function cleanAssistantResults(rows: readonly CardRow[]): Promise<void> {
+  if (!idle() || assistant.account !== currentId.value || !rows.length) return;
+  const unique = [...new Map(rows.filter((row) => !row.folder).map((row) => [row.id, row])).values()];
+  if (!unique.length) return;
+  await openPlan(t("正在生成标题清洗预览…"), async (account) => {
+    const entries = await entriesOf(unique);
+    const items: ProposedItem[] = [];
+    for (let i = 0; i < unique.length; i++) {
+      const row = unique[i], entry = entries[i];
+      if (entry.trashed || entry.folder || entry.name !== row.name || entry.size !== row.size || entry.modifiedTime !== row.modified) {
+        throw new Error(t("操作对象已变化，请重新查询后确认"));
+      }
+      const name = cleanFileName(entry.name);
+      if (name !== entry.name) items.push({ id: entry.id, folder: false, toPath: null, name, trash: false });
+    }
+    if (!items.length) throw new Error(t("所选文件名称已经较规范，无需清洗"));
+    const plan = await changesPlan(account, t("清洗 {n} 项标题", { n: items.length }), items);
+    plan.origin = "rules";
+    plan.basis = t("按本地清洗规则生成，未请求模型；确认后才会改名。");
+    return plan;
+  });
 }
 
 /** Displayed folders stay single candidates; only explicitly selected items can reach execution. */
@@ -6364,31 +6674,157 @@ export async function openPlanCard(cardId: string) {
   const conv = assistant.conversation;
   const found = conv ? findCard(conv.turns, cardId) : null;
   if (!conv || !found || found.card.kind !== "plan" || !idle()) return;
+  const account = assistant.account || currentId.value;
+  if (!account || account !== currentId.value) return;
+  const serial = taskSerial;
   const card = found.card;
   if (card.recordId) {
-    const record = assistant.history.find((r) => r.id === card.recordId) ?? ((await DriveService.OrganizeHistory(assistant.account).catch(() => null)) ?? []).find((r) => r.id === card.recordId);
+    let record = assistant.history.find((r) => r.id === card.recordId);
+    if (!record) {
+      assistant.busy = t("正在读取执行记录…");
+      try {
+        const list = (await DriveService.OrganizeHistory(account).catch(() => null)) ?? [];
+        record = list.find((r) => r.id === card.recordId);
+      } finally {
+        if (serial === taskSerial) assistant.busy = "";
+      }
+      if (serial !== taskSerial || account !== currentId.value || assistant.conversation?.id !== conv.id) return;
+    }
     if (record) openAssistantRecord(record);
     else say(t("找不到这次整理的记录"), "warning");
     return;
   }
   if (card.state !== "draft") return;
   let plan = drafts.get(card.planId);
-  if (!plan) {
-    const proposal = conv.plans[card.planId];
-    if (!proposal) {
-      say(t("此计划已无法重新生成，请重新输入需求"), "warning");
-      return;
-    }
-    const serial = taskSerial;
-    assistant.busy = t("正在重新生成计划…");
-    try {
+  assistant.busy = plan ? t("正在核对计划…") : t("正在重新生成计划…");
+  try {
+    if (!plan) {
+      const proposal = conv.plans[card.planId];
+      if (!proposal) {
+        if (serial === taskSerial) assistant.busy = "";
+        say(t("此计划已无法重新生成，请重新输入需求"), "warning");
+        return;
+      }
       plan =
         proposal.kind === "media"
           ? proposal.ids.length
-            ? await selectionPlan(assistant.account, proposal.ids, { instructions: proposal.instructions, identities: proposal.identities, id: card.planId })
-            : await localMediaPlan({ account: assistant.account, scope: proposal.scope, instructions: proposal.instructions, identities: proposal.identities, id: card.planId })
-          : await changesPlan(assistant.account, proposal.title, proposal.items, card.planId);
-      plan = await loadPlanReviews(assistant.account, plan);
+            ? await selectionPlan(account, proposal.ids, { instructions: proposal.instructions, identities: proposal.identities, id: card.planId })
+            : await localMediaPlan({ account, scope: proposal.scope, instructions: proposal.instructions, identities: proposal.identities, id: card.planId })
+          : await changesPlan(account, proposal.title, proposal.items, card.planId);
+      if (serial !== taskSerial || account !== currentId.value || assistant.conversation?.id !== conv.id) return;
+      plan.conversation = conv.id;
+      drafts.set(plan.id, plan);
+    }
+    plan = await loadPlanReviews(account, plan);
+    if (serial !== taskSerial || account !== currentId.value || assistant.conversation?.id !== conv.id) return;
+    drafts.set(plan.id, plan);
+  } catch (err) {
+    if (serial === taskSerial) say(errorText(err), "error");
+    return;
+  } finally {
+    if (serial === taskSerial) assistant.busy = "";
+  }
+  assistant.plan = plan;
+  assistant.planBack = "chat";
+  assistant.planDrawer = false;
+  assistant.screen = "plan";
+  ui.copilotOpen = false;
+  if (ui.route !== "assistant") ui.route = "assistant";
+  say("");
+}
+
+/** Opens the full plan inside a slide-over drawer over the active conversation. */
+export async function openPlanDrawer(cardId: string) {
+  const conv = assistant.conversation;
+  const found = conv ? findCard(conv.turns, cardId) : null;
+  if (!conv || !found || found.card.kind !== "plan" || !idle()) return;
+  if (found.card.recordId) {
+    await openPlanCard(cardId);
+    return;
+  }
+  await openPlanCard(cardId);
+  if (assistant.plan && assistant.screen === "plan") {
+    assistant.screen = "chat";
+    assistant.planDrawer = true;
+    ui.copilotOpen = false;
+    if (ui.route !== "assistant") ui.route = "assistant";
+  }
+}
+
+export function closePlanDrawer() {
+  if (assistant.running) return;
+  assistant.planDrawer = false;
+  assistant.confirming = false;
+  if (assistant.screen === "chat") {
+    assistant.plan = null;
+  }
+}
+
+/** Reactive lookup of an open draft plan for inline diff editing inside ApprovalCard. */
+export function draftPlanOf(planId: string): AssistantPlan | null {
+  void assistant.draftVersion;
+  return drafts.get(planId) ?? null;
+}
+
+function updateDraftPlan(planId: string, patch: Partial<Pick<AssistantPlan, "picks" | "names">>) {
+  const p = drafts.get(planId);
+  if (!p) return;
+  const next = { ...p, ...patch, touched: true };
+  next.changes = withEdits(next);
+  const refreshed = markRaw(next);
+  drafts.set(planId, refreshed);
+  assistant.draftVersion += 1;
+  const cardFound = assistant.conversation ? planCardOf(assistant.conversation.turns, planId) : null;
+  if (cardFound) {
+    cardFound.card.counts = planCounts(refreshed.changes, refreshed.base.kept.length, problems(refreshed.changes, refreshed.tree));
+    cardFound.card.sample = planSample(refreshed.changes);
+  }
+}
+
+export function toggleDraftCardItem(planId: string, itemId: string, selected: boolean) {
+  const p = drafts.get(planId);
+  if (!p) return;
+  updateDraftPlan(planId, { picks: { ...p.picks, [itemId]: selected } });
+}
+
+export function renameDraftCardItem(planId: string, itemId: string, name: string): boolean {
+  const p = drafts.get(planId);
+  const change = p?.changes.find((c) => c.item.id === itemId);
+  if (!p || !change) return false;
+  const wanted = name.trim();
+  if (nameError(wanted)) return false;
+  const names = { ...p.names };
+  if (wanted === change.proposed) delete names[itemId];
+  else names[itemId] = wanted;
+  updateDraftPlan(planId, { names });
+  return true;
+}
+
+/** Executes a PlanCard in-place inside the conversation so the card morphs into a compact receipt row. */
+export async function approvePlanCardInline(turnId: string, cardId: string) {
+  const conv = assistant.conversation;
+  const found = conv ? findCard(conv.turns, cardId) : null;
+  if (!conv || !found || found.turn.id !== turnId || found.card.kind !== "plan" || found.card.state !== "draft" || !idle()) return;
+  const card = found.card;
+  const account = assistant.account || currentId.value;
+  if (!account || account !== currentId.value) return;
+  const serial = taskSerial;
+  const snap = handles.snapshot();
+  let plan = drafts.get(card.planId);
+  if (!plan) {
+    const proposal = conv.plans[card.planId];
+    if (!proposal) {
+      await openPlanDrawer(cardId);
+      return;
+    }
+    assistant.busy = t("正在核对计划…");
+    try {
+      plan = proposal.kind === "media"
+        ? proposal.ids.length
+          ? await selectionPlan(account, proposal.ids, { instructions: proposal.instructions, identities: proposal.identities, id: card.planId })
+          : await localMediaPlan({ account, scope: proposal.scope, instructions: proposal.instructions, identities: proposal.identities, id: card.planId })
+        : await changesPlan(account, proposal.title, proposal.items, card.planId);
+      plan = await loadPlanReviews(account, plan);
     } catch (err) {
       if (serial === taskSerial) {
         assistant.busy = "";
@@ -6396,20 +6832,227 @@ export async function openPlanCard(cardId: string) {
       }
       return;
     }
-    if (serial !== taskSerial) return;
+    if (serial !== taskSerial || account !== currentId.value || assistant.conversation?.id !== conv.id) {
+      if (serial === taskSerial) assistant.busy = "";
+      return;
+    }
     assistant.busy = "";
     plan.conversation = conv.id;
     drafts.set(plan.id, plan);
+    assistant.draftVersion += 1;
   }
-  try { plan = await loadPlanReviews(assistant.account, plan); }
-  catch (err) { say(errorText(err), "error"); return; }
-  assistant.plan = plan;
-  assistant.planBack = "chat";
-  assistant.screen = "plan";
-  say("");
+  const errors = problems(plan.changes, plan.tree);
+  const counts = planCounts(plan.changes, plan.base.kept.length, errors);
+  if (counts.conflicts > 0 || counts.changes > PLAN_LIMIT) {
+    await openPlanDrawer(cardId);
+    say(t("存在路径冲突或数量较多，请先在详情面板中确认。"), "warning");
+    return;
+  }
+  const changes = toChanges(plan.changes);
+  if (!changes.length) {
+    drafts.delete(plan.id);
+    assistant.draftVersion += 1;
+    await setCard(turnId, cardId, { state: "done", note: t("已确认保留，未改动云盘") });
+    return;
+  }
+  const persistCardPatch = async (patch: Partial<PlanCard>) => {
+    if (account === currentId.value && assistant.conversation?.id === conv.id) {
+      await setCard(turnId, cardId, patch);
+      return;
+    }
+    const targetTurn = conv.turns.find((t) => t.id === turnId);
+    const at = targetTurn ? targetTurn.cards.findIndex((c) => c.id === cardId) : -1;
+    if (targetTurn && at >= 0) {
+      targetTurn.cards.splice(at, 1, { ...targetTurn.cards[at], ...patch } as Card);
+      await saveConversation(conv, account, snap);
+    }
+  };
+  assistant.running = true;
+  assistant.runAccount = account;
+  assistant.stopping = false;
+  assistant.progress = { done: 0, total: changes.length };
+  let record: OrganizeRecord | undefined;
+  try {
+    await setCard(turnId, cardId, { state: "running", note: "" });
+    record = await run(t("整理"), () => DriveService.Organize(account, { folderId: plan!.scope.at(-1)?.id ?? "", task: plan!.task, tokens: plan!.tokens, changes }));
+    if (!record) {
+      await persistCardPatch({ state: "draft", note: t("执行未能完成") });
+      return;
+    }
+    if (account === currentId.value) void reload(false);
+    const completed = new Set((record.items ?? []).filter((item) => item.done && !item.error).map((item) => item.fileId));
+    const updated = await run(t("更新新文件提醒"), () => updatePlanArrivals(account, plan!, completed, record!.id));
+    if (plan.arrivals.length || updated) void loadInbox(account);
+    const n = recordCounts(record);
+    const note = n.skipped
+      ? t("{done} 项已执行，{skipped} 项跳过", { done: n.done, skipped: n.skipped })
+      : t("{done} 项已按方案执行", { done: n.done });
+    if (account !== currentId.value || assistant.conversation?.id !== conv.id) {
+      await persistCardPatch({ state: "done", recordId: record.id, note });
+      notify(t("「{name}」的整理已完成：{done} 项完成", { name: accountName(account), done: n.done }), n.skipped ? "error" : "success");
+      return;
+    }
+    drafts.delete(plan.id);
+    assistant.draftVersion += 1;
+    await setCard(turnId, cardId, { state: "done", recordId: record.id, note });
+    void loadAssistantHistory();
+  } finally {
+    assistant.running = false;
+    assistant.stopping = false;
+  }
+}
+
+/** Rewinds (undoes) any completed OrganizeRecord directly from a conversation receipt row or home task list. */
+export async function undoRecordById(recordId: string) {
+  if (!recordId || !idle()) return;
+  const account = assistant.account || currentId.value;
+  if (!account || account !== currentId.value) return;
+  const target = assistant.history.find((r) => r.id === recordId) ?? (assistant.receipt?.id === recordId ? assistant.receipt : null);
+  assistant.running = true;
+  assistant.undoing = true;
+  assistant.runAccount = account;
+  assistant.stopping = false;
+  assistant.progress = { done: 0, total: target?.items?.length ?? 0 };
+  try {
+    const out = await run(t("撤销整理"), () => DriveService.UndoOrganize(account, recordId));
+    if (!out) return;
+    if (account === currentId.value) void reload(false);
+    const arrivals = inbox.account === account ? inbox.arrivals.filter((a) => a.recordId === recordId) : [];
+    for (const arrival of arrivals) {
+      await DriveService.SetArrival(account, arrival.id, "new", "").catch(() => undefined);
+    }
+    if (arrivals.length) void loadInbox(account);
+    if (account !== currentId.value || assistant.account !== account) {
+      notify(t("「{name}」的撤销已完成", { name: accountName(account) }), "success");
+      return;
+    }
+    await markRecordCard((c) => c.recordId === recordId, { state: "undone", note: t("已撤销") });
+    if (assistant.receipt?.id === recordId) assistant.receipt = { ...out };
+    void loadAssistantHistory();
+    notify(t("已撤销本次整理"), "success");
+  } finally {
+    assistant.running = false;
+    assistant.undoing = false;
+    assistant.stopping = false;
+  }
+}
+
+/** Saves a completed plan card as a reusable local organization rule. */
+export function saveCardAsOrgRule(card: PlanCard): SavedOrgRule {
+  const rule = saveOrgRule({
+    name: card.title || t("常用整理规则"),
+    sourcePath: card.scopePath,
+    targetPath: card.sample?.to.split(" / ").slice(0, -1).join("/") ?? "",
+    stripBoilerplate: true,
+  });
+  notify(t("已保存为整理规则：{name}", { name: rule.name }), "success");
+  return rule;
 }
 
 /* ---------- No Model Connected: the local fallback and Inline Configuration ---------- */
+
+/**
+ * Runs a local-only turn without touching any external AI provider (used when Autonomy === "local").
+ */
+async function localOnlyTurn(text: string, scope: AskScope) {
+  const account = currentId.value;
+  if (!account) return;
+  const serial = taskSerial;
+  if (!assistant.conversation || assistant.account !== account) {
+    assistant.conversation = newConversationView();
+    handles = new Handles();
+    drafts.clear();
+  }
+  assistant.account = account;
+  const conv = assistant.conversation;
+  conv.scope = snapshotScope(scope);
+  if (!conv.title) conv.title = conversationTitle(text);
+  assistant.prompt = "";
+  assistant.screen = "chat";
+  assistant.busy = t("正在仅本机检索…");
+  const cards: Card[] = [];
+  const traces: Trace[] = [];
+  let replyText = t("当前处于「仅本地」模式，未向外部模型发送任何内容。");
+  try {
+    const started = Date.now();
+    if (scope.entries?.length) {
+      const plan = await selectionPlan(account, scope.entries.map((e) => e.id), {});
+      if (serial !== taskSerial || account !== currentId.value) return;
+      plan.conversation = conv.id;
+      drafts.set(plan.id, plan);
+      conv.plans[plan.id] = {
+        kind: "media",
+        scope: plan.scope,
+        ids: plan.ids ?? [],
+        instructions: plan.instructions,
+        identities: plan.modelIdentities,
+      };
+      assistant.draftVersion += 1;
+      const counts = planCounts(plan.changes, plan.base.kept.length, problems(plan.changes, plan.tree));
+      cards.push({
+        kind: "plan",
+        id: plan.id,
+        title: plan.title,
+        state: "draft",
+        note: "",
+        tool: "organize_media",
+        planId: plan.id,
+        scopeId: plan.scope.at(-1)?.id ?? "",
+        scopePath: plan.scope.map((c) => c.name).join("/"),
+        counts,
+        sample: planSample(plan.changes),
+        source: cardSource(plan.origin),
+        recordId: "",
+      });
+      traces.push({ tool: "organize_media", label: t("已按本地规则生成整理方案"), state: "done", detail: t("{n} 项", { n: counts.changes }), durationMs: Math.max(1, Date.now() - started) });
+      replyText = t("已在「仅本地」模式下按文件名规则生成方案，未请求任何 AI 模型。");
+    } else if (indexReady.value) {
+      const parsed = sentenceSearch(text, new Date());
+      const local = await scopedQuery(account, { ...parsed.query, limit: ROW_LIMIT }, scope);
+      const result = await DriveService.SearchIndex(account, local);
+      const card: FilesCard = {
+        kind: "files",
+        id: `local-${++planSerial}`,
+        title: t("本地索引结果"),
+        state: "done",
+        note: "",
+        total: result.total,
+        rows: cardRows(result.hits ?? []),
+        aggregate: [],
+        query: local,
+      };
+      cards.push(card);
+      traces.push({ tool: "search_files", label: t("已查询本地索引"), state: "done", detail: t("{n} 项", { n: result.total }), durationMs: Math.max(1, Date.now() - started) });
+      replyText = result.total
+        ? t("已在「仅本地」模式下从本地索引找到 {n} 项匹配结果，未请求外部模型。", { n: result.total })
+        : t("在本地索引中未找到匹配项（仅本地模式，未请求外部模型）。");
+    } else {
+      traces.push({ tool: "search_files", label: t("无法查询本地索引"), state: "failed", detail: t("本地索引还在建立，完成后才能查找") });
+    }
+  } catch (err) {
+    traces.push({ tool: "search_files", label: t("本地检索失败"), state: "failed", detail: errorText(err) });
+  } finally {
+    if (serial === taskSerial) assistant.busy = "";
+  }
+  if (serial !== taskSerial) return;
+  conv.turns.push({
+    id: `t${Date.now().toString(36)}${(++planSerial).toString(36)}`,
+    at: new Date().toISOString(),
+    user: text,
+    scope: snapshotScope(scope),
+    text: replyText,
+    traces,
+    cards,
+    usage: { input: 0, output: 0, calls: 0 },
+    stop: "end",
+    error: "",
+    denied: false,
+    notice: "",
+    mode: "tools",
+    modeNote: "",
+  });
+  await saveConversation(conv);
+}
 
 /**
  * localFallback answers a sentence without a model: the local index for
@@ -6479,7 +7122,10 @@ export async function connectLocal() {
   if (h.plan) {
     assistant.plan = h.plan;
     assistant.planBack = assistant.screen === "chat" ? "chat" : "home";
+    assistant.planDrawer = false;
     assistant.screen = "plan";
+    ui.copilotOpen = false;
+    if (ui.route !== "assistant") ui.route = "assistant";
     say("");
     return;
   }
@@ -6999,6 +7645,10 @@ async function identifyPlan(plan: AssistantPlan, serial: number, room: () => num
 export async function identifyRemaining() {
   const p = assistant.plan;
   if (!p || p.kind !== "media" || !p.low.length || !idle() || assistant.account !== currentId.value) return;
+  if (assistant.autonomy === "local") {
+    say(t("当前处于「仅本地」模式，未向外部模型发送任何内容。"), "info");
+    return;
+  }
   if (!aiReady.value) {
     needModel({ kind: "identify" }, t("识别剩下的 {n} 组", { n: p.low.length }));
     return;
@@ -7068,6 +7718,10 @@ export async function reviewPlan(): Promise<void> {
 async function refinePlan(text: string, review = false) {
   const p = assistant.plan;
   if (!p || p.kind !== "media" || !idle() || assistant.account !== currentId.value) return;
+  if (assistant.autonomy === "local") {
+    say(t("当前处于「仅本地」模式，未向外部模型发送任何内容。"), "info");
+    return;
+  }
   if (!aiReady.value) {
     needModel({ kind: "refine", text, review }, review ? t("AI 复核整份计划") : text);
     return;
@@ -7085,7 +7739,7 @@ async function refinePlan(text: string, review = false) {
   }
   if (!alwaysAllowed()) {
     const go = await askConsent({
-      title: review ? t("要让 AI 复核整份计划吗？") : t("要按这句话重新识别吗？"),
+      title: review ? t("用 AI 复核整份计划？") : t("按补充要求重新识别？"),
       lede: review ? t("将复核全部候选组，包括已命中规则的项目；只更新预览，不会执行文件操作。") : t("只询问这一次。"),
       sends: review
         ? t("{groups} 个候选组的文件名模式和规则或 AI 的识别结果。不发送路径、样本或 TMDB 返回的标题和年份。", { groups: p.groups.length })
@@ -7103,7 +7757,7 @@ async function refinePlan(text: string, review = false) {
   let changed = false;
   let cost = 0;
   try {
-    const reply = await complete(prepared.request, review ? t("正在让 AI 复核整份计划…") : t("正在按补充要求重新识别…"));
+    const reply = await complete(prepared.request, review ? t("正在复核计划…") : t("正在按补充要求重新识别…"));
     if (serial !== taskSerial) return;
     cost = reply.input + reply.outputTokens;
     const updates = parseIdentities(reply.output, p.groups);
@@ -7256,16 +7910,27 @@ export async function keepAllPlanItems(): Promise<void> {
 }
 
 /** Only complete file coverage resolves an arrival; failure/skips never do. */
-async function updatePlanArrivals(account: string, p: AssistantPlan, completed = new Set<string>(), recordId = ""): Promise<void> {
+async function updatePlanArrivals(account: string, p: AssistantPlan, completed = new Set<string>(), recordId = ""): Promise<boolean> {
   const reviewed = new Set(planItems(p).filter((c) => p.reviews.includes(planReviewKey(c, p))).map((c) => c.item.id));
-  for (const a of p.arrivals) {
-    const files = p.groups.flatMap((g) => g.files).filter((f) => f.id === a.fileId || p.tree.ancestorsOf(f.id).includes(a.fileId));
+  const targets = new Map<string, Arrival>(p.arrivals.map((a) => [a.id, a]));
+  if (completed.size > 0 && inbox.account === account) {
+    for (const a of inbox.arrivals) {
+      if (a.state !== "new" || !a.fileId || targets.has(a.id)) continue;
+      const matches = [...completed].some((fid) => fid === a.fileId || p.tree.ancestorsOf(fid).includes(a.fileId));
+      if (matches) targets.set(a.id, a);
+    }
+  }
+  let changed = false;
+  const sourceFiles: Pick<Entry, "id">[] = p.groups.length ? p.groups.flatMap((g) => g.files) : planItems(p).map((c) => c.item);
+  for (const a of targets.values()) {
+    const files = sourceFiles.filter((f) => f.id === a.fileId || p.tree.ancestorsOf(f.id).includes(a.fileId));
     const covered = files.length > 0 && files.every((f) => completed.has(f.id) || reviewed.has(f.id));
     const row = inbox.account === account ? inbox.arrivals.find((r) => r.id === a.id) : undefined;
     const state = covered ? (files.some((f) => completed.has(f.id)) ? "organized" : "reviewed") : "new";
     // A partial review must not reset a previously completed execution.
     if (!covered && row?.state === "organized") continue;
     if (row?.state !== state || (state === "organized" && row.recordId !== recordId)) {
+      changed = true;
       invalidateInboxLoad(account);
       await DriveService.SetArrival(account, a.id, state, state === "organized" ? recordId : "");
       invalidateInboxLoad(account);
@@ -7275,6 +7940,7 @@ async function updatePlanArrivals(account: string, p: AssistantPlan, completed =
     arrivalPlans.delete(`${account}/${a.id}`);
     delete inbox.summaries[a.id];
   }
+  return changed;
 }
 
 function editPlan(picks: Record<string, boolean>, names: Record<string, string>) {
@@ -7327,6 +7993,7 @@ export function planBackTo() {
   const back = assistant.planBack;
   dropTask();
   assistant.plan = null;
+  assistant.planDrawer = false;
   assistant.confirming = false;
   say("");
   if (back === "chat" && assistant.conversation) {
@@ -7434,8 +8101,8 @@ export async function runPlan(keepUndecided?: boolean) {
   const done = record;
   if (account === currentId.value) void reload(false);
   const completed = new Set((done.items ?? []).filter((item) => item.done && !item.error).map((item) => item.fileId));
-  await run(t("更新新文件提醒"), () => updatePlanArrivals(account, p!, completed, done.id));
-  if (p.arrivals.length) await loadInbox(account);
+  const updated = await run(t("更新新文件提醒"), () => updatePlanArrivals(account, p!, completed, done.id));
+  if (p.arrivals.length || updated) await loadInbox(account);
   if (account !== currentId.value || assistant.account !== account) {
     const n = recordCounts(done);
     const name = accountName(account);
@@ -7454,6 +8121,7 @@ export async function runPlan(keepUndecided?: boolean) {
     await markRecordCard((c) => c.planId === plan.id, { state: "done", recordId: done.id, note: done.stopped ? t("已停止") : "" });
   }
   assistant.plan = null;
+  assistant.planDrawer = false;
   assistant.receipt = done;
   assistant.receiptKept = kept;
   assistant.screen = "receipt";
@@ -7529,6 +8197,8 @@ export function openAssistantRecord(record: OrganizeRecord) {
   assistant.receipt = record;
   assistant.receiptKept = 0;
   assistant.screen = "receipt";
+  ui.copilotOpen = false;
+  if (ui.route !== "assistant") ui.route = "assistant";
   say("");
 }
 
@@ -7543,13 +8213,336 @@ export function assistantHome() {
   assistant.conversation = null;
   handles = new Handles();
   drafts.clear();
-  extensionConsents.clear();
   assistant.plan = null;
+  assistant.planDrawer = false;
   assistant.receipt = null;
   assistant.confirming = false;
   say("");
   void loadAssistantHistory();
   void loadConversations();
+  void loadAssistantInsights();
+}
+
+/* ---------- Zero-Token Local Insights & Smart Arrival Actions ---------- */
+
+export const assistantInsights = reactive({
+  account: "",
+  loading: false,
+  dupGroups: 0,
+  dupWaste: 0,
+  unfinishedLarge: 0,
+  failedCloudTasks: 0,
+  usedBytes: 0,
+  limitBytes: 0,
+  topFolder: "",
+  topFolderBytes: 0,
+});
+
+let insightsSerial = 0;
+
+export async function loadAssistantInsights(account = currentId.value) {
+  if (!account || removedAccounts.has(account)) return;
+  const serial = ++insightsSerial;
+  if (assistantInsights.account !== account) {
+    assistantInsights.account = account;
+    assistantInsights.dupGroups = 0;
+    assistantInsights.dupWaste = 0;
+    assistantInsights.unfinishedLarge = 0;
+    assistantInsights.failedCloudTasks = 0;
+    assistantInsights.usedBytes = 0;
+    assistantInsights.limitBytes = 0;
+    assistantInsights.topFolder = "";
+    assistantInsights.topFolderBytes = 0;
+  }
+  assistantInsights.loading = true;
+  try {
+    const [statsRes, tasksRes, quotaRes] = await Promise.allSettled([
+      DriveService.FolderStats(account, ""),
+      DriveService.Tasks(account, ""),
+      DriveService.Quota(),
+    ]);
+    if (serial !== insightsSerial || account !== currentId.value) return;
+    assistantInsights.account = account;
+    if (statsRes.status === "fulfilled" && statsRes.value) {
+      assistantInsights.dupGroups = statsRes.value.dupGroups;
+      assistantInsights.dupWaste = statsRes.value.dupWaste;
+      assistantInsights.unfinishedLarge = statsRes.value.unfinished ?? 0;
+      const top = statsRes.value.largest?.find((e) => e.folder);
+      assistantInsights.topFolder = top?.name ?? "";
+      assistantInsights.topFolderBytes = top?.size ?? 0;
+    }
+    if (tasksRes.status === "fulfilled" && tasksRes.value) {
+      assistantInsights.failedCloudTasks = (tasksRes.value.tasks ?? []).filter((tk) => tk.phase === "PHASE_TYPE_ERROR").length;
+    }
+    if (quotaRes.status === "fulfilled" && quotaRes.value) {
+      assistantInsights.usedBytes = quotaRes.value.usage;
+      assistantInsights.limitBytes = quotaRes.value.limit;
+    }
+  } finally {
+    if (serial === insightsSerial && account === currentId.value) assistantInsights.loading = false;
+  }
+}
+
+/** Deterministically strips social/Twitter clutter from selected arrivals without any model request. */
+export async function cleanArrivalTitles(arrivals: Arrival[]) {
+  const account = currentId.value;
+  if (!account || !idle()) return;
+  const chosen = arrivals.filter((a) => a.account === account && a.state === "new" && !!a.fileId);
+  if (!chosen.length) return;
+  const ids = [...new Set(chosen.map((a) => a.fileId))];
+  const idSet = new Set(ids);
+  const serial = taskSerial;
+  assistant.account = account;
+  assistant.busy = t("正在生成标题清洗预览…");
+  say("");
+  let entries: Entry[] = [];
+  try {
+    entries = (await DriveService.PlanTree(account, "", ids, [])) ?? [];
+  } catch (err) {
+    if (serial !== taskSerial) return;
+    assistant.busy = "";
+    say(errorText(err), "error");
+    return;
+  }
+  if (serial !== taskSerial) return;
+  assistant.busy = "";
+  const tree = treeOf(entries, "");
+  const items: ProposedItem[] = [];
+  for (const e of entries) {
+    if (e.folder) continue;
+    if (!idSet.has(e.id) && !tree.ancestorsOf(e.id).some((aid) => idSet.has(aid))) continue;
+    const cleaned = cleanFileName(e.name);
+    if (cleaned && cleaned !== e.name) {
+      items.push({ id: e.id, folder: false, toPath: null, name: cleaned, trash: false });
+    }
+  }
+  if (!items.length) {
+    say(t("所选文件名称已经较规范，无需清洗"), "info");
+    return;
+  }
+  await openPlan(t("正在生成标题清洗预览…"), async (acc) => {
+    const plan = await changesPlan(acc, t("清洗 {n} 项标题", { n: items.length }), items);
+    plan.arrivals = chosen.map((a) => ({ ...a }));
+    plan.origin = "rules";
+    plan.basis = t("按本地清洗规则生成，未请求模型；确认后才会改名。");
+    return plan;
+  });
+}
+
+/** Limits the conversation to the selected arrivals. */
+export async function askAboutArrivals(arrivals: Arrival[], prompt: string) {
+  const chosen = arrivals.filter((a) => a.account === currentId.value && !!a.fileId);
+  if (!chosen.length) return;
+  const scope: AskScope = {
+    entries: chosen.map((a) => ({ id: a.fileId, name: a.name, folder: false })),
+  };
+  await askAssistant(prompt, scope);
+}
+
+/* ---------- Phase 2: Right Copilot Drawer & Context Binding ---------- */
+
+export function bindCopilotContext(): AskScope {
+  if (ui.route === "viewer" && viewer.entry) {
+    return { entries: [{ id: viewer.entry.id, name: viewer.entry.name, folder: viewer.entry.folder }] };
+  }
+  if (ui.route === "files" && pickedEntries.value.length) {
+    return { entries: pickedEntries.value.map((e) => ({ id: e.id, name: e.name, folder: e.folder })) };
+  }
+  if (ui.route === "files" && drive.trail.length) {
+    return { folder: drive.trail.map((c) => ({ id: c.id, name: c.name })) };
+  }
+  return {};
+}
+
+function ensureCopilotSession() {
+  if (!idle()) return;
+  assistant.scope = bindCopilotContext();
+  if (!assistant.conversation || assistant.account !== currentId.value) {
+    assistant.account = currentId.value;
+    assistant.conversation = newConversationView();
+    handles = new Handles();
+    drafts.clear();
+  }
+  assistant.screen = "chat";
+}
+
+export async function askCopilotDrawer(text: string, scope?: AskScope) {
+  if (!currentId.value || !idle()) return;
+  ensureCopilotSession();
+  const nextScope = snapshotScope(scope ?? bindCopilotContext());
+  assistant.scope = nextScope;
+  await startTurn(text, nextScope);
+}
+
+export function openAssistantPage() {
+  ui.copilotOpen = false;
+  openNav("assistant");
+  assistant.screen = assistant.live ? "chat" : pendingArrivals.value.length || !assistant.conversation?.turns.length ? "home" : "chat";
+  void nextTick(() => document.getElementById("ai-prompt")?.focus());
+}
+
+export function openCopilotDrawer() {
+  if (ui.route === "assistant") {
+    void nextTick(() => document.getElementById("ai-prompt")?.focus());
+    return;
+  }
+  if (ui.route === "settings" || ui.route === "lan") {
+    openNav("assistant");
+    void nextTick(() => document.getElementById("ai-prompt")?.focus());
+    return;
+  }
+  ensureCopilotSession();
+  if (ui.route === "viewer" || (ui.route === "files" && !videoWorksShown.value)) {
+    ui.panelTab = "assistant";
+    setPanelOpen(true);
+    ui.workspace = "info";
+  } else {
+    ui.copilotOpen = true;
+  }
+  void nextTick(() => document.getElementById("copilot-prompt")?.focus());
+}
+
+export function toggleCopilotDrawer() {
+  if (ui.route === "assistant") {
+    void nextTick(() => document.getElementById("ai-prompt")?.focus());
+    return;
+  }
+  if (ui.route === "settings" || ui.route === "lan") {
+    openCopilotDrawer();
+    return;
+  }
+  if (ui.route === "viewer" || (ui.route === "files" && !videoWorksShown.value)) {
+    const narrow = workspaceQuery.matches;
+    const shown = narrow ? ui.workspace === "info" && ui.panelTab === "assistant" : ui.panelOpen && ui.panelTab === "assistant";
+    if (shown) {
+      if (narrow) ui.workspace = "files";
+      else setPanelOpen(false);
+    } else {
+      ensureCopilotSession();
+      ui.panelTab = "assistant";
+      setPanelOpen(true);
+      ui.workspace = "info";
+      void nextTick(() => document.getElementById("copilot-prompt")?.focus());
+    }
+    return;
+  }
+  ui.copilotOpen = !ui.copilotOpen;
+  if (ui.copilotOpen) {
+    ensureCopilotSession();
+    void nextTick(() => document.getElementById("copilot-prompt")?.focus());
+  }
+}
+
+export function openCopilotFullPage() {
+  if (!leaveSavedHistory(openCopilotFullPage)) return;
+  ui.copilotOpen = false;
+  assistant.screen = assistant.live || assistant.conversation?.turns.length ? "chat" : "home";
+  ui.route = "assistant";
+}
+
+/* ---------- Phase 3: Explicit Single-File Document Copilot ---------- */
+
+export const viewerCopilot = reactive({
+  fileId: "",
+  loading: false,
+  error: "",
+  answer: "",
+  charCount: 0,
+});
+let viewerCopilotSerial = 0;
+let viewerCopilotRequestId = "";
+
+function resetViewerCopilot() {
+  viewerCopilotSerial += 1;
+  if (viewerCopilotRequestId) {
+    const reqId = viewerCopilotRequestId;
+    viewerCopilotRequestId = "";
+    void DriveService.AICancel(reqId).catch(() => undefined);
+  }
+  viewerCopilot.fileId = "";
+  viewerCopilot.loading = false;
+  viewerCopilot.error = "";
+  viewerCopilot.answer = "";
+  viewerCopilot.charCount = 0;
+}
+
+/** Explicit single-file opt-in document summary / Q&A inside FileViewer's Copilot tab. */
+export async function summarizeViewerDocument(question?: string) {
+  const entry = viewer.entry;
+  const account = currentId.value;
+  if (!entry || !account || viewerCopilot.loading || !idle()) return;
+  if (assistant.autonomy === "local") {
+    viewerCopilot.fileId = entry.id;
+    viewerCopilot.error = t("当前处于「仅本地」模式，未向外部模型发送任何内容。");
+    return;
+  }
+  if (!aiReady.value) {
+    viewerCopilot.fileId = entry.id;
+    viewerCopilot.error = t("请先在「AI 设置」中配置模型");
+    return;
+  }
+  const serial = ++viewerCopilotSerial;
+  viewerCopilot.loading = true;
+  viewerCopilot.error = "";
+  viewerCopilot.answer = "";
+  viewerCopilot.fileId = entry.id;
+  let reqId = "";
+  try {
+    let text = viewer.text?.text ?? "";
+    if (!text) {
+      const preview = await DriveService.ReadTextAccount(account, entry.id);
+      if (serial !== viewerCopilotSerial || viewer.entry?.id !== entry.id || currentId.value !== account) return;
+      if (preview.encoding === "unknown" || !preview.text?.trim()) {
+        viewerCopilot.error = t("当前文件格式不支持直接读取正文文本");
+        return;
+      }
+      text = preview.text;
+    }
+    const bounded = text.slice(0, 20000);
+    viewerCopilot.charCount = bounded.length;
+    const prompt = question?.trim() || t("请用 3–5 条要点总结这份文档的核心内容");
+    if (!accountById(account)?.aiContentConsent) {
+      assistant.account = account;
+      const chars = bounded.length + prompt.length;
+      const estimate = { low: Math.max(50, Math.round(chars / 4)), high: Math.max(120, Math.round(chars / 2)) };
+      const go = await askConsent({
+        level: "content",
+        title: t("要把这份文档的正文发给模型吗？"),
+        lede: t("将读取并发送当前文档的文本内容用于总结或问答；不会发送账号凭据或其他文件。"),
+        sends: t("文件名「{name}」与前 {n} 个字符的文档正文。", { name: entry.name, n: bounded.length }),
+        notSends: t("不会发送账号凭据、本地路径、下载或分享链接，以及其他文件的内容。"),
+        estimate,
+        limit: 0,
+        onRemember: async () => {
+          await setAIConsent(account, "content", true);
+        },
+      });
+      if (serial !== viewerCopilotSerial || viewer.entry?.id !== entry.id || currentId.value !== account) return;
+      if (!go) {
+        viewerCopilot.error = t("已取消：未向外部模型发送文档内容。");
+        return;
+      }
+    }
+    reqId = `doc-${++aiRequestSerial}`;
+    viewerCopilotRequestId = reqId;
+    const reply = await DriveService.AIChat(reqId, {
+      system: "You are helping the user understand one explicitly authorized document. Be concise, accurate, and cite only the provided document content.", // i18n-ignore
+      messages: [
+        { role: "user", content: `File: ${entry.name}\n\nContent:\n${bounded}\n\nRequest: ${prompt}`, toolCalls: [], toolCallId: "" }, // i18n-ignore
+      ],
+      tools: [],
+      stream: false,
+    });
+    if (serial !== viewerCopilotSerial || viewer.entry?.id !== entry.id || currentId.value !== account) return;
+    viewerCopilot.answer = reply.text || t("未获得回答");
+  } catch (err) {
+    if (serial === viewerCopilotSerial && viewer.entry?.id === entry.id && currentId.value === account) {
+      viewerCopilot.error = errorText(err);
+    }
+  } finally {
+    if (reqId && viewerCopilotRequestId === reqId) viewerCopilotRequestId = "";
+    if (serial === viewerCopilotSerial) viewerCopilot.loading = false;
+  }
 }
 
 /* ---------- Organize on Ingestion ---------- */
@@ -7784,6 +8777,7 @@ watch(
     if (route === "assistant") {
       void loadConversations();
       void loadAssistantHistory();
+      void loadAssistantInsights();
     }
   },
 );
@@ -8530,6 +9524,7 @@ export async function openViewer(entry: Entry, siblings?: Entry[]): Promise<bool
     viewer.siblings = (siblings ?? visibleFiles.value).filter((e) => e.preview && e.parentId === entry.parentId);
     if (!viewer.siblings.some((e) => e.id === entry.id)) viewer.siblings.push(entry);
   }
+  if (viewer.entry?.id !== entry.id) resetViewerCopilot();
   viewer.entry = entry;
   viewer.comic = false;
   viewer.kind = viewerKind(entry);
@@ -8724,6 +9719,7 @@ export async function loadViewer(fresh = true) {
 }
 
 export function closeViewer() {
+  resetViewerCopilot();
   viewerFolderSerial += 1;
   viewer.folderLoading = false;
   viewer.folderError = "";

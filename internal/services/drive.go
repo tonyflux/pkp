@@ -1193,6 +1193,27 @@ func (d *DriveService) ReadText(ctx context.Context, fileID string) (TextPreview
 	if err != nil {
 		return TextPreview{}, err
 	}
+	return d.readText(ctx, s, fileID)
+}
+
+// ReadTextAccount reads a text file's head using the explicitly specified account when provided.
+func (d *DriveService) ReadTextAccount(ctx context.Context, account, fileID string) (TextPreview, error) {
+	var (
+		s   *accountSession
+		err error
+	)
+	if account != "" {
+		s, err = d.sessionFor(account)
+	} else {
+		s, err = d.viewerAccount(ctx)
+	}
+	if err != nil {
+		return TextPreview{}, err
+	}
+	return d.readText(ctx, s, fileID)
+}
+
+func (d *DriveService) readText(ctx context.Context, s *accountSession, fileID string) (TextPreview, error) {
 	file, err := d.getFile(context.Background(), s, fileID, drive.GetFileParams{Usage: drive.UsageFetch})
 	if err != nil {
 		return TextPreview{}, err
@@ -1200,9 +1221,6 @@ func (d *DriveService) ReadText(ctx context.Context, fileID string) (TextPreview
 	link := file.ContentLink()
 	if link == "" {
 		return TextPreview{}, errNoDownloadLink
-	}
-	if err != nil {
-		return TextPreview{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, driveTimeout)
 	defer cancel()

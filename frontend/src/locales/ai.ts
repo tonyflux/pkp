@@ -18,37 +18,37 @@ export default {
   },
   "根据本地规则与 TMDB 匹配生成，确认后才会修改云盘。": {
     tw: "根據本機規則與 TMDB 比對產生，確認後才會修改雲端硬碟。",
-    en: "Matched by local rules and TMDB; nothing touches your drive until you confirm.",
+    en: "Matched by local rules and TMDB; no drive changes are made until you confirm.",
     ja: "ローカルルールと TMDB で照合しました。確認するまでクラウドドライブは変わりません。",
     ko: "로컬 규칙과 TMDB 대조로 만들었으며 직접 확인하기 전에는 드라이브가 바뀌지 않습니다.",
   },
   "结合本地规则与 AI 识别生成，确认后才会修改云盘。": {
     tw: "結合本機規則與 AI 辨識產生，確認後才會修改雲端硬碟。",
-    en: "Matched with local rules and AI; nothing touches your drive until you confirm.",
+    en: "Matched with local rules and AI; no drive changes are made until you confirm.",
     ja: "ローカルルールと AI の識別で作成しました。確認するまでクラウドドライブは変わりません。",
     ko: "로컬 규칙과 AI 인식으로 만들었으며 직접 확인하기 전에는 드라이브가 바뀌지 않습니다.",
   },
   "AI 在对话中建议的更改，逐项确认后才会修改云盘。": {
     tw: "AI 在對話中建議的變更，逐項確認後才會修改雲端硬碟。",
-    en: "Changes suggested in chat—only items you confirm will touch your drive.",
-    ja: "会話の中で AI が提案した変更です。あなたが 1 つずつ確認した後にだけ実行されます。",
+    en: "Changes suggested in chat. Only confirmed items are applied to your drive.",
+    ja: "会話の中で AI が提案した変更です。1 つずつ確認した後にだけ実行されます。",
     ko: "대화 중 AI가 제안한 변경입니다. 항목별로 확인한 뒤에만 드라이브에 반영됩니다.",
   },
-  "根据您设置的重命名规则生成，未使用 AI 模型。": {
-    tw: "根據您設定的重新命名規則產生，未使用 AI 模型。",
+  "按重命名规则生成，未使用 AI 模型。": {
+    tw: "依重新命名規則產生，未使用 AI 模型。",
     en: "Built from your rename rules; no AI model used.",
     ja: "設定した名前変更ルールだけで作成しました。AI モデルは使っていません。",
     ko: "설정한 이름 변경 규칙으로 만들었으며 AI 모델은 쓰지 않았습니다.",
   },
   "AI 建议移到回收站，确认后再勾选": {
     tw: "AI 建議移至垃圾桶，確認後再勾選",
-    en: "The AI suggests moving this to the Trash; check it once you're sure",
+    en: "Suggested for Trash by AI; review before selecting",
     ja: "AI はゴミ箱への移動を提案しています。確認してからチェックしてください",
     ko: "AI가 휴지통으로 이동을 제안합니다. 확인한 뒤 선택하세요",
   },
   "名称来自 TMDB 精确匹配 · 未请求模型": {
     tw: "名稱來自 TMDB 精確比對 · 未請求模型",
-    en: "Names from an exact TMDB match · no model asked",
+    en: "Names from an exact TMDB match · no model used",
     ja: "名前は TMDB の完全一致から · モデル未使用",
     ko: "TMDB 정확 일치에서 가져온 이름 · 모델 요청 없음",
   },
@@ -60,7 +60,7 @@ export default {
   },
   "按文件名规则命名 · 未请求模型": {
     tw: "依檔名規則命名 · 未請求模型",
-    en: "Named by file-name rules · no model asked",
+    en: "Named by file-name rules · no model used",
     ja: "ファイル名ルールで命名 · モデル未使用",
     ko: "파일 이름 규칙으로 이름 지정 · 모델 요청 없음",
   },
@@ -290,12 +290,12 @@ export default {
   回答: { tw: "回答", en: "The reply", ja: "回答", ko: "응답" },
   "groups 中的每一项": { tw: "groups 中的每一項", en: "Each item in groups", ja: "groups の各項目", ko: "groups의 각 항목" },
   按补充要求重新识别: { tw: "依補充要求重新辨識", en: "Recognize again with your note", ja: "補足に沿って再識別", ko: "추가 요청대로 다시 인식" },
-  "{groups} 个候选组的文件名模式、上一轮识别结果以及您补充的说明（不发送路径与样本）。": {
-    tw: "{groups} 個候選組的檔名模式、上一輪辨識結果以及您補充的說明（不傳送路徑與樣本）。",
+  "{groups} 个候选组的文件名模式、上一轮识别结果及补充说明（不发送路径与样本）。": {
+    tw: "{groups} 個候選組的檔名模式、上一輪辨識結果與補充說明（不傳送路徑與樣本）。",
     en: (p) =>
-      `File-name patterns and last results of ${p.groups} candidate ${p.groups === "1" ? "group" : "groups"}, plus your instructions. No paths or samples are sent.`,
-    ja: "{groups} 個の候補グループのファイル名パターンと前回の識別結果、そして追加の指示。パスとサンプルは送信しません。",
-    ko: "후보 그룹 {groups}개의 파일 이름 패턴과 이전 인식 결과, 그리고 추가 요청. 경로와 샘플은 전송하지 않습니다.",
+      `File-name patterns and previous results of ${p.groups} candidate ${p.groups === "1" ? "group" : "groups"}, plus additional instructions. No paths or samples are sent.`,
+    ja: "{groups} 個の候補グループのファイル名パターンと前回の識別結果、および追加の指示。パスとサンプルは送信しません。",
+    ko: "후보 그룹 {groups}개의 파일 이름 패턴과 이전 인식 결과, 추가 요청. 경로와 샘플은 전송하지 않습니다.",
   },
 
   /* ---------------- agent ---------------- */
@@ -419,9 +419,9 @@ export default {
   },
   "本次对话已达用量上限并暂停，已获取的结果仍会保留。": {
     tw: "本次對話已達用量上限並暫停，已取得的結果仍會保留。",
-    en: "Reached this chat's usage limit and paused here—results collected so far are saved.",
-    ja: "この会話の使用量上限に達したためここで止めました。これまでの結果は残っています。",
-    ko: "이 대화의 사용량 한도에 도달해 여기서 멈췄습니다. 지금까지 나온 결과는 그대로 유지됩니다.",
+    en: "Usage limit reached for this conversation. Collected results are saved.",
+    ja: "この会話の使用量上限に達したため停止しました。取得済みの結果は保持されています。",
+    ko: "이 대화의 사용량 한도에 도달해 중단했습니다. 지금까지의 결과는 저장되어 있습니다.",
   },
   "可在「AI 设置」中调高单个对话上限或开启不限制，将于下一轮生效（费用仍按实际用量结算）。": {
     tw: "可在「AI 設定」中調高單一對話上限或開啟不限制，將於下一輪生效（費用仍依實際用量結算）。",
@@ -438,7 +438,7 @@ export default {
   },
   "已取消，未向模型发送任何内容。": {
     tw: "已取消，未向模型傳送任何內容。",
-    en: "Cancelled; nothing was sent to the model.",
+    en: "Canceled; nothing was sent to the model.",
     ja: "キャンセルしました。モデルには何も送信していません。",
     ko: "취소했습니다. 모델에 아무것도 보내지 않았습니다.",
   },
@@ -454,7 +454,7 @@ export default {
     ja: "この機能は現在利用できません",
     ko: "이 기능은 지금 사용할 수 없습니다",
   },
-  "已取消。": { tw: "已取消。", en: "Cancelled.", ja: "キャンセルしました。", ko: "취소했습니다." },
+  "已取消。": { tw: "已取消。", en: "Canceled.", ja: "キャンセルしました。", ko: "취소했습니다." },
   "回答超出长度，已截断。": {
     tw: "回答超出長度，已截斷。",
     en: "The reply was too long and was cut off.",
@@ -468,10 +468,10 @@ export default {
     ja: "{error}。何も実行していません",
     ko: "{error}. 아무 작업도 실행하지 않았습니다",
   },
-  "本轮已调用 {n} 次模型并暂停，您可以继续提问。": {
-    tw: "本輪已呼叫 {n} 次模型並暫停，您可以繼續提問。",
+  "本轮已调用 {n} 次模型并暂停，可继续提问。": {
+    tw: "本輪已呼叫 {n} 次模型並暫停，可繼續提問。",
     en: "Paused after {n} model calls in this turn; you can continue asking.",
-    ja: "このターンでモデルを {n} 回呼び出したため一度止めました。続けて質問できます。",
-    ko: "이번 차례에 모델을 {n}번 호출해 잠시 멈췄습니다. 이어서 계속 물어보실 수 있습니다.",
+    ja: "このターンでモデルを {n} 回呼び出したため一時停止しました。続けて質問できます。",
+    ko: "이번 차례에 모델을 {n}번 호출해 잠시 멈췄습니다. 이어서 계속 질문할 수 있습니다.",
   },
 } satisfies Messages;
