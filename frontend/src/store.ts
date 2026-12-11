@@ -12,7 +12,8 @@ import { enqueueFileTask, fileTasks, settleFileTask, stopFileTask, taskCounts, t
 import { playFinished } from "./plays";
 import { closeShareImport, openShareImport, shareImport, shareImportBusy, shareImportPending } from "./shareimport";
 import { shareLink } from "./sharelink";
-import { AppLockService, AppearanceService, DriveService, ExternalOpenService, MenuBarService, NotifyService, PlayerService, TelemetryService } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import { clearLinkPreviewCache, linkCanonicalKey, resolveLinkCloudStatus, type LinkCloudStatus, type OfflineLinkRecord } from "./linkpreview";
+import { AppLockService, AppearanceService, DriveService, EdgeDockService, ExternalOpenService, MenuBarService, NotifyService, PlayerService, TelemetryService } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import type {
   AIChatReply,
   AIDelta,
@@ -1586,6 +1587,21 @@ export const cloudAdd = reactive({
   // with the page's folder when it opens with nothing pending.
   dest: [] as Crumb[],
 });
+
+export function openCloudAddLink(url: string): void {
+  const trimmed = url.trim();
+  if (!trimmed) return;
+  cloudAdd.tab = "link";
+  if (!cloudAdd.draft.trim()) {
+    cloudAdd.draft = trimmed;
+  } else if (!cloudAdd.draft.includes(trimmed)) {
+    cloudAdd.draft = `${cloudAdd.draft.trimEnd()}\n${trimmed}`;
+  }
+  if (currentFolderId.value && !cloudAdd.dest.length) {
+    cloudAdd.dest = drive.trail.map((c) => ({ ...c }));
+  }
+  ui.cloudAddOpen = true;
+}
 
 // OS launches can arrive before login, unlock or the webview's subscriptions.
 // Go retains them until this window has staged each one for confirmation.
@@ -6299,6 +6315,7 @@ export async function runCard(turnId: string, cardId: string) {
       const missed = card.taskIds.length - again.length;
       const results = await DriveService.AddOfflineTasks(account, [...card.urls, ...again.map((hash) => `magnet:?xt=urn:btih:${hash}`)], destination.id);
       if (!results?.length) throw new Error(t("服务未返回操作结果，请重新查询实际状态"));
+      recordOfflineLinkResults(account, results);
       const ok = results.filter((result) => result.ok).length;
       const failed = results.length - ok + missed;
       card.state = failed ? "failed" : "done";
@@ -9388,12 +9405,86 @@ export function loadAllTasks(changed = false): Promise<void> {
   return Promise.all(accounts.list.filter((a) => !a.needsPassword).map((a) => loadTasks(changed, a.id))).then(() => undefined);
 }
 
+const OFFLINE_LINK_TASKS_KEY = "pkp.offlineLinkTasks";
+const OFFLINE_LINK_TASKS_LIMIT = 200;
+
+function loadOfflineLinkTasks(): Record<string, OfflineLinkRecord> {
+  try {
+    const raw = localStorage.getItem(OFFLINE_LINK_TASKS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, OfflineLinkRecord> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (!v || typeof v !== "object") continue;
+      const rec = v as Partial<OfflineLinkRecord>;
+      if (typeof rec.account !== "string" || typeof rec.key !== "string" || typeof rec.at !== "number") continue;
+      out[k] = {
+        account: rec.account,
+        key: rec.key,
+        taskId: typeof rec.taskId === "string" ? rec.taskId : "",
+        ok: !!rec.ok,
+        error: typeof rec.error === "string" ? rec.error : "",
+        at: rec.at,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+const offlineLinkTasks = reactive<Record<string, OfflineLinkRecord>>(loadOfflineLinkTasks());
+
+function saveOfflineLinkTasks() {
+  try {
+    const entries = Object.entries(offlineLinkTasks)
+      .sort((a, b) => b[1].at - a[1].at)
+      .slice(0, OFFLINE_LINK_TASKS_LIMIT);
+    const keep = new Set(entries.map(([k]) => k));
+    for (const k of Object.keys(offlineLinkTasks)) {
+      if (!keep.has(k)) delete offlineLinkTasks[k];
+    }
+    localStorage.setItem(OFFLINE_LINK_TASKS_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // Ignore storage quota/availability errors.
+  }
+}
+
+function recordOfflineLinkResults(account: string, results: readonly OfflineResult[]) {
+  if (!account || !results.length) return;
+  const now = Date.now();
+  let changed = false;
+  for (const r of results) {
+    if (!r.url) continue;
+    const key = linkCanonicalKey(r.url);
+    offlineLinkTasks[`${account}\n${key}`] = {
+      account,
+      key,
+      taskId: r.taskId || "",
+      ok: !!r.ok,
+      error: r.error || "",
+      at: now,
+    };
+    changed = true;
+  }
+  if (changed) saveOfflineLinkTasks();
+}
+
+export function linkCloudStatus(url: string): LinkCloudStatus | null {
+  const account = currentId.value;
+  if (!account) return null;
+  const record = offlineLinkTasks[`${account}\n${linkCanonicalKey(url)}`] ?? null;
+  return resolveLinkCloudStatus(url, account, currentTasks.value, record);
+}
+
 /** addOffline submits a cloud-add batch to the account on screen. */
 export async function addOffline(urls: string[], parentId: string) {
   const account = currentId.value;
   const results = await run(t("云添加"), () => DriveService.AddOfflineTasks(account, urls, parentId));
   if (!results) return [];
   drive.lastBatch = results ?? [];
+  recordOfflineLinkResults(account, drive.lastBatch);
   const ok = drive.lastBatch.filter((r) => r.ok).length;
   const failed = drive.lastBatch.length - ok;
   notify(

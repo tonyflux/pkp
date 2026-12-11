@@ -336,6 +336,7 @@ type DriveService struct {
 	connectivityWG     sync.WaitGroup
 	lan                *LANService
 	connectivityWake   chan struct{}
+	linkPreview        linkPreviewCache
 }
 
 // indexSession is one account's index together with the goroutine that

@@ -844,6 +844,20 @@ export function PreviewFile(fileID: string): $CancellablePromise<string> {
     return $Call.ByID(3880504729, fileID);
 }
 
+/**
+ * PreviewLink queries WhatsLink for metadata and screenshot previews of a magnet or ed2k link.
+ */
+export function PreviewLink(rawURL: string): $CancellablePromise<$models.LinkPreview> {
+    return $Call.ByID(3676782875, rawURL);
+}
+
+/**
+ * PreviewLinkImage proxies a validated WhatsLink screenshot URL into a base64 data URL.
+ */
+export function PreviewLinkImage(rawURL: string): $CancellablePromise<string> {
+    return $Call.ByID(4272456704, rawURL);
+}
+
 export function PreviewShareFile(account: string, shareID: string, passCodeToken: string, fileID: string): $CancellablePromise<$models.SharePreview> {
     return $Call.ByID(356170808, account, shareID, passCodeToken, fileID);
 }

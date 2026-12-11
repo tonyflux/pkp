@@ -121,6 +121,8 @@ export type {
     LibraryFile,
     LibraryOverride,
     LibraryPage,
+    LinkPreview,
+    LinkScreenshot,
     ListPage,
     ListRequest,
     LocalSettings,

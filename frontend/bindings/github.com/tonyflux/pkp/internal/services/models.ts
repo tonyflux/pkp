@@ -1746,6 +1746,27 @@ export interface LibraryPage {
 }
 
 /**
+ * LinkPreview summarizes magnet/ed2k metadata and preview frames from WhatsLink.
+ */
+export interface LinkPreview {
+    "url": string;
+    "type": string;
+    "fileType": string;
+    "name": string;
+    "size": number;
+    "count": number;
+    "screenshots": LinkScreenshot[] | null;
+}
+
+/**
+ * LinkScreenshot is one preview frame returned by WhatsLink.
+ */
+export interface LinkScreenshot {
+    "time": number;
+    "screenshot": string;
+}
+
+/**
  * ListPage is one page of a listing, from the index or from the server.
  */
 export interface ListPage {
