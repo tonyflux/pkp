@@ -31,45 +31,47 @@ import type { Entry } from "../../bindings/github.com/tonyflux/pkp/internal/serv
 const sheet = ref<HTMLElement>();
 const layout = ref<"grid" | "list">("grid");
 let sharePickerFocus: HTMLElement | null = null;
-watch(() => relocate.mode === "shareImport", async open => {
+watch(() => relocate.mode === "shareImport" || relocate.mode === "assistant", async open => {
   if (!open) { if (!appLocked.value && sharePickerFocus?.isConnected) sharePickerFocus.focus(); sharePickerFocus = null; return; }
   sharePickerFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   await nextTick();
-  if (relocate.mode === "shareImport" && !appLocked.value) sheet.value?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+  if ((relocate.mode === "shareImport" || relocate.mode === "assistant") && !appLocked.value) sheet.value?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
 });
 const open = computed(() => relocate.mode !== "");
 // Cleanup picks a folder to scan, with everything below it.
-const scoping = computed(() => relocate.mode === "cleanup");
+const scoping = computed(() => relocate.mode === "cleanup" || relocate.mode === "assistant");
 // The Cloud Add sheet's Save to: a folder to save into, nothing to move.
 const saving = computed(() => relocate.mode === "cloudAdd" || relocate.mode === "shareImport");
 // Whole sentences per mode: the verb sits differently in every language.
 const words = computed(() => {
   const name = targetName.value;
   switch (relocate.mode) {
+    case "assistant":
     case "sync":
     case "shareImport":
-      return { empty: t("这里没有子文件夹，可以选择这里。"), note: trailPath(relocate.trail), working: t("正在加载"), go: t("选择这个文件夹") };
+      return { empty: t("无子文件夹，可直接选择此文件夹。"), note: trailPath(relocate.trail), working: t("正在加载"), go: t("选择这个文件夹") };
     case "cleanup":
-      return { empty: t("这里没有子文件夹，可以直接扫描这里"), note: t("将扫描「{name}」及子文件夹", { name }), working: t("扫描中…"), go: t("扫描这里") };
+      return { empty: t("无子文件夹，可直接扫描此文件夹"), note: t("将扫描「{name}」及子文件夹", { name }), working: t("扫描中…"), go: t("扫描这里") };
     case "cloudAdd":
-      return { empty: t("这里没有子文件夹，可以直接保存到这里"), note: t("将保存到「{name}」", { name }), working: t("保存中…"), go: t("保存到这里") };
+      return { empty: t("无子文件夹，可直接保存到此处"), note: t("将保存到「{name}」", { name }), working: t("保存中…"), go: t("保存到这里") };
     case "copy":
-      return { empty: t("这里没有子文件夹，可以直接复制到这里"), note: t("将复制到「{name}」", { name }), working: t("复制中…"), go: t("复制到这里"), self: t("不能复制到所选文件夹自身") };
+      return { empty: t("无子文件夹，可直接复制到此处"), note: t("将复制到「{name}」", { name }), working: t("复制中…"), go: t("复制到这里"), self: t("不能复制到所选文件夹自身") };
     default:
-      return { empty: t("这里没有子文件夹，可以直接移动到这里"), note: t("将移动到「{name}」", { name }), working: t("移动中…"), go: t("移动到这里"), self: t("不能移动到所选文件夹自身") };
+      return { empty: t("无子文件夹，可直接移动到此处"), note: t("将移动到「{name}」", { name }), working: t("移动中…"), go: t("移动到这里"), self: t("不能移动到所选文件夹自身") };
   }
 });
 const title = computed(() => {
+  if (relocate.mode === "assistant") return t("选择处理范围");
   if (relocate.mode === "sync") return t("选择云端文件夹");
   if (relocate.mode === "cleanup") return t("选择扫描范围");
   if (saving.value) return t("选择保存位置");
   return relocate.mode === "copy" ? t("复制到") : t("移动到");
 });
 const subject = computed(() => {
+  if (relocate.mode === "assistant") return `${t("所属账号")} · ${accountName(relocate.account)} · ${t("包含所有子文件夹")}`;
   if (relocate.mode === "sync" || relocate.mode === "shareImport") return `${t("所属账号")} · ${accountName(relocate.account)}`;
   if (scoping.value) return t("包含所有子文件夹");
   if (relocate.mode === "cloudAdd") return t("云添加的任务保存在这里");
-  if (saving.value) return t("云添加的任务保存在这里；确认时还可以在其中按作品新建文件夹");
   const items = relocate.items;
   return items.length === 1 ? t("「{name}」", { name: items[0].name }) : t("「{name}」等 {n} 项", { name: items[0]?.name ?? "", n: items.length });
 });
@@ -120,7 +122,7 @@ async function submitName() {
 // Esc steps back one layer: the name row, then the search, then the sheet.
 function onKeydown(ev: KeyboardEvent) {
   if (!open.value || appLocked.value) return;
-  if (ev.key === "Tab" && relocate.mode === "shareImport") {
+  if (ev.key === "Tab" && (relocate.mode === "shareImport" || relocate.mode === "assistant")) {
     const items = Array.from(sheet.value?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)') ?? []);
     const first = items[0], last = items.at(-1);
     if (ev.shiftKey && (document.activeElement === first || !sheet.value?.contains(document.activeElement))) { ev.preventDefault(); last?.focus(); }
@@ -172,7 +174,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
 
         <div class="place">
           <nav v-if="!searching" class="crumbs" :aria-label="scoping ? t('文件夹位置') : t('目标位置')">
-            <button class="quiet" :class="{ here: !relocate.trail.length }" @click="relocateTo([])">{{ t("全部文件") }}</button>
+            <button class="quiet" :class="{ here: !relocate.trail.length }" @click="relocateTo([])">{{ relocate.mode === "assistant" ? `${accountName(relocate.account)} · ${t("整个云盘")}` : t("全部文件") }}</button>
             <template v-for="(crumb, i) in relocate.trail" :key="crumb.id">
               <Icon name="chevronRight" :size="14" />
               <button
@@ -271,7 +273,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
           <button
             class="primary"
             :class="{ working: relocate.working }"
-            :disabled="alreadyHere || relocate.loading || relocate.working || relocate.creating || relocate.naming || !!relocate.error || (relocate.mode === 'sync' && searching)"
+            :disabled="alreadyHere || relocate.loading || relocate.working || relocate.creating || relocate.naming || !!relocate.error || ((relocate.mode === 'sync' || relocate.mode === 'assistant') && searching)"
             @click="confirmRelocate"
           >
             <Orbit v-if="relocate.working" :size="15" />
@@ -512,5 +514,11 @@ footer button {
   padding: 0 24px;
   font-size: 15px;
   font-weight: 600;
+}
+
+@media (max-width: 550px) {
+  footer { flex-wrap: wrap; justify-content: flex-end; }
+  footer .note { flex-basis: 100%; overflow-wrap: anywhere; }
+  footer button { padding: 0 16px; }
 }
 </style>

@@ -87,7 +87,7 @@ function openKeyPage() {
     <span class="sheet-eyebrow">{{ t("需要模型时再连接") }}</span>
     <h2 id="ai-connect-title">{{ sheet.hasLocal ? t("本地建议已经准备好。") : t("这一步需要连接模型。") }}</h2>
     <p class="sheet-lede">
-      {{ sheet.hasLocal ? t("尚未配置模型。整理方案和本地搜索均可直接使用；如需继续向 AI 提问，可在此填写配置。") : t("尚未配置模型。本地搜索和规则整理无需模型即可使用；如需使用 AI 对话，可在此填写配置。") }}
+      {{ sheet.hasLocal ? t("尚未配置模型。整理方案与本地搜索可直接使用；如需向 AI 提问，可在此配置。") : t("尚未配置模型。本地搜索与规则整理无需模型即可使用；如需 AI 对话，可在此配置。") }}
     </p>
     <div class="steps">
       <span v-if="sheet.found !== null"><Icon name="check" :size="14" /> {{ t("本地索引：{n} 项已找到", { n: sheet.found }) }}</span>
@@ -141,7 +141,7 @@ function openKeyPage() {
         </button>
       </span>
     </div>
-    <p class="sheet-small">{{ t("密钥仅保存在本机{keychain}。连接后发送任何文件信息前，仍会先征求您的确认。", { keychain: keychainName }) }}</p>
+    <p class="sheet-small">{{ t("密钥仅保存在本机{keychain}。连接后，发送文件信息前仍会先确认。", { keychain: keychainName }) }}</p>
   </AssistantSheet>
 </template>
 

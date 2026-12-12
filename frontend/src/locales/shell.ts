@@ -27,7 +27,7 @@ export default {
   搜索文件或文件夹: { tw: "搜尋檔案或資料夾", en: "Search files or folders", ja: "ファイルやフォルダを検索", ko: "파일 또는 폴더 검색" },
   "{account} · 我的云盘": { tw: "{account} · 我的雲端硬碟", en: "{account} · My Drive", ja: "{account} · マイドライブ", ko: "{account} · 내 드라이브" },
   "模型：{model}，点击打开 AI 设置": { tw: "模型：{model}，點擊開啟 AI 設定", en: "Model: {model}. Click to open AI settings", ja: "モデル：{model}（クリックで AI 設定）", ko: "모델: {model}(클릭해 AI 설정 열기)" },
-  "尚未配置模型，点击前往设置": { tw: "尚未設定模型，點擊前往設定", en: "No model configured — click to set up", ja: "モデル未設定（クリックして設定）", ko: "연결된 모델이 없습니다(클릭해 설정)" },
+  "尚未配置模型，点击前往设置": { tw: "尚未設定模型，點擊前往設定", en: "No model configured. Click to set up", ja: "モデル未設定（クリックして設定）", ko: "연결된 모델이 없습니다(클릭해 설정)" },
   "已连接 · {model}": { tw: "已連接 · {model}", en: "Connected · {model}", ja: "接続済み · {model}", ko: "연결됨 · {model}" },
   "未连接模型 · 本地功能可用": { tw: "未連接模型 · 本機功能可用", en: "No model · local features work", ja: "モデル未接続 · ローカル機能は利用可", ko: "모델 미연결 · 로컬 기능 사용 가능" },
   "AI 设置": { tw: "AI 設定", en: "AI settings", ja: "AI 設定", ko: "AI 설정" },

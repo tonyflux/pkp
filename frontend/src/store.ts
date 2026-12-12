@@ -3993,7 +3993,7 @@ export function trailPath(trail: Crumb[]): string {
  * New Folder makes a folder in the level on screen and walks into it.
  */
 export const relocate = reactive({
-  mode: "" as "" | "move" | "copy" | "cloudAdd" | "cleanup" | "sync" | "shareImport",
+  mode: "" as "" | "move" | "copy" | "cloudAdd" | "cleanup" | "sync" | "shareImport" | "assistant",
   account: "",
   error: "",
   items: [] as Entry[],
@@ -4031,6 +4031,26 @@ export function openShareFolderPicker(account: string, trail: Crumb[], choose: (
   relocateChosen = choose;
   void relocateTo(trail.map((crumb) => ({ ...crumb })));
 }
+
+export function openAssistantFolderPicker(onChosen?: () => void) {
+  if (!currentId.value || accounts.switching || !idle() || relocate.mode) return;
+  closeRelocate();
+  const account = currentId.value;
+  const screen = accountKey();
+  const scope = assistant.scope;
+  relocate.mode = "assistant";
+  relocate.account = account;
+  relocateChosen = (trail) => {
+    if (account !== currentId.value || screen !== accountKey() || accounts.switching || !idle() || assistant.scope !== scope) return;
+    assistant.scope = trail.length ? snapshotScope({ folder: trail }) : {};
+    onChosen?.();
+  };
+  void relocateTo((scope.folder ?? []).map((crumb) => ({ ...crumb })));
+}
+
+watch(currentId, (id) => {
+  if (relocate.mode === "assistant" && id !== relocate.account) closeRelocate();
+}, { flush: "sync" });
 
 export function openRelocate(mode: "move" | "copy", entries: Entry[]) {
   if (!entries.length) return;
@@ -4081,7 +4101,7 @@ export async function relocateTo(trail: Crumb[]) {
       if (serial !== relocateSerial) return;
       relocate.trail = actual ?? [];
     }
-    const folders = relocate.mode === "sync" || relocate.mode === "shareImport"
+    const folders = relocate.mode === "sync" || relocate.mode === "shareImport" || relocate.mode === "assistant"
       ? await DriveService.SyncFolders(account, relocate.trail.at(-1)?.id ?? "")
       : await DriveService.ListFolders(trail.at(-1)?.id ?? "");
     if (serial !== relocateSerial) return;
@@ -4135,7 +4155,7 @@ export function enterRelocateResult(folder: FolderChoice) {
  * name; on a refusal the name row stays open under the error notice.
  */
 export async function createRelocateFolder(name: string): Promise<boolean> {
-  if (relocate.creating || !relocate.mode || relocate.mode === "shareImport") return false;
+  if (relocate.creating || !relocate.mode || relocate.mode === "shareImport" || relocate.mode === "assistant") return false;
   const serial = relocateSerial;
   const parent = relocate.trail.map((c) => ({ ...c }));
   const parentId = parent.at(-1)?.id ?? "";
@@ -4163,8 +4183,8 @@ export async function createRelocateFolder(name: string): Promise<boolean> {
 
 export async function confirmRelocate() {
   const { mode, items } = relocate;
-  if (!mode || relocate.working || relocate.creating || relocate.naming || relocate.loading || relocate.error || ((mode === "sync" || mode === "shareImport") && relocate.query.trim())) return;
-  if (mode === "sync" || mode === "shareImport") {
+  if (!mode || relocate.working || relocate.creating || relocate.naming || relocate.loading || relocate.error || ((mode === "sync" || mode === "shareImport" || mode === "assistant") && relocate.query.trim())) return;
+  if (mode === "sync" || mode === "shareImport" || mode === "assistant") {
     const trail = relocate.trail.map((c) => ({ ...c }));
     const choose = relocateChosen;
     closeRelocate();

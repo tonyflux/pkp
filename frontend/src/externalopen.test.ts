@@ -11,6 +11,9 @@ const backend = vi.hoisted(() => ({
   calls: [] as string[],
   listeners: new Map<string, () => void>(),
   read: null as null | ((path: string) => Promise<TorrentMeta>),
+  folders: [] as { id: string; name: string; folder: boolean }[],
+  folderCalls: [] as unknown[][],
+  folderRead: null as null | ((account: string, folder: string) => Promise<unknown[]>),
 }));
 vi.mock("@wailsio/runtime", () => ({
   Events: { On: (name: string, handler: () => void) => backend.listeners.set(name, handler) },
@@ -28,12 +31,14 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
     if (name === "SwitchAccount") backend.account = args[0] as string;
     if (name === "SwitchAccount" || name === "Status") return { configured: true, accountId: backend.account };
     if (name === "Accounts") return [{ id: "a", label: "Account A" }, { id: "b", label: "Account B" }];
+    if (name === "SyncFolders") { backend.folderCalls.push(args); return backend.folderRead ? backend.folderRead(args[0] as string, args[1] as string) : backend.folders; }
+    if (name === "SearchFolders") return { ready: true, folders: backend.folders.map((folder) => ({ ...folder, trail: [{ id: folder.id, name: folder.name }] })) };
     return null;
   } });
   return { DriveService: service, ExternalOpenService: service, PlayerService: service, AppearanceService: service, AppLockService: service, MenuBarService: service, NotifyService: service, TelemetryService: service };
 });
 
-import { accounts, appLock, clearTorrent, closeRelocate, cloudAdd, completeQRSignIn, createRelocateFolder, drive, externalOpen, loadAccounts, openPikPakShare, openShareFolderPicker, openSignIn, pickTorrent, switchAccount, ui, watchExternalOpen } from "./store";
+import { accounts, appLock, assistant, clearTorrent, closeRelocate, cloudAdd, completeQRSignIn, confirmRelocate, createRelocateFolder, drive, externalOpen, loadAccounts, openAssistantFolderPicker, openPikPakShare, openShareFolderPicker, openSignIn, pickTorrent, relocate, searchRelocateFolders, switchAccount, ui, watchExternalOpen } from "./store";
 import { closeShareImport, shareImport } from "./shareimport";
 import CloudAddSheet from "./components/CloudAddSheet.vue";
 import RelocateSheet from "./components/RelocateSheet.vue";
@@ -72,12 +77,20 @@ function sheetButton(label: string) {
 afterEach(() => {
   for (const unmount of unmounts) unmount();
   unmounts.clear();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 beforeEach(async () => {
   backend.pending = [];
   backend.pendingRead = null;
+  backend.folders = [];
+  backend.folderCalls = [];
+  backend.folderRead = null;
+  assistant.scope = {};
+  assistant.prompt = "";
+  assistant.busy = "";
+  assistant.running = false;
   backend.account = "a";
   backend.open.mockReset().mockResolvedValue(null);
   backend.clipboard.mockReset().mockResolvedValue("");
@@ -102,6 +115,128 @@ beforeEach(async () => {
   await idle();
   await watchExternalOpen();
   backend.calls = [];
+});
+
+describe("assistant folder picker", () => {
+  it("browses the owning account, commits a snapshot only on confirmation, and preserves the draft", async () => {
+    drive.status = status();
+    drive.trail = [{ id: "page", name: "Page" }];
+    assistant.scope = { folder: [{ id: "old", name: "Old" }] };
+    assistant.prompt = "Keep this draft";
+    backend.folders = [{ id: "child", name: "Child", folder: true }];
+    await mountSheet(RelocateSheet);
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    unmounts.add(() => trigger.remove());
+    trigger.focus();
+    const chosen = vi.fn();
+    openAssistantFolderPicker(chosen);
+    await idle();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.getAttribute("aria-label")).toBe("选择处理范围");
+    expect(dialog.textContent).toContain("Account A");
+    expect(dialog.textContent).toContain("包含所有子文件夹");
+    expect(document.activeElement).toBe(dialog.querySelector('input[type="search"]'));
+    const first = dialog.querySelector<HTMLButtonElement>("button")!;
+    first.focus();
+    first.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(Array.from(dialog.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")).at(-1));
+    expect(backend.folderCalls[0]).toEqual(["a", "old"]);
+    expect(dialog.textContent).not.toContain("新建文件夹");
+    expect(await createRelocateFolder("Forbidden")).toBe(false);
+    sheetButton("Child").click();
+    await idle();
+    expect(assistant.scope).toEqual({ folder: [{ id: "old", name: "Old" }] });
+    sheetButton("选择这个文件夹").click();
+    await idle();
+    expect(assistant.scope).toEqual({ folder: [{ id: "old", name: "Old" }, { id: "child", name: "Child" }] });
+    expect(chosen).toHaveBeenCalledOnce();
+    expect(assistant.prompt).toBe("Keep this draft");
+    expect(drive.trail).toEqual([{ id: "page", name: "Page" }]);
+    expect(document.activeElement).toBe(trigger);
+    expect(backend.calls).not.toContain("CreateFolder");
+  });
+
+  it("cancels without changing scope and explicitly confirms the entire drive", async () => {
+    drive.status = status();
+    assistant.scope = { folder: [{ id: "old", name: "Old" }] };
+    await mountSheet(RelocateSheet);
+    const chosen = vi.fn();
+    openAssistantFolderPicker(chosen);
+    await idle();
+    sheetButton("Account A · 整个云盘").click();
+    await idle();
+    sheetButton("取消").click();
+    expect(assistant.scope).toEqual({ folder: [{ id: "old", name: "Old" }] });
+    expect(chosen).not.toHaveBeenCalled();
+    openAssistantFolderPicker(chosen);
+    await idle();
+    sheetButton("Account A · 整个云盘").click();
+    await idle();
+    sheetButton("选择这个文件夹").click();
+    expect(assistant.scope).toEqual({});
+    expect(chosen).toHaveBeenCalledOnce();
+  });
+
+  it.each(["account", "switching", "busy", "scope"])("rejects stale confirmation after %s changes", async (change) => {
+    drive.status = status();
+    assistant.scope = { folder: [{ id: "old", name: "Old" }] };
+    const chosen = vi.fn();
+    openAssistantFolderPicker(chosen);
+    await idle();
+    if (change === "account") drive.status = status("b");
+    if (change === "switching") accounts.switching = "b";
+    if (change === "busy") assistant.busy = "Working";
+    if (change === "scope") assistant.scope = { entries: [{ id: "x", name: "X", folder: false }] };
+    const expected = assistant.scope;
+    await confirmRelocate();
+    expect(assistant.scope).toBe(expected);
+    expect(chosen).not.toHaveBeenCalled();
+  });
+
+  it("searches within the account, requires entering a hit, and Escape clears search before closing", async () => {
+    vi.useFakeTimers();
+    drive.status = status();
+    backend.folders = [{ id: "hit", name: "Match", folder: true }];
+    await mountSheet(RelocateSheet);
+    openAssistantFolderPicker();
+    await idle();
+    searchRelocateFolders("Match");
+    await vi.advanceTimersByTimeAsync(200);
+    await nextTick();
+    expect(relocate.results[0].name).toBe("Match");
+    await confirmRelocate();
+    expect(relocate.mode).toBe("assistant");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(relocate.query).toBe("");
+    searchRelocateFolders("Match");
+    await vi.advanceTimersByTimeAsync(200);
+    await nextTick();
+    document.querySelector<HTMLButtonElement>('[role="dialog"] .picker-item')!.click();
+    await idle();
+    await confirmRelocate();
+    expect(assistant.scope).toEqual({ folder: [{ id: "hit", name: "Match" }] });
+    backend.folders[0].name = "Changed";
+    expect(assistant.scope.folder?.[0].name).toBe("Match");
+    vi.useRealTimers();
+  });
+
+  it("ignores an outstanding folder load after an account change", async () => {
+    drive.status = status();
+    assistant.scope = { folder: [{ id: "old", name: "Old" }] };
+    const pending = deferred<unknown[]>();
+    backend.folderRead = () => pending.promise;
+    const chosen = vi.fn();
+    openAssistantFolderPicker(chosen);
+    drive.status = status("b");
+    pending.resolve([{ id: "foreign", name: "Foreign", folder: true }]);
+    await idle();
+    expect(relocate.mode).toBe("");
+    expect(relocate.folders).toEqual([]);
+    await confirmRelocate();
+    expect(chosen).not.toHaveBeenCalled();
+    expect(assistant.scope).toEqual({ folder: [{ id: "old", name: "Old" }] });
+  });
 });
 
 describe("external cloud-add consumption", () => {

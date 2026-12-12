@@ -75,6 +75,33 @@
   --ease: cubic-bezier(0.32, 0.72, 0.24, 1);
   --dur: 0.32s;
 
+  /* AffectUI Clean × PKP Glass shared design tokens (light). */
+  --aui-surface: color-mix(in srgb, var(--glass-sheet) 84%, transparent);
+  --aui-overlay: var(--glass-sheet);
+  --aui-subtle: var(--glass-control);
+  --aui-subtle-hover: color-mix(in srgb, var(--accent) 10%, var(--glass-control));
+  --aui-tray: var(--glass-inset);
+  --aui-ring: var(--line);
+  --aui-ring-strong: var(--line-strong);
+  --aui-shadow-card: 0 0 0 1px var(--line), var(--shadow-island);
+  --aui-shadow-popover: 0 0 0 1px var(--line-strong), var(--shadow-sheet);
+  --aui-primary: var(--primary);
+  --aui-primary-hover: var(--primary-deep, var(--primary));
+  --aui-on-primary: var(--on-primary);
+  --aui-r-sm: 7px;
+  --aui-r-md: 10px;
+  --aui-r-lg: 14px;
+  --aui-info: var(--accent);
+  --aui-info-bg: var(--accent-soft);
+  --aui-ok: var(--success);
+  --aui-ok-bg: color-mix(in srgb, var(--success) 13%, transparent);
+  --aui-warn: var(--warning);
+  --aui-warn-bg: color-mix(in srgb, var(--warning) 14%, transparent);
+  --aui-danger: var(--danger);
+  --aui-danger-bg: color-mix(in srgb, var(--danger) 13%, transparent);
+  --aui-violet: var(--tint-violet);
+  --aui-violet-bg: color-mix(in srgb, var(--tint-violet) 14%, transparent);
+
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable",
     "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
   font-size: 15px;
@@ -145,6 +172,30 @@
   --scene-background: #17191d;
   --scene-image: url("./assets/mist-dark.svg");
   --scene-dim: rgba(6, 12, 24, 0.36);
+
+  /* AffectUI Clean × PKP Glass shared design tokens (dark). */
+  --aui-surface: color-mix(in srgb, var(--glass-control) 82%, transparent);
+  --aui-overlay: var(--glass-sheet);
+  --aui-subtle: color-mix(in srgb, var(--glass-control) 75%, transparent);
+  --aui-subtle-hover: color-mix(in srgb, var(--fg) 10%, var(--glass-control));
+  --aui-tray: var(--glass-inset);
+  --aui-ring: var(--line);
+  --aui-ring-strong: var(--line-strong);
+  --aui-shadow-card: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, 0.16);
+  --aui-shadow-popover: 0 0 0 1px var(--line-strong), var(--shadow-sheet);
+  --aui-primary: var(--primary);
+  --aui-primary-hover: var(--primary-deep, var(--primary));
+  --aui-on-primary: var(--on-primary);
+  --aui-info: var(--accent);
+  --aui-info-bg: var(--accent-soft);
+  --aui-ok: var(--success);
+  --aui-ok-bg: color-mix(in srgb, var(--success) 14%, transparent);
+  --aui-warn: var(--warning);
+  --aui-warn-bg: color-mix(in srgb, var(--warning) 15%, transparent);
+  --aui-danger: var(--danger);
+  --aui-danger-bg: color-mix(in srgb, var(--danger) 14%, transparent);
+  --aui-violet: var(--tint-violet);
+  --aui-violet-bg: color-mix(in srgb, var(--tint-violet) 15%, transparent);
 }
 
 /* Accent skins keep white text readable on primary controls in both themes. */
@@ -939,6 +990,55 @@ code,
   display: none;
 }
 
+/* Shared AffectUI hairline progress & shimmer text utilities. */
+.aui-prog-track {
+  position: relative;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--aui-subtle-hover);
+  overflow: hidden;
+}
+
+.aui-prog-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--aui-info);
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+}
+
+.aui-prog-fill.ok { background: var(--aui-ok); }
+.aui-prog-fill.warn { background: var(--aui-warn); }
+.aui-prog-fill.danger { background: var(--aui-danger); }
+
+.aui-prog-fill.shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.42), transparent);
+  transform: translateX(-100%);
+  animation: aui-bar-sheen 1.4s ease-in-out infinite;
+}
+
+.aui-shimmer-text {
+  background: linear-gradient(90deg, var(--fg-dim) 0%, var(--fg) 48%, var(--fg-dim) 96%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: aui-shimmer-text 1.8s linear infinite;
+}
+
+@keyframes aui-bar-sheen {
+  to { transform: translateX(200%); }
+}
+
+@keyframes aui-shimmer-text {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
 /* Looping indicators run once and settle: the orbit stops as a ring with a
    dot, the skeleton sweep leaves the frame, the hairline parks. Without
    `iteration-count` the 0.01ms duration would make an infinite loop flicker
@@ -948,5 +1048,17 @@ code,
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .aui-prog-fill.shimmer::after {
+    display: none;
+  }
+
+  .aui-shimmer-text {
+    animation: none;
+    background: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: var(--fg);
   }
 }
