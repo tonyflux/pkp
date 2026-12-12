@@ -85,7 +85,7 @@ function toggle(key: string, open: boolean) {
 
 const SOURCE_LABEL: Record<string, () => string> = {
   tmdb: () => t("TMDB 唯一匹配"),
-  model: () => t("模型识别 · 待你确认"),
+  model: () => t("模型识别 · 待确认"),
   rules: () => t("文件名规则识别"),
 };
 
@@ -438,7 +438,7 @@ async function keepAllAndConfirm() {
                 {{ t("AI 复核整份计划") }}
               </button>
               <button v-if="media && plan.lowGroups && plan.base.kept.some((c) => !isPlanReviewed(c))" class="quiet unresolved-action" type="button" :disabled="busy" @click="identifyRemaining()">
-                {{ aiReady ? t("问 AI 识别剩下的 {n} 组", { n: plan.lowGroups }) : t("配置模型后可识别剩下的 {n} 组", { n: plan.lowGroups }) }}
+                {{ aiReady ? t("用 AI 识别剩余 {n} 组", { n: plan.lowGroups }) : t("配置模型后可识别剩余 {n} 组", { n: plan.lowGroups }) }}
               </button>
               <button v-if="!cleanup && planCleanupEntries.length" class="cleanup-action" type="button" :disabled="busy" @click="cleanupAssistantResults(planCleanupEntries)">
                 <Icon name="trash" :size="14" />
@@ -484,7 +484,7 @@ async function keepAllAndConfirm() {
               :disabled="assistant.running"
             />
             <button class="primary" type="submit" :disabled="busy || !assistant.prompt.trim()">{{ t("重新生成") }}</button>
-            <small>{{ t("已取消的选择和修改后的名称将会保留；需要使用模型时会先征求您的确认。") }}</small>
+            <small>{{ t("已取消的勾选和修改后的名称会保留；调用模型前会先确认。") }}</small>
           </form>
 
           <p v-if="!rows.length" class="none">{{ view === "source" ? t("没有选中的项。") : t("没有可以整理的项。") }}</p>

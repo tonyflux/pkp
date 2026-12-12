@@ -18,7 +18,7 @@ const selected = computed(() => active(plan.value?.changes ?? []));
 const trashOnly = computed(() => selected.value.length > 0 && selected.value.every((c) => c.op === "trash"));
 const hasSelectedTrashFolders = computed(() => selected.value.some((c) => c.op === "trash" && c.item.folder));
 const running = computed(() => assistant.running && !assistant.undoing);
-const open = computed(() => !!plan.value && !!summary.value && (assistant.confirming || (running.value && assistant.screen === "plan")));
+const open = computed(() => !!plan.value && !!summary.value && (assistant.confirming || (running.value && (assistant.screen === "plan" || assistant.planDrawer))));
 
 // The deepest new folders say the most; their parents are in their paths.
 const leafFolders = computed(() => {

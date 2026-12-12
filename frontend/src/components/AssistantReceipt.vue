@@ -90,7 +90,7 @@ const conversation = computed(() => assistant.conversation);
 
         <div v-if="!record.undo" class="receipt-action">
           <div>
-            <strong>{{ t("改变主意了？") }}</strong>
+            <strong>{{ t("撤销本次整理？") }}</strong>
             <p>{{ t("撤销前会重新核对文件的位置和名称；遇到冲突的项会跳过并说明原因。") }}</p>
           </div>
           <div v-if="undoing" class="progress tnum" role="status">
