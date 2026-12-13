@@ -12,6 +12,8 @@ Under “Settings → General,” set panel background opacity from 0–100%. Wh
 
 The application or system “Reduce transparency” setting overrides this control and disables the slider while enabled. Your chosen percentage is retained and takes effect again once both overrides are disabled.
 
+“Settings → General → Desktop edge notch” controls a separate desktop overlay. After an account is signed in, it sits against the left or right edge of its display (adjustable via drag or its context menu) and remains available when switching applications or closing the main window to the menu bar. Click a status ring to open its page; hover or expand for details and quick actions, collapse it, or hide it. Re-enable it in Settings after hiding. Quitting PKP closes it. Positioning and always-on-top behavior on other platforms depend on the window system.
+
 ## Accounts and Files
 
 Sign in with your own PikPak account. QR sign-in is selected by default: scan the code with the PikPak app and confirm on your phone to enter your drive. Refresh an expired code to try again. Adding accounts and reauthentication also support QR sign-in; when reauthenticating, select the matching account on your phone. QR codes contain temporary authorization information; do not publish screenshots or forward them.

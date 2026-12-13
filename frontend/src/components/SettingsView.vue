@@ -33,6 +33,7 @@ import { PRESETS, previewPath, templateError, type NamingStyle } from "../templa
 import { AI_PRESETS, CUSTOM_PRESET_ID, presetOf } from "../aipresets";
 import tmdbLogo from "../assets/tmdb.svg";
 import { i18n, LOCALES, N_, t, type LanguagePref } from "../i18n";
+import { edgeDockYPreset } from "../edgedock";
 import { vSlide } from "../slide";
 import {
   DOWNLOAD_THREAD_CHOICES,
@@ -72,6 +73,11 @@ import {
   setAIConsent,
   setLayout,
   setDownloadThreads,
+  setEdgeDock,
+  setEdgeDockCollapsed,
+  setEdgeDockLockedPosition,
+  setEdgeDockSide,
+  setEdgeDockYRatio,
   setNavCompact,
   setParallelDownloads,
   setParallelUploads,
@@ -760,6 +766,53 @@ onBeforeUnmount(() => {
               <span>{{ t("将侧边栏收起为图标列以扩大浏览区域；也可按 {shortcut} 切换（窗口宽度小于 1080px 时将自动收起）。", { shortcut: `${modKey}\\` }) }}</span>
             </div>
             <Toggle :model-value="ui.navCompact" :label="t('侧栏只显示图标')" @update:model-value="setNavCompact" />
+          </div>
+
+          <div class="card">
+            <div class="card-text">
+              <strong>{{ t("桌面侧边浮窗") }}</strong>
+              <span>{{ t("贴附在桌面左/右侧边缘，可上下拖动调整位置；可查看容量、实时传输与任务状态，拖入文件即可上传。") }}</span>
+            </div>
+            <Toggle :model-value="ui.edgeDock" :label="t('桌面侧边浮窗')" @update:model-value="setEdgeDock" />
+          </div>
+
+          <div v-if="ui.edgeDock" class="card">
+            <div class="card-text">
+              <strong>{{ t("停靠边缘") }}</strong>
+              <span>{{ t("选择浮窗贴附在屏幕左侧或右侧，也可按住浮窗直接拖过屏幕中线换边。") }}</span>
+            </div>
+            <div v-slide class="seg glass-well" role="radiogroup" :aria-label="t('停靠边缘')">
+              <button role="radio" :aria-checked="ui.edgeDockSide === 'left'" :class="{ on: ui.edgeDockSide === 'left' }" @click="setEdgeDockSide('left')">{{ t("左侧") }}</button>
+              <button role="radio" :aria-checked="ui.edgeDockSide === 'right'" :class="{ on: ui.edgeDockSide === 'right' }" @click="setEdgeDockSide('right')">{{ t("右侧") }}</button>
+            </div>
+          </div>
+
+          <div v-if="ui.edgeDock" class="card">
+            <div class="card-text">
+              <strong>{{ t("垂直位置") }}</strong>
+              <span>{{ t("快速对齐停靠高度，也可直接在桌面按住浮窗上下拖拽微调。") }}</span>
+            </div>
+            <div v-slide class="seg glass-well" role="radiogroup" :aria-label="t('垂直位置')">
+              <button role="radio" :aria-checked="edgeDockYPreset(ui.edgeDockYRatio) === 'top'" :class="{ on: edgeDockYPreset(ui.edgeDockYRatio) === 'top' }" @click="setEdgeDockYRatio(0)">{{ t("顶部") }}</button>
+              <button role="radio" :aria-checked="edgeDockYPreset(ui.edgeDockYRatio) === 'middle'" :class="{ on: edgeDockYPreset(ui.edgeDockYRatio) === 'middle' }" @click="setEdgeDockYRatio(0.5)">{{ t("居中") }}</button>
+              <button role="radio" :aria-checked="edgeDockYPreset(ui.edgeDockYRatio) === 'bottom'" :class="{ on: edgeDockYPreset(ui.edgeDockYRatio) === 'bottom' }" @click="setEdgeDockYRatio(1)">{{ t("底部") }}</button>
+            </div>
+          </div>
+
+          <div v-if="ui.edgeDock" class="card">
+            <div class="card-text">
+              <strong>{{ t("锁定位置") }}</strong>
+              <span>{{ t("开启后禁止拖拽移动浮窗位置，避免误触。") }}</span>
+            </div>
+            <Toggle :model-value="ui.edgeDockLockedPosition" :label="t('锁定位置')" @update:model-value="setEdgeDockLockedPosition" />
+          </div>
+
+          <div v-if="ui.edgeDock" class="card">
+            <div class="card-text">
+              <strong>{{ t("贴边自动收起") }}</strong>
+              <span>{{ t("平时收起为贴边把手，鼠标移入时自动展开，移出后自动缩回。") }}</span>
+            </div>
+            <Toggle :model-value="ui.edgeDockCollapsed" :label="t('贴边自动收起')" @update:model-value="setEdgeDockCollapsed" />
           </div>
 
           <div class="card">

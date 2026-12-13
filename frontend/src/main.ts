@@ -1,6 +1,7 @@
 import { createApp } from "vue";
 import App from "./App.vue";
 import MenuBarWindow from "./MenuBarWindow.vue";
+import EdgeDockWindow from "./EdgeDockWindow.vue";
 import PlayerWindow from "./PlayerWindow.vue";
 import ViewerWindow from "./ViewerWindow.vue";
 import * as store from "./store";
@@ -20,4 +21,14 @@ if (import.meta.env.DEV) window.pkp = store;
 void store.watchLanguage();
 
 // Secondary windows share the entry point, not the main browsing state.
-createApp(store.inMenuBarWindow ? MenuBarWindow : store.inPlayerWindow ? PlayerWindow : store.inViewerWindow ? ViewerWindow : App).mount("#app");
+createApp(
+  store.inEdgeDockWindow
+    ? EdgeDockWindow
+    : store.inMenuBarWindow
+      ? MenuBarWindow
+      : store.inPlayerWindow
+        ? PlayerWindow
+        : store.inViewerWindow
+          ? ViewerWindow
+          : App,
+).mount("#app");

@@ -314,6 +314,8 @@ const contentOpacity = Number.isInteger(parsedContentOpacity) && parsedContentOp
   ? parsedContentOpacity
   : DEFAULT_CONTENT_OPACITY;
 
+const edgeDockPref = loadEdgeDockPref();
+
 export const ui = reactive({
   themeMode,
   // The theme in force: the mode, with Follow System resolved.
@@ -366,6 +368,11 @@ export const ui = reactive({
   // The nav as an icon rail (Settings · General, ⌘\). Content narrower than 1080px
   // gets the rail whatever this says.
   navCompact: localStorage.getItem("pkp.navCompact") === "1",
+  edgeDock: edgeDockPref.enabled,
+  edgeDockCollapsed: edgeDockPref.collapsed,
+  edgeDockSide: edgeDockPref.side,
+  edgeDockYRatio: edgeDockPref.yRatio,
+  edgeDockLockedPosition: edgeDockPref.lockedPosition,
   // The Switch Account panel. One at a time, opened from the nav's
   // account button, the toolbar's under 960px, or a page asking to switch.
   accountsOpen: false,
@@ -740,6 +747,49 @@ export function setContentOpacity(value: number) {
 export function setNavCompact(on: boolean) {
   ui.navCompact = on;
   localStorage.setItem("pkp.navCompact", on ? "1" : "0");
+}
+
+function persistEdgeDockUiPref() {
+  saveEdgeDockPref({
+    enabled: ui.edgeDock,
+    collapsed: ui.edgeDockCollapsed,
+    side: ui.edgeDockSide,
+    yRatio: ui.edgeDockYRatio,
+    lockedPosition: ui.edgeDockLockedPosition,
+  });
+}
+
+export function setEdgeDock(enabled: boolean) {
+  ui.edgeDock = enabled;
+  if (enabled) ui.edgeDockCollapsed = false;
+  persistEdgeDockUiPref();
+  void EdgeDockService.SetEnabled(enabled).catch(() => {});
+}
+
+export function setEdgeDockCollapsed(collapsed: boolean) {
+  ui.edgeDockCollapsed = collapsed;
+  persistEdgeDockUiPref();
+  void EdgeDockService.SetCollapsed(collapsed).catch(() => {});
+}
+
+export function setEdgeDockSide(side: EdgeDockSide) {
+  const next = normalizeEdgeDockSide(side);
+  ui.edgeDockSide = next;
+  persistEdgeDockUiPref();
+  void EdgeDockService.SetSide(next).catch(() => {});
+}
+
+export function setEdgeDockYRatio(yRatio: number) {
+  const next = clampEdgeDockYRatio(yRatio);
+  ui.edgeDockYRatio = next;
+  persistEdgeDockUiPref();
+  void EdgeDockService.SetYRatio(next).catch(() => {});
+}
+
+export function setEdgeDockLockedPosition(locked: boolean) {
+  ui.edgeDockLockedPosition = locked;
+  persistEdgeDockUiPref();
+  void EdgeDockService.SetLockedPosition(locked).catch(() => {});
 }
 
 function applyTransparency() {
@@ -10237,15 +10287,32 @@ async function openFromMenuBar(open: MenuBarOpen) {
     }
   }
   if (open.target === "app" || !drive.status?.accountId || accounts.switching) return;
-  if (open.target !== "sync" && !drive.status.configured) return;
+  if (open.target !== "sync" && open.target !== "settings" && open.target !== "transfers" && !drive.status.configured) return;
   if (open.target !== "cloudAdd" && !leaveSavedHistory(() => void openFromMenuBar(open))) return;
-  if (ui.route === "player") collapsePlayer();
+  if (ui.route === "player" && open.target !== "player") collapsePlayer();
   switch (open.target) {
     case "sync":
       ui.route = "sync";
       break;
     case "files":
       ui.route = "files";
+      break;
+    case "cleanup":
+      openNav("cleanup");
+      break;
+    case "player":
+      if (player.presentation !== "off" && nowPlaying.value) {
+        if (player.presentation === "window") void returnToMain();
+        else expandPlayer();
+      } else {
+        openNav("history");
+      }
+      break;
+    case "copilot":
+      openCopilotDrawer();
+      break;
+    case "settings":
+      openSettings();
       break;
     case "transfers": {
       const source = open.source === "cloud" || open.source === "upload" || open.source === "download" ? open.source : "";
@@ -10256,6 +10323,10 @@ async function openFromMenuBar(open: MenuBarOpen) {
       ui.cloudAddOpen = true;
       break;
     case "assistant": {
+      if (!open.key) {
+        openAssistantPage();
+        break;
+      }
       // The event names only the arrival; the panel's state says whose it is
       // (it may be another account's: the panel counts every account's).
       const state = await MenuBarService.State().catch(() => null);
@@ -11604,8 +11675,40 @@ export async function bootstrap() {
       [() => player.playlist, () => player.index, () => player.mode, () => player.presentation, () => playingOwner.value, () => player.source],
       () => publishSession(),
     );
-    // The window came back from the menu bar (or the Dock), maybe with something to show.
+    // The window came back from the menu bar, desktop edge dock (or the Dock), maybe with something to show.
     Events.On(MenuBarOpenEvent, (event: { data: MenuBarOpen }) => void openFromMenuBar(event.data));
+    // Sync desktop edge dock preference toggled or dragged from the floating window.
+    const applyEdgeDockPref = (
+      state: Pick<EdgeDockState, "enabled" | "collapsed" | "side" | "yRatio" | "lockedPosition"> | null | undefined,
+    ) => {
+      if (!state) return;
+      const side = normalizeEdgeDockSide(state.side);
+      const yRatio = clampEdgeDockYRatio(state.yRatio);
+      const lockedPosition = !!state.lockedPosition;
+      if (
+        ui.edgeDock === state.enabled &&
+        ui.edgeDockCollapsed === state.collapsed &&
+        ui.edgeDockSide === side &&
+        ui.edgeDockYRatio === yRatio &&
+        ui.edgeDockLockedPosition === lockedPosition
+      ) {
+        return;
+      }
+      ui.edgeDock = state.enabled;
+      ui.edgeDockCollapsed = state.collapsed;
+      ui.edgeDockSide = side;
+      ui.edgeDockYRatio = yRatio;
+      ui.edgeDockLockedPosition = lockedPosition;
+      persistEdgeDockUiPref();
+    };
+    Events.On(EdgeDockStateEvent, (event: { data: EdgeDockState }) => applyEdgeDockPref(event.data));
+    void EdgeDockService.State().then((state) => applyEdgeDockPref(state)).catch(() => {});
+    // Keep Ring 3's AI context budget live on the desktop dock.
+    watch(
+      () => [assistant.conversation?.usage.used ?? 0, assistant.conversation?.usage.limit ?? 0] as const,
+      ([used, limit]) => void EdgeDockService.SetAIUsage(used, limit).catch(() => {}),
+      { immediate: true },
+    );
     // A turn's streamed text, matched to the request in flight by its id.
     Events.On(AIDeltaEvent, (event: { data: AIDelta }) => applyAIDelta(event.data));
     // The inbox watcher found new arrivals (or one changed state) for an account.

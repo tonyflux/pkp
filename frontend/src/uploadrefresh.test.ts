@@ -89,7 +89,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
     }
     return null;
   } });
-  return { DriveService: service, AppearanceService: service, MenuBarService: service, TelemetryService: service, ExternalOpenService: service };
+  return { DriveService: service, AppearanceService: service, EdgeDockService: service, MenuBarService: service, TelemetryService: service, ExternalOpenService: service };
 });
 
 import { bootstrap, closeViewer, collapsePlayer, drive, expandPlayer, filesPlace, loadIndexProgress, loadMore, localSearch, localSearchShown, openView, openViewer, player, recentUnread, reload, restoreViewer, select, ui, visibleFiles } from "./store";
@@ -146,6 +146,15 @@ beforeEach(async () => {
   await reload();
 });
 afterEach(() => { backend.waitList = null; backend.waitUnread = null; backend.waitRelevant = null; backend.waitSearch = null; vi.clearAllTimers(); vi.useRealTimers(); Reflect.deleteProperty(document, "visibilityState"); });
+
+describe("desktop status navigation", () => {
+  it("opens transfers for an account that needs to sign in again", async () => {
+    drive.status = { accountId: "a", configured: false, needsPassword: true } as DriveStatus;
+    emit("menubar:open", { target: "transfers", source: "edgedock", key: "" });
+    await settle();
+    expect(ui.route).toBe("transfers");
+  });
+});
 
 describe("folder listing lifecycle", () => {
   it("keeps the initial folder response when index progress arrives first", async () => {
