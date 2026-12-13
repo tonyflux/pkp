@@ -4,6 +4,7 @@ import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
 import AccountAvatar from "./AccountAvatar.vue";
 import AccountPopover from "./AccountPopover.vue";
+import AssistantAutonomy from "./AssistantAutonomy.vue";
 import SearchFilters from "./SearchFilters.vue";
 import { WORKSPACE_QUERY, modKey, shortcutText, useMedia } from "../dom";
 import { maskLogin, shownPath } from "../format";
@@ -37,6 +38,7 @@ import {
   searchPreview,
   savedHistoryFocus,
   setPanelOpen,
+  toggleCopilotDrawer,
   videoWorksShown,
   ui,
   viewFile,
@@ -294,6 +296,9 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
         <strong>{{ assistantTitle }}</strong>
         <span>{{ t("{account} · 我的云盘", { account: assistantAccount }) }}</span>
       </div>
+      <div style="--wails-draggable: no-drag">
+        <AssistantAutonomy />
+      </div>
       <button
         class="model-pill"
         :class="{ on: aiReady }"
@@ -439,6 +444,19 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
         @click="togglePanel"
       >
         <Icon name="panel" :size="20" />
+      </button>
+
+      <button
+        v-else-if="ui.route !== 'assistant' && ui.route !== 'settings' && ui.route !== 'lan'"
+        class="panel-toggle copilot-toggle"
+        :class="{ on: ui.copilotOpen }"
+        style="--wails-draggable: no-drag"
+        :title="t('AI 助手侧边栏（{key}J）', { key: modKey })"
+        :aria-label="t('AI 助手侧边栏（{key}J）', { key: modKey })"
+        :aria-pressed="ui.copilotOpen"
+        @click="toggleCopilotDrawer()"
+      >
+        <Icon name="spark" :size="18" />
       </button>
 
       <button v-if="ui.route !== 'sync'" class="primary cloud" style="--wails-draggable: no-drag" :aria-label="t('云添加')" @click="ui.cloudAddOpen = true">
@@ -890,7 +908,7 @@ kbd {
 /* At 375px the leading account avatar would clip cloud add. The workspace
    tabs below already toggle the panel, so its toolbar control yields space. */
 @media (max-width: 500px) {
-  .panel-toggle {
+  .panel-toggle:not(.copilot-toggle) {
     display: none;
   }
 }

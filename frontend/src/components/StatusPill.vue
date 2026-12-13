@@ -117,15 +117,14 @@ function leave() {
 </template>
 
 <style scoped>
-/* Over the content's bottom-right corner, clear of its rounded edge: the
-   shell's 20px margin is too thin to hold it. */
+/* Over the content's bottom-right corner, clear of the window edge and bottom bars. */
 .pill {
   /* What stands between the shell's foot and the canvas's: the compact
      playback bar (64px) and the stack's gap under it. */
   --foot: 0px;
   position: absolute;
-  right: 32px;
-  bottom: calc(30px + var(--foot));
+  right: 20px;
+  bottom: calc(20px + var(--foot));
   display: flex;
   align-items: center;
   gap: 14px;

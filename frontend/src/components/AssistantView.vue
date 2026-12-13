@@ -7,13 +7,8 @@
 import { computed, onMounted } from "vue";
 import AssistantChat from "./AssistantChat.vue";
 import AssistantComposer from "./AssistantComposer.vue";
-import AssistantConfirmSheet from "./AssistantConfirmSheet.vue";
-import AssistantConnectSheet from "./AssistantConnectSheet.vue";
-import AssistantConsentSheet from "./AssistantConsentSheet.vue";
-import AssistantExtensionFailure from "./AssistantExtensionFailure.vue";
 import AssistantHome from "./AssistantHome.vue";
 import AssistantPlan from "./AssistantPlan.vue";
-import AssistantMCPApproval from "./AssistantMCPApproval.vue";
 import AssistantReceipt from "./AssistantReceipt.vue";
 import Orbit from "./Orbit.vue";
 import { t } from "../i18n";
@@ -54,13 +49,7 @@ onMounted(() => void loadAISettings());
       <span>{{ status.text }}</span>
       <button v-if="cancellable" class="quiet" type="button" @click="cancelAssistantTask()">{{ t("取消") }}</button>
     </p>
-    <AssistantComposer v-if="composing" />
-
-    <AssistantConsentSheet />
-    <AssistantConnectSheet />
-    <AssistantConfirmSheet />
-    <AssistantExtensionFailure />
-    <AssistantMCPApproval />
+    <AssistantComposer v-if="composing && !assistant.planDrawer" />
   </section>
 </template>
 
@@ -104,8 +93,8 @@ onMounted(() => void loadAISettings());
   display: flex;
   align-items: center;
   gap: 8px;
-  width: min(960px, calc(100% - 88px));
-  min-height: 30px;
+  width: min(860px, calc(100% - 56px));
+  min-height: 28px;
   margin: 6px auto -2px;
   padding: 0 6px;
   font-size: 12px;
@@ -114,7 +103,7 @@ onMounted(() => void loadAISettings());
 }
 
 .ai-status.top {
-  width: min(940px, calc(100% - 76px));
+  width: min(860px, calc(100% - 56px));
   margin: 10px auto 0;
 }
 
@@ -136,9 +125,10 @@ onMounted(() => void loadAISettings());
 
 .ai-status button {
   flex: none;
-  min-height: 26px;
+  min-height: 0;
+  height: 26px;
   margin: 0 -2px;
-  padding: 2px 10px;
+  padding: 0 10px;
   font-size: 12px;
   color: var(--accent);
 }
@@ -146,7 +136,7 @@ onMounted(() => void loadAISettings());
 @media (max-width: 959px) {
   .ai-status,
   .ai-status.top {
-    width: calc(100% - 48px);
+    width: calc(100% - 36px);
   }
 }
 

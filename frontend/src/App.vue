@@ -21,6 +21,7 @@ import FileViewer from "./components/FileViewer.vue";
 import PlayerView from "./components/PlayerView.vue";
 import MusicPlayer from "./components/MusicPlayer.vue";
 import ContextPanel from "./components/ContextPanel.vue";
+import AssistantCopilotDrawer from "./components/AssistantCopilotDrawer.vue";
 import CompactPlaybackBar from "./components/CompactPlaybackBar.vue";
 import CloudAddSheet from "./components/CloudAddSheet.vue";
 import ShareImportSheet from "./components/ShareImportSheet.vue";
@@ -45,10 +46,15 @@ import PrivacySettings from "./components/PrivacySettings.vue";
 import UpdateNotice from "./components/UpdateNotice.vue";
 import { watchUpdates } from "./updatestore";
 import { watchConnectivity } from "./connectivity";
-import { WORKSPACE_QUERY, onWindows, useMedia } from "./dom";
+import { WORKSPACE_QUERY, onMac, onWindows, useMedia } from "./dom";
 import { t } from "./i18n";
 import { installShortcuts } from "./shortcuts";
-import { accounts, appLocked, bootstrap, drive, notify, nowPlaying, openSettings, player, settingsFocus, telemetry, ui, useTelemetryActivity, videoWorksShown, watchAppLock } from "./store";
+import { accounts, appLocked, assistant, bootstrap, drive, notify, nowPlaying, openSettings, player, settingsFocus, telemetry, ui, useTelemetryActivity, videoWorksShown, watchAppLock } from "./store";
+import AssistantConfirmSheet from "./components/AssistantConfirmSheet.vue";
+import AssistantConnectSheet from "./components/AssistantConnectSheet.vue";
+import AssistantConsentSheet from "./components/AssistantConsentSheet.vue";
+import AssistantExtensionFailure from "./components/AssistantExtensionFailure.vue";
+import AssistantMCPApproval from "./components/AssistantMCPApproval.vue";
 
 // The shell stays up while there is an account on screen, signed in or not:
 // an account whose session ended shows Log In Again in place, and
@@ -78,6 +84,22 @@ const browsing = computed(() => ui.route === "viewer" || (ui.route === "files" &
 const narrow = useMedia(WORKSPACE_QUERY);
 const infoPage = computed(() => browsing.value && narrow.value && ui.workspace === "info");
 const showPanel = computed(() => browsing.value && !covered.value && (narrow.value ? infoPage.value : ui.panelOpen));
+const showCopilotDrawer = computed(
+  () =>
+    !browsing.value &&
+    !covered.value &&
+    !immersive.value &&
+    ui.route !== "assistant" &&
+    ui.route !== "settings" &&
+    ui.route !== "lan" &&
+    ui.copilotOpen,
+);
+const inlineMCPApprovalActive = computed(
+  () =>
+    (ui.route === "assistant" && !covered.value && assistant.screen === "chat" && !!assistant.live) ||
+    (showPanel.value && ui.panelTab === "assistant") ||
+    showCopilotDrawer.value,
+);
 
 // The account states that take the page's place: a switch
 // on its way, or the account on screen needing Log In Again where its files
@@ -157,7 +179,7 @@ onMounted(() => {
   </div>
   <LoginView v-else-if="!signedIn" />
 
-  <div v-else class="shell" :class="{ immersive, fullscreen: immersive && ui.fullscreen, unified: !immersive && ui.route !== 'viewer', windows: onWindows }">
+  <div v-else class="shell" :class="{ immersive, fullscreen: immersive && ui.fullscreen, unified: !immersive && ui.route !== 'viewer', mac: onMac, windows: onWindows }">
     <FloatingNav v-if="!immersive" />
 
     <main ref="stack" class="stack">
@@ -177,7 +199,7 @@ onMounted(() => {
         </button>
       </div>
 
-      <div class="content" :class="{ 'has-panel': showPanel }">
+      <div class="content" :class="{ 'has-panel': showPanel || showCopilotDrawer }">
         <!-- The file page stays mounted under the viewer, the Info page, the
              immersive player and the account states, so going back lands on
              the same folder, filter, scroll and selection. -->
@@ -199,6 +221,7 @@ onMounted(() => {
         <!-- The one right-hand slot of file browsing; picking never adds,
              removes or resizes it. -->
         <ContextPanel v-if="showPanel" :page="narrow" />
+        <AssistantCopilotDrawer v-if="showCopilotDrawer" docked />
       </div>
 
       <FileTasks v-if="!immersive && !appLocked" />
@@ -217,6 +240,11 @@ onMounted(() => {
     <SyncDraft />
     <SyncDialogs />
     <SavedHistoryDialogs />
+    <AssistantConsentSheet />
+    <AssistantConnectSheet />
+    <AssistantConfirmSheet />
+    <AssistantExtensionFailure />
+    <AssistantMCPApproval v-if="!inlineMCPApprovalActive" />
     <AppLockPasswordSheet />
     <!-- Last: its questions come up over any of these sheets. -->
     <AccountDialogs />
@@ -239,18 +267,14 @@ onMounted(() => {
 .signedout-settings-head [aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 .signedout-lan { position: fixed; inset: 48px 20px 20px; overflow: auto; }
 .signedout-lan > button { margin-bottom: 12px; }
-/* Keep a small margin for the native titlebar and custom wallpaper. */
+/* Flush edge-to-edge workspace; nav keeps top clearance for macOS traffic lights. */
 .shell {
   position: relative;
   z-index: 1;
   height: 100%;
   display: flex;
-  gap: 16px;
-  padding: 44px 20px 20px;
-}
-
-.shell.windows:not(.immersive) {
-  padding-top: 20px;
+  gap: 0;
+  padding: 0;
 }
 
 .shell.immersive {
@@ -266,7 +290,7 @@ onMounted(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 0;
 }
 
 /* Detail islands — the context column, the transfer and share details, the
@@ -281,68 +305,68 @@ onMounted(() => {
   flex: 1;
   min-height: 0;
   display: flex;
-  gap: 16px;
+  gap: 0;
 }
 
-@media (min-width: 960px) {
-  .shell.unified {
-    gap: 0;
-  }
+.shell:not(.immersive) :deep(.nav) {
+  border-top: 0;
+  border-left: 0;
+  border-bottom: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
 
-  .unified .stack,
-  .unified .content {
-    gap: 0;
-  }
+.shell.mac:not(.immersive) :deep(.nav) {
+  padding-top: 44px;
+}
 
-  .unified :deep(.nav) {
-    border-radius: var(--radius-island) 0 0 var(--radius-island);
-  }
+.shell:not(.immersive):not(.mac) :deep(.nav) {
+  padding-top: 12px;
+}
 
-  .unified :deep(.toolbar) {
-    border-left: 0;
-    border-bottom: 0;
-    border-radius: 0 var(--radius-island) 0 0;
-  }
+.shell:not(.immersive) :deep(.toolbar) {
+  border-top: 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
 
-  .unified .content > :deep(.canvas:not(.viewer)),
-  .unified .content > :deep(.sync-page),
-  .unified .content > :deep(.lan-page) {
-    border-left: 0;
-    border-radius: 0 0 var(--radius-island) 0;
-    box-shadow: none;
-  }
+.shell:not(.immersive) .content > :deep(.canvas),
+.shell:not(.immersive) .content > :deep(.viewer),
+.shell:not(.immersive) .content > :deep(.sync-page),
+.shell:not(.immersive) .content > :deep(.lan-page) {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
 
-  .unified .content.has-panel > :deep(.files) {
-    border-right: 0;
-    border-radius: 0;
-  }
+.shell:not(.immersive) .content > :deep(.panel),
+.shell:not(.immersive) .content > :deep(.detail) {
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
 
-  .unified .content > :deep(.panel:not(.page)) {
-    border-radius: 0 0 var(--radius-island) 0;
-    box-shadow: none;
-  }
+.shell:not(.immersive) .content > :deep(.panel.page),
+.shell:not(.immersive) .content > :deep(.detail.page) {
+  border-left: 0;
+}
 
-  .unified .content:has(> :deep(.detail:not(.page))) > :deep(.canvas:not(.viewer)) {
-    border-right: 0;
-    border-radius: 0;
-  }
-
-  .unified .content > :deep(.detail:not(.page)) {
-    border-radius: 0 0 var(--radius-island) 0;
-    box-shadow: none;
-  }
-
-  .unified .content > :deep(.lan-page) {
-    border-radius: 0 var(--radius-island) var(--radius-island) 0;
-  }
-
-  .unified .stack > [data-file-tasks]:not([style*="display: none"]) {
-    margin-top: 10px;
-  }
-
-  .unified .stack > [data-playback] {
-    margin-top: 10px;
-  }
+.shell:not(.immersive) .stack > :deep([data-file-tasks]),
+.shell:not(.immersive) .stack > :deep([data-playback]) {
+  margin-top: 0;
+  border-radius: 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  border-top: 1px solid var(--line);
+  box-shadow: none;
 }
 
 @media (max-width: 1279px) {
@@ -357,6 +381,7 @@ onMounted(() => {
   align-self: flex-start;
   display: flex;
   gap: 2px;
+  margin: 10px 12px 6px;
   padding: 3px;
   border-radius: var(--radius-pill);
 }
@@ -381,28 +406,6 @@ onMounted(() => {
   border-color: transparent;
   color: var(--fg);
   font-weight: 600;
-}
-
-@media (max-width: 959px) {
-  .shell {
-    gap: 12px;
-    padding: 44px 12px 12px;
-  }
-
-  .shell.windows:not(.immersive) {
-    padding-top: 12px;
-  }
-
-  .stack,
-  .content {
-    gap: 12px;
-  }
-}
-
-@media (min-width: 960px) and (max-height: 620px) {
-  .unified :deep(.nav) {
-    border-bottom-left-radius: 0;
-  }
 }
 
 /* A short window scrolls the workspace instead of crushing its reading area. */

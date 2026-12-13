@@ -32,6 +32,7 @@ import {
   setNavCompact,
   shares,
   showInfo,
+  toggleCopilotDrawer,
   ui,
   videoWorksShown,
   type NavKey,
@@ -45,6 +46,7 @@ export type Command =
   | "refresh"
   | "back"
   | "toggleNav"
+  | "copilot"
   | "info"
   | "cloudAdd"
   | "newFolder"
@@ -111,6 +113,8 @@ export function commandFor(e: KeyLike, onMac: boolean, typing: boolean): Command
       return "upload";
     case "i":
       return "info";
+    case "j":
+      return "copilot";
   }
   return null;
 }
@@ -134,6 +138,7 @@ const LEAVES_PLAYER: Record<string, true> = {
   settings: true,
   updates: true,
   shortcuts: true,
+  copilot: true,
   cloudAdd: true,
   newFolder: true,
   upload: true,
@@ -145,7 +150,7 @@ export function runCommand(command: string): void {
   // Nothing runs under the lock screen, without an account on screen, during
   // an account switch, or while a sheet asks for an answer: it would act
   // behind it, unseen. Every sheet draws the global `.scrim`.
-  if (appLock.state?.locked || accounts.switching || document.querySelector(".scrim")) return;
+  if (appLock.state?.locked || accounts.switching || document.querySelector(".scrim, [aria-modal='true']")) return;
   if (command === "updates") {
     if (ui.route === "player") collapsePlayer();
     openSettings("updates");
@@ -182,6 +187,9 @@ export function runCommand(command: string): void {
     case "toggleNav":
       // Under 1080px the rail is not a choice.
       if (!window.matchMedia(RAIL_QUERY).matches) setNavCompact(!ui.navCompact);
+      break;
+    case "copilot":
+      toggleCopilotDrawer();
       break;
     case "info":
       if ((ui.route === "files" && !videoWorksShown.value) || ui.route === "viewer") showInfo();
@@ -250,6 +258,7 @@ export function shortcutGroups(): { title: string; rows: ShortcutRow[] }[] {
         { label: t("搜索"), keys: [m("K"), m("F")] },
         { label: t("刷新当前页面"), keys: mac ? [m("R")] : [m("R"), ["F5"]] },
         { label: t("切换侧栏"), keys: [m("\\")] },
+        { label: t("打开 AI 助手侧边栏"), keys: [m("J")] },
         ...(mac
           ? [
               { label: t("关闭窗口（PKP 留在菜单栏）"), keys: [m("W")] },

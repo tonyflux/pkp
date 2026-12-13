@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { commandFor, runCommand } from "./shortcuts";
-import { appLock, drive, ui } from "./store";
+import { appLock, drive, openAssistantPage, openCopilotDrawer, ui } from "./store";
 import type { AppLockState, DriveStatus } from "../bindings/github.com/tonyflux/pkp/internal/services";
 
 const press = (key: string, mods: Partial<{ meta: boolean; ctrl: boolean; alt: boolean; shift: boolean }> = {}, code = "") => ({
@@ -46,6 +46,8 @@ describe("commandFor", () => {
     expect(commandFor(press("Backspace"), false, true)).toBeNull();
     expect(commandFor(press("Enter", { alt: true }), false, true)).toBeNull();
     expect(commandFor(press("r", { meta: true }), true, true)).toBe("refresh");
+    expect(commandFor(press("j", { meta: true }), true, false)).toBe("copilot");
+    expect(commandFor(press("j", { ctrl: true }), false, false)).toBe("copilot");
     expect(commandFor({ ...press("k", { meta: true }), isComposing: true }, true, false)).toBeNull();
   });
 
@@ -90,5 +92,52 @@ describe("runCommand", () => {
     drive.status = { configured: false } as DriveStatus;
     runCommand("nav:transfers");
     expect(ui.route).toBe("files");
+  });
+
+  it("toggles the right Copilot drawer via 'copilot' command", () => {
+    ui.route = "cleanup";
+    ui.copilotOpen = false;
+    runCommand("copilot");
+    expect(ui.copilotOpen).toBe(true);
+    runCommand("copilot");
+    expect(ui.copilotOpen).toBe(false);
+
+    ui.route = "files";
+    ui.panelOpen = false;
+    runCommand("copilot");
+    expect(ui.panelOpen).toBe(true);
+    expect(ui.panelTab).toBe("assistant");
+    runCommand("copilot");
+    expect(ui.panelOpen).toBe(false);
+  });
+
+  it("opens the appropriate assistant surface across browsing, utility, and non-drawer routes", () => {
+    ui.route = "files";
+    ui.panelOpen = false;
+    ui.panelTab = "overview";
+    ui.workspace = "files";
+    openCopilotDrawer();
+    expect(ui.panelOpen).toBe(true);
+    expect(ui.panelTab).toBe("assistant");
+    expect(ui.workspace).toBe("info");
+    openCopilotDrawer();
+    expect(ui.panelOpen).toBe(true);
+
+    ui.route = "cleanup";
+    ui.copilotOpen = false;
+    openCopilotDrawer();
+    expect(ui.copilotOpen).toBe(true);
+
+    ui.route = "settings";
+    openCopilotDrawer();
+    expect(ui.route).toBe("assistant");
+  });
+
+  it("opens the full AI Assistant page directly from the edge dock", () => {
+    ui.route = "files";
+    ui.copilotOpen = true;
+    openAssistantPage();
+    expect(ui.copilotOpen).toBe(false);
+    expect(ui.route).toBe("assistant");
   });
 });

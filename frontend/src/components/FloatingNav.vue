@@ -335,12 +335,15 @@ onBeforeUnmount(() => {
           @click="ui.accountsOpen = !ui.accountsOpen"
         >
           <AccountAvatar :account="currentAccount" :size="40" />
-          <span v-if="activeKey === 'settings'" class="who here"><Icon name="settings" :size="20" />{{ t("设置") }}</span>
+          <span v-if="activeKey === 'settings'" class="who here">
+            <strong class="here-title"><Icon name="settings" :size="15" /><span>{{ t("设置") }}</span></strong>
+            <small>{{ accountName }}</small>
+          </span>
           <span v-else class="who">
             <strong>{{ accountName }}</strong>
             <small v-if="accountLine" :class="{ busy: !!accounts.switching }">{{ accountLine }}</small>
           </span>
-          <Icon class="more" :name="activeKey === 'settings' ? 'chevronRight' : 'chevronUp'" :size="16" />
+          <Icon class="more" name="chevronUp" :size="16" />
         </button>
         <AccountPopover v-if="accountsHere" :placement="compact ? 'rail' : 'nav'" :trigger="trigger" />
       </div>
@@ -696,6 +699,7 @@ button.new.primary:hover:not(:disabled) {
   justify-content: flex-start;
   overflow: hidden;
   border: 0;
+  border-radius: 10px;
   background: transparent;
   color: var(--fg);
   text-align: left;
@@ -756,14 +760,35 @@ button.new.primary:hover:not(:disabled) {
   box-shadow: none;
 }
 
-.who.here {
-  flex-direction: row;
+.account.current::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  border-radius: 3px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.account.current .trigger:hover:not(:disabled),
+.account.current .trigger[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.who.here .here-title {
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  /* 6px, not 10: English "Settings" plus its icon is 2px wider than the row allows with 10. */
   gap: 6px;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
+  color: var(--fg);
+}
+
+.who.here .here-title svg {
+  flex: none;
+  color: var(--accent);
 }
 
 .more {
@@ -857,6 +882,10 @@ button.new.primary:hover:not(:disabled) {
   margin: 0 -7px;
   padding: 0 7px;
   background: transparent;
+}
+
+.compact .account.current::before {
+  display: none;
 }
 
 .compact .account.current .trigger {

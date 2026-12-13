@@ -112,8 +112,9 @@ export default {
   "当前文件夹 · 属性": { tw: "目前資料夾 · 屬性", en: "Current folder · Properties", ja: "現在のフォルダ · プロパティ", ko: "현재 폴더 · 속성" },
   "上下文信息栏": { tw: "內容資訊欄", en: "Info panel", ja: "情報パネル", ko: "정보 패널" },
   "信息视图": { tw: "資訊檢視", en: "Info view", ja: "情報ビュー", ko: "정보 보기" },
-  "当前账号 · {name}": { tw: "目前帳號 · {name}", en: "Current account · {name}", ja: "現在のアカウント · {name}", ko: "현재 계정 · {name}" },
   "收起信息栏": { tw: "收合資訊欄", en: "Hide info panel", ja: "情報パネルを閉じる", ko: "정보 패널 숨기기" },
+  "调整右侧栏宽度": { tw: "調整右側欄寬度", en: "Resize right sidebar", ja: "右サイドバーの幅を調整", ko: "오른쪽 사이드바 너비 조정" },
+  "拖动调整宽度，双击恢复默认": { tw: "拖曳調整寬度，雙擊恢復預設", en: "Drag to resize, double-click to reset", ja: "ドラッグで幅を調整、ダブルクリックで初期値に戻す", ko: "드래그하여 너비 조정, 더블 클릭하여 기본값 복원" },
 
   // PanelOverview.vue
   "不限容量，已用 {used}": { tw: "不限容量，已用 {used}", en: "Unlimited storage, {used} used", ja: "容量無制限、{used} 使用中", ko: "무제한 저장 공간, {used} 사용 중" },

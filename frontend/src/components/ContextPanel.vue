@@ -9,17 +9,33 @@
 // no collapse button: Files is the way back.
 import { computed, nextTick, ref, watch } from "vue";
 import { N_, t } from "../i18n";
+import AssistantCopilotDrawer from "./AssistantCopilotDrawer.vue";
 import Icon from "./Icon.vue";
 import PanelDetails from "./PanelDetails.vue";
 import PanelOverview from "./PanelOverview.vue";
-import { accountLabel, accounts, currentAccount, drive, setPanelOpen, ui, viewer, type PanelTab } from "../store";
+import { accountLabel, accounts, assistant, bindCopilotContext, currentAccount, drive, setPanelOpen, ui, viewer, type PanelTab } from "../store";
+import { PANEL_DEFAULT_WIDTH, PANEL_WIDE_DEFAULT_WIDTH, useRightPanelResize } from "../panelresize";
 import { vSlide } from "../slide";
 
-defineProps<{ page?: boolean }>();
+const props = defineProps<{ page?: boolean }>();
+const panelEl = ref<HTMLElement>();
+const {
+  width: panelWidth,
+  dragging,
+  onPointerDown,
+  resetWidth,
+  onHandleKey,
+  min: minWidth,
+  max: maxWidth,
+} = useRightPanelResize(panelEl, {
+  enabled: () => !props.page,
+  defaultWidth: () => (ui.panelTab === "assistant" ? PANEL_WIDE_DEFAULT_WIDTH : PANEL_DEFAULT_WIDTH),
+});
 
 const tabs: { key: PanelTab; label: string }[] = [
   { key: "overview", label: N_("概览") },
   { key: "details", label: N_("详情") },
+  { key: "assistant", label: N_("AI 助手") },
 ];
 
 const body = ref<HTMLElement>();
@@ -32,6 +48,10 @@ watch(
   () => ui.panelTab,
   async (tab, before) => {
     if (before === "overview" && body.value) overviewTop = body.value.scrollTop;
+    if (tab === "assistant") {
+      assistant.scope = bindCopilotContext();
+      return;
+    }
     await nextTick();
     if (body.value) body.value.scrollTop = tab === "overview" ? overviewTop : 0;
   },
@@ -74,7 +94,29 @@ function collapse() {
 </script>
 
 <template>
-  <aside class="panel glass glass-sheet" :class="{ page }" :aria-label="t('上下文信息栏')">
+  <aside
+    ref="panelEl"
+    class="panel glass glass-sheet"
+    :class="{ page, resizing: dragging }"
+    :style="!page ? { width: `${panelWidth}px` } : undefined"
+    :aria-label="t('上下文信息栏')"
+  >
+    <div
+      v-if="!page"
+      class="resize-handle"
+      :class="{ dragging }"
+      role="separator"
+      aria-orientation="vertical"
+      :aria-label="t('调整右侧栏宽度')"
+      :aria-valuemin="minWidth"
+      :aria-valuemax="maxWidth"
+      :aria-valuenow="panelWidth"
+      tabindex="0"
+      :title="t('拖动调整宽度，双击恢复默认')"
+      @pointerdown="onPointerDown"
+      @dblclick="resetWidth"
+      @keydown="onHandleKey"
+    />
     <header class="head">
       <div v-slide class="tabs" role="tablist" :aria-label="t('信息视图')">
         <button
@@ -93,15 +135,22 @@ function collapse() {
           {{ t(tab.label) }}
         </button>
       </div>
-      <span v-if="multi && currentLabel" class="account-badge" :title="t('当前账号 · {name}', { name: currentLabel })">{{ currentLabel }}</span>
       <button v-if="!page" class="quiet icon collapse" :title="t('收起信息栏')" :aria-label="t('收起信息栏')" @click="collapse">
         <Icon name="panel" :size="19" />
       </button>
     </header>
 
-    <div ref="body" class="body">
+    <div ref="body" class="body" :class="{ 'copilot-body': ui.panelTab === 'assistant' }">
+      <AssistantCopilotDrawer
+        v-if="ui.panelTab === 'assistant'"
+        id="panel-assistant"
+        key="assistant"
+        class="view"
+        role="tabpanel"
+        aria-labelledby="panel-tab-assistant"
+      />
       <PanelOverview
-        v-if="ui.panelTab === 'overview'"
+        v-else-if="ui.panelTab === 'overview'"
         id="panel-overview"
         key="overview"
         class="view"
@@ -120,7 +169,7 @@ function collapse() {
       <PanelDetails v-else id="panel-details" key="details" class="view" role="tabpanel" aria-labelledby="panel-tab-details" />
     </div>
 
-    <footer class="foot">
+    <footer v-if="ui.panelTab !== 'assistant'" class="foot">
       <Icon name="folder" :size="14" />
       <span>{{ caption }}</span>
     </footer>
@@ -130,6 +179,7 @@ function collapse() {
 <style scoped>
 /* The information column uses a quiet reading surface beside the file list. */
 .panel {
+  position: relative;
   flex: none;
   width: 264px;
   min-height: 0;
@@ -139,6 +189,36 @@ function collapse() {
   border-radius: var(--radius-island);
   background: var(--glass-panel);
   box-shadow: var(--shadow-island);
+}
+
+.resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 6px;
+  z-index: 12;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  left: 1px;
+  width: 2px;
+  border-radius: 999px;
+  background: transparent;
+  transition: background 140ms ease;
+}
+
+.resize-handle:hover::after,
+.resize-handle:focus-visible::after,
+.resize-handle.dragging::after {
+  background: var(--accent);
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -165,29 +245,26 @@ function collapse() {
   border-bottom: 1px solid var(--line);
 }
 
-.account-badge {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 96px;
-  margin-right: auto;
-  padding: 2px 4px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--fg-dim);
-  background: transparent;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .tabs {
-  flex: none;
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.collapse {
+  flex: none;
 }
 
 .tabs button {
+  flex: none;
   min-height: 40px;
   padding: 0 10px;
   border-color: transparent;
@@ -230,9 +307,21 @@ function collapse() {
   padding: 16px;
 }
 
+.body.copilot-body {
+  overflow: hidden;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .page .body > .view {
   max-width: 420px;
   margin: 0 auto;
+}
+
+.page .body.copilot-body > .view {
+  max-width: none;
+  margin: 0;
 }
 
 .foot {
