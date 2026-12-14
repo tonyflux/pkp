@@ -20,7 +20,7 @@ export default {
   "设置 PKP 独立密码": { tw: "設定 PKP 獨立密碼", en: "Set PKP password", ja: "PKP パスワードを設定", ko: "PKP 암호 설정" },
   "此密码仅用于锁定本机上的 PKP，与 PikPak 账号无关。遗忘后无法找回，只能退出登录并清除本机数据后重新设置。": {
     tw: "此密碼僅用於鎖定本機上的 PKP，與 PikPak 帳號無關。遺忘後無法找回，只能登出並清除本機資料後重新設定。",
-    en: "Only locks PKP on this computer and is separate from your PikPak password. If forgotten, it cannot be recovered—you'll need to sign out and clear local data to reset it.",
+    en: "Only locks PKP on this computer and is separate from your PikPak password. If forgotten, it cannot be recovered; sign out and clear local data to reset it.",
     ja: "このコンピュータ上の PKP 専用パスワードで、PikPak アカウントとは別物です。忘れると復元できないため、ログアウトしてローカルデータを消去し再設定するしかありません。",
     ko: "이 컴퓨터의 PKP만 잠그는 암호이며 PikPak 계정과는 무관합니다. 잊어버리면 복구할 수 없어 로그아웃 후 로컬 데이터를 지우고 다시 설정해야 합니다.",
   },
@@ -28,7 +28,7 @@ export default {
   "更改 PKP 独立密码": { tw: "變更 PKP 獨立密碼", en: "Change PKP password", ja: "PKP パスワードを変更", ko: "PKP 암호 변경" },
   "验证当前密码后即可设置新密码。请妥善保管，遗忘后无法找回，只能退出登录并清除本机数据后重设。": {
     tw: "驗證目前密碼後即可設定新密碼。請妥善保管，遺忘後無法找回，只能登出並清除本機資料後重設。",
-    en: "Verify your current password, then set a new one. If forgotten, it cannot be recovered—you'll need to sign out and clear local data to reset it.",
+    en: "Verify your current password, then set a new one. If forgotten, it cannot be recovered; sign out and clear local data to reset it.",
     ja: "現在のパスワードを確認してから新しいものを設定します。忘れるとログアウトしてローカルデータを消去する以外に再設定できません。",
     ko: "현재 암호를 확인한 뒤 새 암호를 설정하세요. 잊어버리면 로그아웃하고 로컬 데이터를 지운 뒤 다시 설정하는 방법뿐입니다.",
   },
@@ -164,11 +164,11 @@ export default {
     ko: "시스템 인증: Touch ID 또는 이 Mac의 로그인 암호",
   },
   备用独立密码: { tw: "備用獨立密碼", en: "Backup PKP password", ja: "予備の PKP パスワード", ko: "백업 PKP 암호" },
-  "已设置，锁定时输入密码解锁": { tw: "已設定，鎖定時輸入密碼解鎖", en: "Set — enter your password to unlock", ja: "設定済み（ロック画面でパスワード入力）", ko: "설정됨(잠금 화면에서 암호 입력)" },
+  "已设置，锁定时输入密码解锁": { tw: "已設定，鎖定時輸入密碼解鎖", en: "Set · Enter password to unlock", ja: "設定済み（ロック画面でパスワード入力）", ko: "설정됨(잠금 화면에서 암호 입력)" },
   "开启应用锁时一并设置": { tw: "開啟應用程式鎖時一併設定", en: "Set when turning on App Lock", ja: "アプリロックをオンにするときに設定", ko: "앱 잠금을 켤 때 함께 설정" },
   "已设置，系统验证不可用时作为备用": {
     tw: "已設定，系統驗證無法使用時作為備用",
-    en: "Set — fallback when system authentication is unavailable",
+    en: "Set · Fallback when system authentication is unavailable",
     ja: "設定済み（システム認証が使えないときの予備）",
     ko: "설정됨(시스템 인증을 쓸 수 없을 때 대비)",
   },
@@ -187,7 +187,7 @@ export default {
   },
   "暂时离开时锁定 PKP 内的文件、分享与播放界面，后台传输任务继续运行。": {
     tw: "暫時離開時鎖定 PKP 內的檔案、分享與播放畫面，背景傳輸任務繼續執行。",
-    en: "Lock your files, shares, and player whenever you step away—background transfers keep running.",
+    en: "Lock files, shares, and the player when away. Background transfers keep running.",
     ja: "席を外すときに PKP のファイルや共有、再生画面をロックします。実行中の転送はそのまま続きます。",
     ko: "잠시 자리를 비울 때 PKP의 파일, 공유, 재생 화면을 잠급니다. 진행 중인 전송은 그대로 계속됩니다.",
   },
@@ -249,14 +249,14 @@ export default {
   "界面自动锁定。": { tw: "畫面自動鎖定。", en: "your screen stays private.", ja: "画面はしっかりロック。", ko: "화면은 안전하게 잠깁니다." },
   "锁定后将隐藏文件、账号与任务详情，解锁后即可恢复原界面。": {
     tw: "鎖定後將隱藏檔案、帳號與任務詳情，解鎖後即可恢復原畫面。",
-    en: "Locked screens hide files, accounts, and task details until you unlock right back where you were.",
+    en: "Hides files, accounts, and task details while locked, then restores your view on unlock.",
     ja: "ロック中はファイル、アカウント、タスクの詳細を見せず、解除すればすぐ元の画面に戻れます。",
     ko: "잠금 상태에서는 파일, 계정, 작업 세부 정보를 숨기며, 잠금을 풀면 바로 이전 화면으로 돌아갑니다.",
   },
   仅在本机生效: { tw: "僅在本機生效", en: "Applies to this computer only", ja: "このコンピュータでのみ有効", ko: "이 컴퓨터에만 적용" },
   "应用锁仅用于锁定 PKP 界面，不会退出账号，也不会加密已下载到本地的文件。独立密码与 PikPak 账号密码相互独立，遗忘后无法找回，只能退出登录并清除本机数据后重设。": {
     tw: "應用程式鎖僅用於鎖定 PKP 畫面，不會登出帳號，也不會加密已下載至本機的檔案。獨立密碼與 PikPak 帳號密碼相互獨立，遺忘後無法找回，只能登出並清除本機資料後重設。",
-    en: "App Lock only locks PKP's window—it doesn't sign out or encrypt downloaded files on disk. Your PKP password is separate from PikPak and cannot be recovered if forgotten except by signing out and clearing local data.",
+    en: "App Lock only locks PKP's window. It does not sign out or encrypt downloaded files on disk. Your PKP password is separate from PikPak and cannot be recovered if forgotten except by signing out and clearing local data.",
     ja: "アプリロックは PKP の画面をロックするだけで、ログアウトや保存済みファイルの暗号化はしません。独立パスワードを忘れた場合、ログアウトしてローカルデータを消去する以外に再設定できません。",
     ko: "앱 잠금은 PKP 화면만 잠글 뿐 로그아웃하거나 저장된 파일을 암호화하지 않습니다. 별도 암호를 잊어버리면 로그아웃하고 로컬 데이터를 지운 뒤 다시 설정해야 합니다.",
   },
@@ -372,15 +372,15 @@ export default {
     ja: "オンですが、システムがまだ PKP の通知を許可していません。",
     ko: "켜져 있지만 시스템이 아직 PKP의 알림을 허용하지 않았습니다.",
   },
-  "已开启：传输和任务有结果时，由系统通知告诉你。": {
-    tw: "已開啟：傳輸和任務有結果時，由系統通知告訴你。",
-    en: "On: system notifications tell you when transfers and tasks finish.",
+  "已开启：传输或任务完成时发送系统通知。": {
+    tw: "已開啟：傳輸或任務完成時傳送系統通知。",
+    en: "On: sends system notifications when transfers or tasks complete.",
     ja: "オン：転送やタスクの結果をシステム通知でお知らせします。",
     ko: "켜짐: 전송과 작업 결과를 시스템 알림으로 알려 드립니다.",
   },
-  "PKP 的通知在 Windows 里被关掉了。{steps}": {
-    tw: "PKP 的通知在 Windows 裡被關掉了。{steps}",
-    en: "PKP's notifications are turned off in Windows. {steps}",
+  "Windows 已关闭 PKP 通知。{steps}": {
+    tw: "Windows 已關閉 PKP 通知。{steps}",
+    en: "Notifications for PKP are turned off in Windows. {steps}",
     ja: "PKP の通知は Windows でオフになっています。{steps}",
     ko: "Windows에서 PKP 알림이 꺼져 있습니다. {steps}",
   },
@@ -475,9 +475,9 @@ export default {
     ja: "これらの設定をオフにすると、保存した割合が適用されます。",
     ko: "이 설정을 끄면 저장된 비율이 적용됩니다.",
   },
-  "正在使用您选择的图片；恢复默认将同时重置面板不透明度。": {
-    tw: "正在使用您選擇的圖片；恢復預設將同時重設面板不透明度。",
-    en: "Using your selected image; restoring the default also resets panel opacity.",
+  "正在使用自定义图片；恢复默认将同时重置面板不透明度。": {
+    tw: "正在使用自訂圖片；恢復預設將同時重設面板不透明度。",
+    en: "Using a custom image; restoring the default also resets panel opacity.",
     ja: "選択した画像を使用中です。既定に戻すとパネルの不透明度もリセットされます。",
     ko: "선택한 이미지를 사용 중입니다. 기본값을 복원하면 패널 불투명도도 초기화됩니다.",
   },
@@ -693,7 +693,7 @@ export default {
     ja: "失敗や終了のあと、「続行」をクリックするとアップロード済みの部分から再開します。アップロードの資格情報は 12 時間で期限切れになり、その場合は最初からやり直します。オフにすると、未完了のアップロードは進行状況を保持せず、再試行は最初からになります。",
     ko: "실패하거나 앱을 종료한 후 ‘계속’을 클릭하면 이미 업로드된 부분부터 이어서 업로드합니다. 업로드 자격 증명은 12시간 후 만료되며, 만료되면 처음부터 다시 시작합니다. 끄면 완료되지 않은 업로드의 진행 상황이 유지되지 않고 다시 시도 시 처음부터 시작합니다.",
   },
-  下载到电脑: { tw: "下載到電腦", en: "Download to Computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
+  下载到电脑: { tw: "下載到電腦", en: "Download to computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
   下载位置: { tw: "下載位置", en: "Download location", ja: "保存先", ko: "다운로드 위치" },
   "更改…": { tw: "變更…", en: "Change…", ja: "変更…", ko: "변경…" },
   同时下载的文件数: { tw: "同時下載的檔案數", en: "Simultaneous downloads", ja: "同時ダウンロード数", ko: "동시 다운로드 수" },
@@ -731,7 +731,7 @@ export default {
 
   /* ---------- SettingsView: AI ---------- */
   "设置 · AI": { tw: "設定 · AI", en: "Settings · AI", ja: "設定 · AI", ko: "설정 · AI" },
-  "配置自己的模型，掌控发给 AI 的内容范围": { tw: "設定自己的模型，掌控傳給 AI 的內容範圍", en: "Bring your own model and control what gets shared", ja: "自分のモデルを設定し、AI に送る範囲を管理", ko: "직접 모델을 연결하고 AI에 보낼 범위를 제어하세요" },
+  "配置自定义模型，控制发送给 AI 的数据范围": { tw: "設定自訂模型，控制傳送給 AI 的資料範圍", en: "Configure your own model and control what data is sent", ja: "自分のモデルを設定し、AI に送る範囲を管理", ko: "직접 모델을 연결하고 AI에 보낼 범위를 제어하세요" },
   "整理建议、本地搜索与新文件分类均无需配置模型。接入自有模型后即可使用 AI 对话；API Key 安全保存于系统{store}。": {
     tw: "整理建議、本機搜尋與新檔案分類均無需設定模型。接入自有模型後即可使用 AI 對話；API Key 安全儲存於系統{store}。",
     en: "Organize suggestions, local search, and new-file sorting work without any model. Connect your own model to chat with AI; your API key is stored securely in your system {store}.",
@@ -756,9 +756,9 @@ export default {
     ja: "現在の接続先から {n} 個のモデルを取得しました。手動入力もできます。",
     ko: "현재 엔드포인트에서 모델 {n}개를 가져왔습니다. 직접 입력할 수도 있습니다.",
   },
-  "直接显示接口返回的模型 ID；实际是否可用取决于您的账号权限与额度。": {
-    tw: "直接顯示介面傳回的模型 ID；實際是否可用取決於您的帳號權限與額度。",
-    en: "Displays raw model IDs returned by the endpoint; availability depends on your account permissions and quota.",
+  "直接显示接口返回的模型 ID；实际是否可用取决于账号权限与额度。": {
+    tw: "直接顯示介面傳回的模型 ID；實際是否可用取決於帳號權限與額度。",
+    en: "Displays raw model IDs returned by the endpoint; availability depends on account permissions and quota.",
     ja: "API が返したモデル ID をそのまま表示します。実際に使えるかはアカウントの権限や利用枠によります。",
     ko: "서버가 반환한 모델 ID를 그대로 표시합니다. 사용 가능 여부는 계정 권한과 할당량에 따라 달라집니다.",
   },
@@ -810,8 +810,8 @@ export default {
   单个对话上限: { tw: "單一對話上限", en: "Per-chat limit", ja: "会話ごとの上限", ko: "대화당 한도" },
   不限制: { tw: "不限制", en: "No limit", ja: "無制限", ko: "제한 없음" },
   "Token 上限": { tw: "Token 上限", en: "Token limit", ja: "Token 上限", ko: "Token 한도" },
-  "不设上限：对话不会因用量中断，每轮确认前仍会显示预估消耗；实际费用由您的模型服务商结算。": {
-    tw: "不設上限：對話不會因用量中斷，每輪確認前仍會顯示預估消耗；實際費用依您的模型服務商結算。",
+  "不设上限：对话不会因用量中断，每轮确认前仍会显示预估消耗；实际费用由所选模型服务商结算。": {
+    tw: "不設上限：對話不會因用量中斷，每輪確認前仍會顯示預估消耗；實際費用依所選模型服務商結算。",
     en: "No cap: conversations won't stop mid-way, though each step still estimates token usage before approval. Billing follows your provider.",
     ja: "上限なし：使用量で会話が止まりませんが、承認前には各ターンの推定量を表示します。実際の請求はモデル提供元の計算に従います。",
     ko: "제한 없음: 사용량 때문에 대화가 멈추지 않으며 승인 전 매 차례 예상 사용량을 보여 줍니다. 요금은 모델 제공업체 기준으로 청구됩니다.",
@@ -855,8 +855,8 @@ export default {
   /* ---------- SettingsView: AI · TMDB ---------- */
   "读取设置失败：{error}": { tw: "讀取設定失敗：{error}", en: "Couldn't load settings: {error}", ja: "設定を読み込めませんでした：{error}", ko: "설정을 불러오지 못했습니다: {error}" },
   "TMDB 精确匹配": { tw: "TMDB 精確比對", en: "TMDB exact match", ja: "TMDB 完全一致", ko: "TMDB 정확 일치" },
-  "填写您的 TMDB API Key（v3）或读取访问令牌（v4）（可在 themoviedb.org 账户设置中申请），用于在整理影视文件时精准匹配片名与年份；留空也可正常通过内置规则与 AI 识别。": {
-    tw: "填寫您的 TMDB API Key（v3）或讀取存取權杖（v4）（可在 themoviedb.org 帳戶設定中申請），用於在整理影視檔案時精準比對片名與年份；留空亦可正常透過內建規則與 AI 辨識。",
+  "填写 TMDB API Key（v3）或读取访问令牌（v4），用于在整理影视文件时匹配片名与年份；留空也可正常通过内置规则与 AI 识别。": {
+    tw: "填寫 TMDB API Key（v3）或讀取存取權杖（v4），用於在整理影視檔案時比對片名與年份；留空亦可正常透過內建規則與 AI 辨識。",
     en: "Enter your TMDB API key (v3) or read access token (v4) from themoviedb.org to match movie and show titles more accurately. If left blank, PKP still organizes using built-in rules and AI.",
     ja: "ご自身の TMDB API キー（v3）または読み取りトークン（v4）（themoviedb.org の設定ページで取得）を入力すると、作品名や公開年をより正確に照合できます。未入力でもルールと AI だけで整理できます。",
     ko: "본인의 TMDB API 키(v3) 또는 읽기 액세스 토큰(v4)(themoviedb.org 설정에서 발급)을 입력하면 작품 제목과 연도를 더 정확히 대조합니다. 입력하지 않아도 규칙과 AI로 정리할 수 있습니다.",
@@ -929,7 +929,7 @@ export default {
   },
   "PKP 不通过代理直接连接网络，但系统当前启用的 VPN 或路由规则仍会生效（选择「直连」不会绕过 VPN）。": {
     tw: "PKP 不透過代理直接連線網路，但系統目前已啟用的 VPN 或路由規則仍會生效（選擇「直連」不會繞過 VPN）。",
-    en: "PKP connects directly without an app proxy—any active VPN or system routes still apply (Direct does not bypass your VPN).",
+    en: "PKP connects directly without an app proxy. Active VPNs and system routes still apply (Direct does not bypass your VPN).",
     ja: "PKP はアプリ用プロキシを使わず直接接続しますが、動作中の VPN やシステムルートは有効なままです（直接接続は VPN 回避ではありません）。",
     ko: "PKP는 앱 프록시 없이 직접 연결하지만, 실행 중인 VPN이나 시스템 라우팅은 그대로 적용됩니다(‘직접 연결’이 VPN 우회를 의미하지는 않습니다).",
   },

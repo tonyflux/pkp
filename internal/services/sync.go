@@ -416,7 +416,7 @@ func (b *syncDriveBackend) List(ctx context.Context, parentID string) ([]folders
 			return out, nil
 		}
 		if seenTokens[page.NextPageToken] {
-			return nil, i18n.New("云端目录列表没拉完整，这次先不同步")
+			return nil, i18n.New("云端目录列表未完整获取，本次暂不同步")
 		}
 		seenTokens[page.NextPageToken] = true
 		params.PageToken = page.NextPageToken
@@ -435,7 +435,7 @@ func (b *syncDriveBackend) current(ctx context.Context, node foldersync.Node) (f
 	}
 	if !sameSyncVersion(node, got) {
 		b.d.log.Debug("sync: entry version changed", "id", node.ID, "expected", node.Version, "actual", got.Version, "nameChanged", node.Name != got.Name, "parentChanged", node.ParentID != got.ParentID, "sizeChanged", node.Size != got.Size, "phaseBefore", node.Phase, "phaseAfter", got.Phase, "modifiedBefore", node.Modified, "modifiedAfter", got.Modified)
-		return foldersync.Node{}, errors.Join(foldersync.ErrChanged, i18n.New("文件刚刚又改了，原文件没动，请重新扫描一次"))
+		return foldersync.Node{}, errors.Join(foldersync.ErrChanged, i18n.New("文件刚刚发生变动，原文件未修改，请重新扫描"))
 	}
 	return got, nil
 }
@@ -536,7 +536,7 @@ func (b *syncDriveBackend) Upload(ctx context.Context, request foldersync.Upload
 			break
 		}
 		if node.Phase == drive.PhaseError {
-			return node, i18n.New("云端这次没上传完，旧版本已保留")
+			return node, i18n.New("云端上传未完成，已保留旧版本")
 		}
 		select {
 		case <-ctx.Done():
@@ -629,7 +629,7 @@ func (b *syncDriveBackend) Rename(ctx context.Context, node foldersync.Node, nam
 	}
 	got, err := b.Get(ctx, node.ID)
 	if err != nil || got.Name != name || got.ParentID != node.ParentID {
-		return got, errors.Join(foldersync.ErrUnknown, err, i18n.New("云端还没确认改名成功，原文件没动"))
+		return got, errors.Join(foldersync.ErrUnknown, err, i18n.New("云端尚未确认重命名成功，原文件未修改"))
 	}
 	requestSync(b.s)
 	return got, nil
@@ -744,7 +744,7 @@ func (b *syncDriveBackend) Trash(ctx context.Context, node foldersync.Node, oper
 		requestSync(b.s)
 		return nil
 	}
-	return errors.Join(foldersync.ErrUnknown, i18n.New("还没在云端回收站里确认到它，先不标记为已删除"))
+	return errors.Join(foldersync.ErrUnknown, i18n.New("尚未在云端回收站中确认该项目，暂不标记为已删除"))
 }
 
 func (b *syncDriveBackend) Trashed(ctx context.Context, id string) (bool, error) {

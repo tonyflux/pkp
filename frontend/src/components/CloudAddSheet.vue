@@ -256,7 +256,7 @@ async function submitTorrent() {
         </div>
 
         <p v-if="externalOpen.pending.length && !cloudAdd.reading" class="pending" role="status">
-          {{ t("还有 {n} 项排着队，先把这一批提交或清空后再继续。", { n: externalOpen.pending.length }) }}
+          {{ t("仍有 {n} 项在队列中，请先提交或清空当前批次后再继续。", { n: externalOpen.pending.length }) }}
         </p>
 
         <!-- The entry well is a recessed near-opaque surface. -->
@@ -301,7 +301,7 @@ async function submitTorrent() {
         <template v-else>
           <div v-if="!torrent" class="well empty">
             <Icon name="magnet" :size="26" />
-            <p>{{ t("选择一个 .torrent 文件，挑出要保存的文件") }}</p>
+            <p>{{ t("选择 .torrent 文件并勾选需要保存的文件") }}</p>
             <button class="pick" :disabled="cloudAdd.reading || submitting" @click="pickTorrent">
               <Orbit v-if="cloudAdd.reading" :size="15" :label="t('读取中')" />
               {{ cloudAdd.reading ? t("读取中…") : t("选择种子文件") }}

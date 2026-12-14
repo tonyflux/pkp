@@ -32,7 +32,7 @@ export default {
     ko: "로컬 인덱스를 만드는 중이라 결과가 불완전할 수 있습니다",
   },
   搜索结果: { tw: "搜尋結果", en: "Search Results", ja: "検索結果", ko: "검색 결과" },
-  "“{query}” · 全盘": {
+  "「{query}」· 全盘": {
     tw: "「{query}」· 全部雲端硬碟",
     en: "“{query}” · entire drive",
     ja: "「{query}」· ドライブ全体",
@@ -144,7 +144,7 @@ export default {
   还原: { tw: "還原", en: "Restore", ja: "復元", ko: "복원" },
   在线解压: { tw: "線上解壓縮", en: "Extract online", ja: "オンライン解凍", ko: "온라인 압축 해제" },
   复制直链: { tw: "複製直接連結", en: "Copy direct link", ja: "直接リンクをコピー", ko: "직접 링크 복사" },
-  下载到电脑: { tw: "下載到電腦", en: "Download to Computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
+  下载到电脑: { tw: "下載到電腦", en: "Download to computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
   "移动到…": { tw: "移動到…", en: "Move to…", ja: "移動…", ko: "이동…" },
   "复制到…": { tw: "複製到…", en: "Copy to…", ja: "コピー…", ko: "복사…" },
   "可以在回收站还原；空间要等彻底删除后才释放（{key}）": {

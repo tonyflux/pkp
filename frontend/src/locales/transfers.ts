@@ -15,18 +15,18 @@ export default {
   等待中: { tw: "等待中", en: "Waiting", ja: "待機中", ko: "대기 중" },
   已暂停: { tw: "已暫停", en: "Paused", ja: "一時停止中", ko: "일시정지됨" },
   失败: { tw: "失敗", en: "Failed", ja: "失敗", ko: "실패" },
-  已取消: { tw: "已取消", en: "Cancelled", ja: "キャンセル済み", ko: "취소됨" },
+  已取消: { tw: "已取消", en: "Canceled", ja: "キャンセル済み", ko: "취소됨" },
   已中断: { tw: "已中斷", en: "Interrupted", ja: "中断", ko: "중단됨" },
   已完成: { tw: "已完成", en: "Done", ja: "完了", ko: "완료" },
 
   // TransferDetail
   完成时间: { tw: "完成時間", en: "Finished", ja: "完了日時", ko: "완료 시간" },
   失败时间: { tw: "失敗時間", en: "Failed at", ja: "失敗日時", ko: "실패 시간" },
-  取消时间: { tw: "取消時間", en: "Cancelled at", ja: "キャンセル日時", ko: "취소 시간" },
+  取消时间: { tw: "取消時間", en: "Canceled at", ja: "キャンセル日時", ko: "취소 시간" },
   中断时间: { tw: "中斷時間", en: "Interrupted at", ja: "中断日時", ko: "중단 시간" },
   任务类型: { tw: "任務類型", en: "Type", ja: "タスクの種類", ko: "작업 유형" },
   云添加: { tw: "雲端新增", en: "Cloud Add", ja: "クラウド追加", ko: "클라우드 추가" },
-  下载到电脑: { tw: "下載到電腦", en: "Download to Computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
+  下载到电脑: { tw: "下載到電腦", en: "Download to computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
   本地上传: { tw: "本機上傳", en: "Upload", ja: "アップロード", ko: "업로드" },
   状态: { tw: "狀態", en: "Status", ja: "状態", ko: "상태" },
   保存到: { tw: "儲存到", en: "Save to", ja: "保存先", ko: "저장 위치" },
@@ -52,7 +52,7 @@ export default {
   },
   "文件曾已保存，但随后在云盘中被删除，因此云端将该任务标记为失败。重试任务无法找回文件；若仍在回收站中，可前往还原。": {
     tw: "檔案曾已儲存，但隨後在雲端硬碟中被刪除，因此雲端將該任務標記為失敗。重試任務無法找回檔案；若仍在垃圾桶中，可前往還原。",
-    en: "The file was saved, then deleted from your drive afterward, so the cloud marked this task failed. Running it again won't bring it back — check Trash if you still need it.",
+    en: "The file was saved, then deleted from your drive afterward, so the cloud marked this task failed. Running it again won't bring it back; check Trash if you still need it.",
     ja: "保存されたファイルが後からクラウド上で削除されたため、サーバーでは失敗扱いになっています。再実行しても戻りませんが、ゴミ箱に残っていれば復元できます。",
     ko: "파일이 저장된 뒤 드라이브에서 삭제되어 서버가 실패로 기록했습니다. 다시 실행해도 돌아오지 않으며, 휴지통에 있다면 거기서 복원할 수 있습니다.",
   },
@@ -62,8 +62,8 @@ export default {
     ja: "前回終了時にまだダウンロード中でした。途中のデータは残っているため、続きから再開できます。",
     ko: "지난 종료 시 아직 다 받지 못했습니다. 받은 부분은 남아 있어 계속하면 이어서 내려받습니다.",
   },
-  "上次退出时还没下完，这次重新下载会从头开始。": {
-    tw: "上次結束時還沒載完，這次重新下載會從頭開始。",
+  "上次退出时下载尚未完成，本次重新下载将从头开始。": {
+    tw: "上次結束時下載尚未完成，本次重新下載將從頭開始。",
     en: "PKP closed before this download finished. Downloading again will start from scratch.",
     ja: "前回終了時にまだダウンロード中でした。再ダウンロードすると最初からやり直します。",
     ko: "지난 종료 시 아직 다 받지 못했습니다. 다시 받으면 처음부터 시작합니다.",
@@ -74,8 +74,8 @@ export default {
     ja: "前回終了時にまだアップロード中でした。送信済みの分はクラウドに残っているため、続きから再開できます。",
     ko: "지난 종료 시 아직 다 올리지 못했습니다. 올라간 부분은 클라우드에 남아 있어 계속하면 이어 올립니다.",
   },
-  "上次退出时还没传完，重传会从头开始，不能接上次的进度。": {
-    tw: "上次結束時還沒傳完，重傳會從頭開始，無法接著上次的進度。",
+  "上次退出时上传尚未完成，本次重新上传将从头开始，无法延续此前进度。": {
+    tw: "上次結束時上傳尚未完成，本次重新上傳將從頭開始，無法延續此前進度。",
     en: "PKP closed before this upload finished. Uploading again starts from the beginning without earlier progress.",
     ja: "前回終了時にまだアップロード中でした。再アップロードは最初からのやり直しになります。",
     ko: "지난 종료 시 아직 다 올리지 못했습니다. 다시 올리면 이전 진행 없이 처음부터 시작합니다.",
@@ -155,7 +155,7 @@ export default {
   没有需要处理的任务: { tw: "沒有需要處理的任務", en: "No tasks need attention", ja: "要対応のタスクはありません", ko: "확인이 필요한 작업이 없습니다" },
   没有已完成的任务: { tw: "沒有已完成的任務", en: "No finished tasks", ja: "完了したタスクはありません", ko: "완료된 작업이 없습니다" },
   仅运行中的任务显示进度: { tw: "僅執行中的任務顯示進度", en: "Only running tasks show progress", ja: "実行中のタスクのみ進捗を表示", ko: "실행 중인 작업만 진행률을 표시합니다" },
-  出错原因就显示在任务旁边: { tw: "失敗原因就顯示在任務旁邊", en: "Error details appear right beside the task", ja: "エラーの理由はタスクの横に表示されます", ko: "실패 원인이 작업 바로 옆에 표시됩니다" },
+  错误原因显示在对应任务旁: { tw: "錯誤原因顯示在對應任務旁", en: "Error details appear right beside the task", ja: "エラーの理由はタスクの横に表示されます", ko: "실패 원인이 작업 바로 옆에 표시됩니다" },
   最近完成: { tw: "最近完成", en: "Recently finished", ja: "最近完了", ko: "최근 완료" },
   按完成时间排列: { tw: "依完成時間排列", en: "By finish time", ja: "完了日時順", ko: "완료 시간순" },
   实时更新: { tw: "即時更新", en: "Live", ja: "リアルタイム更新", ko: "실시간 업데이트" },
@@ -169,13 +169,13 @@ export default {
     ja: "全 {count} アカウント · {tasks}",
     ko: "전체 계정 {count}개 · {tasks}",
   },
-  "没有匹配“{q}”的任务": { tw: "沒有符合「{q}」的任務", en: "No tasks match “{q}”", ja: "「{q}」に一致するタスクはありません", ko: "“{q}”와(과) 일치하는 작업이 없습니다" },
+  "没有匹配「{q}」的任务": { tw: "沒有符合「{q}」的任務", en: "No tasks match “{q}”", ja: "「{q}」に一致するタスクはありません", ko: "“{q}”와(과) 일치하는 작업이 없습니다" },
   清除搜索: { tw: "清除搜尋", en: "Clear search", ja: "検索をクリア", ko: "검색 지우기" },
   查看全部: { tw: "查看全部", en: "Show all", ja: "すべて表示", ko: "전체 보기" },
   还没有下载: { tw: "還沒有下載", en: "No downloads yet", ja: "ダウンロードはまだありません", ko: "아직 다운로드가 없습니다" },
-  "在文件页选中文件或文件夹，点「下载到电脑」。": {
-    tw: "在檔案頁選取檔案或資料夾，點「下載到電腦」。",
-    en: "Select files or folders on the Files page and click “Download to Computer”.",
+  "在文件页选中文件或文件夹，点击「下载到电脑」。": {
+    tw: "在檔案頁選取檔案或資料夾，點擊「下載到電腦」。",
+    en: "Select files or folders on the Files page and click “Download to computer”.",
     ja: "ファイルページでファイルやフォルダを選び、「コンピュータにダウンロード」をクリックします。",
     ko: "파일 페이지에서 파일이나 폴더를 선택하고 ‘컴퓨터로 다운로드’를 클릭하세요.",
   },
@@ -283,14 +283,14 @@ export default {
     ja: "進捗が残っているものは続きから、それ以外は最初から",
     ko: "진행 기록이 남은 항목은 이어서, 나머지는 처음부터 시작합니다",
   },
-  "所选的下载里没有暂停、失败、取消或中断的": {
-    tw: "所選的下載裡沒有暫停、失敗、取消或中斷的",
-    en: "None of the selected downloads is paused, failed, cancelled or interrupted",
+  "所选下载中没有处于暂停、失败、取消或中断状态的任务": {
+    tw: "所選下載中沒有處於暫停、失敗、取消或中斷狀態的任務",
+    en: "None of the selected downloads is paused, failed, canceled or interrupted",
     ja: "選択したダウンロードに一時停止・失敗・キャンセル・中断のものはありません",
     ko: "선택한 다운로드 중 일시정지·실패·취소·중단된 것이 없습니다",
   },
   已下载的部分会删除: { tw: "已下載的部分會刪除", en: "What's downloaded will be deleted", ja: "ダウンロード済みの部分は削除されます", ko: "다운로드된 부분은 삭제됩니다" },
-  所选的下载都已停下: { tw: "所選的下載都已停止", en: "All selected downloads have stopped", ja: "選択したダウンロードはすべて停止しています", ko: "선택한 다운로드가 모두 멈췄습니다" },
+  所选下载均已停止: { tw: "所選下載均已停止", en: "All selected downloads have stopped", ja: "選択したダウンロードはすべて停止しています", ko: "선택한 다운로드가 모두 멈췄습니다" },
   "只清理列表；已下载的文件不动": {
     tw: "只清理清單；已下載的檔案不動",
     en: "Clears the list only; downloaded files stay",
@@ -303,14 +303,14 @@ export default {
     ja: "ダウンロード中の記録は一時停止かキャンセルしてから削除できます",
     ko: "다운로드 중인 기록은 일시정지하거나 취소해야 제거할 수 있습니다",
   },
-  "所选的上传里没有失败、取消或中断的": {
-    tw: "所選的上傳裡沒有失敗、取消或中斷的",
-    en: "None of the selected uploads failed, was cancelled or was interrupted",
+  "所选上传中没有处于失败、取消或中断状态的任务": {
+    tw: "所選上傳中沒有處於失敗、取消或中斷狀態的任務",
+    en: "None of the selected uploads failed, was canceled or was interrupted",
     ja: "選択したアップロードに失敗・キャンセル・中断のものはありません",
     ko: "선택한 업로드 중 실패·취소·중단된 것이 없습니다",
   },
   已上传的部分不保留: { tw: "已上傳的部分不保留", en: "What's uploaded won't be kept", ja: "アップロード済みの部分は残りません", ko: "업로드된 부분은 유지되지 않습니다" },
-  所选的上传都已停下: { tw: "所選的上傳都已停止", en: "All selected uploads have stopped", ja: "選択したアップロードはすべて停止しています", ko: "선택한 업로드가 모두 멈췄습니다" },
+  所选上传均已停止: { tw: "所選上傳均已停止", en: "All selected uploads have stopped", ja: "選択したアップロードはすべて停止しています", ko: "선택한 업로드가 모두 멈췄습니다" },
   "只清理列表；已上传的文件不动": {
     tw: "只清理清單；已上傳的檔案不動",
     en: "Clears the list only; uploaded files stay",
@@ -325,8 +325,8 @@ export default {
   },
 
   // CloudAddSheet
-  "还有 {n} 项排着队，先把这一批提交或清空后再继续。": {
-    tw: "還有 {n} 項排著隊，先把這一批提交或清空後再繼續。",
+  "仍有 {n} 项在队列中，请先提交或清空当前批次后再继续。": {
+    tw: "仍有 {n} 項在佇列中，請先提交或清空目前批次後再繼續。",
     en: (p) => `${p.n} more ${plural(p.n, "item is", "items are")} in line. Submit or clear this tab to continue.`,
     ja: "ほかに {n} 件が待機中です。今の内容を送信または消去すると次へ進めます。",
     ko: "{n}개 항목이 더 대기 중입니다. 현재 내용을 제출하거나 비운 뒤 계속하세요.",
@@ -361,8 +361,8 @@ export default {
     ja: "{n} 件のリンクを認識",
     ko: "링크 {n}개 인식됨",
   },
-  "选择一个 .torrent 文件，挑出要保存的文件": {
-    tw: "選擇一個 .torrent 檔案，挑出要儲存的檔案",
+  "选择 .torrent 文件并勾选需要保存的文件": {
+    tw: "選擇 .torrent 檔案並勾選需要儲存的檔案",
     en: "Choose a .torrent file, then pick the files to save",
     ja: ".torrent ファイルを選び、保存するファイルを選択します",
     ko: ".torrent 파일을 선택하고 저장할 파일을 고르세요",

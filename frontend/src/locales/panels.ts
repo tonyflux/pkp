@@ -36,17 +36,17 @@ export default {
     ja: "クラウドドライブからファイルの内容が返されませんでした（HTTP {status}）。しばらくしてから再試行してください",
     ko: "클라우드 드라이브가 파일 내용을 반환하지 않았습니다(HTTP {status}). 잠시 후 다시 시도하세요",
   },
-  "这个文件暂时没有可用的下载地址，可能还没有处理完": {
-    tw: "這個檔案暫時沒有可用的下載位址，可能還沒有處理完",
-    en: "This file has no download link yet; it may still be processing",
+  "暂无可用下载地址，文件可能仍在处理中": {
+    tw: "暫無可用下載位址，檔案可能仍在處理中",
+    en: "No download link available yet; the file may still be processing",
     ja: "このファイルにはまだダウンロード URL がありません。処理中の可能性があります",
     ko: "이 파일에는 아직 다운로드 주소가 없습니다. 처리 중일 수 있습니다",
   },
   文件已移到回收站: { tw: "檔案已移至垃圾桶", en: "The file was moved to Trash", ja: "ファイルはゴミ箱に移動されました", ko: "파일이 휴지통으로 이동되었습니다" },
   文件已不在云盘中: { tw: "檔案已不在雲端硬碟中", en: "The file is no longer in the drive", ja: "ファイルはクラウドドライブにありません", ko: "파일이 더 이상 클라우드 드라이브에 없습니다" },
-  "读取超时，网络可能较慢，可以重试": {
-    tw: "讀取逾時，網路可能較慢，可以重試",
-    en: "Reading timed out; the network may be slow. Try again.",
+  "读取超时，请检查网络后重试": {
+    tw: "讀取逾時，請檢查網路後重試",
+    en: "Reading timed out. Check your network and try again.",
     ja: "読み込みがタイムアウトしました。ネットワークが遅い可能性があります。再試行してください",
     ko: "읽기 시간이 초과되었습니다. 네트워크가 느릴 수 있으니 다시 시도하세요",
   },
@@ -63,7 +63,7 @@ export default {
     ja: "ファイルの内容を読み込めませんでした。しばらくしてから再試行してください",
     ko: "파일 내용을 읽지 못했습니다. 잠시 후 다시 시도하세요",
   },
-  文件还没有准备好: { tw: "檔案還沒有準備好", en: "The file isn't ready yet", ja: "ファイルはまだ準備できていません", ko: "파일이 아직 준비되지 않았습니다" },
+  文件尚未处理完成: { tw: "檔案尚未處理完成", en: "File isn't ready yet", ja: "ファイルはまだ準備できていません", ko: "파일이 아직 준비되지 않았습니다" },
   "待上传或云添加完成后即可查看内容；文件信息可在「详情」中查看。": {
     tw: "待上傳或雲端新增完成後即可檢視內容；檔案資訊可在「詳細資料」中檢視。",
     en: 'Once the upload or Cloud Add finishes, you can open it here. Check "Details" for file info.',
@@ -228,7 +228,7 @@ export default {
   "位置": { tw: "位置", en: "Location", ja: "場所", ko: "위치" },
   "内容校验": { tw: "內容校驗", en: "Checksum", ja: "チェックサム", ko: "체크섬" },
   "定位到所在文件夹": { tw: "定位到所在資料夾", en: "Show in folder", ja: "フォルダで表示", ko: "폴더에서 보기" },
-  "详情没有读到：{error}": { tw: "沒有讀取到詳細資料：{error}", en: "Couldn't load details: {error}", ja: "詳細を読み込めませんでした：{error}", ko: "세부 정보를 불러오지 못했습니다: {error}" },
+  "无法读取详情：{error}": { tw: "無法讀取詳細資料：{error}", en: "Couldn't load details: {error}", ja: "詳細を読み込めませんでした：{error}", ko: "세부 정보를 불러오지 못했습니다: {error}" },
   "彻底删除「{name}」？无法撤销，{freed}。": {
     tw: "永久刪除「{name}」？無法復原，{freed}。",
     en: "Permanently delete “{name}”? This can't be undone; {freed}.",
@@ -240,7 +240,7 @@ export default {
   "还原": { tw: "還原", en: "Restore", ja: "復元", ko: "복원" },
   "彻底删除": { tw: "永久刪除", en: "Delete permanently", ja: "完全に削除", ko: "영구 삭제" },
   "已加星标": { tw: "已加星號", en: "Starred", ja: "スター付き", ko: "별표됨" },
-  "下载到电脑": { tw: "下載到電腦", en: "Download to Computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
+  "下载到电脑": { tw: "下載到電腦", en: "Download to computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
   "复制直链": { tw: "複製直接連結", en: "Copy direct link", ja: "直接リンクをコピー", ko: "직접 링크 복사" },
   "移动到…": { tw: "移動到…", en: "Move to…", ja: "移動…", ko: "이동…" },
   "复制到…": { tw: "複製到…", en: "Copy to…", ja: "コピー…", ko: "복사…" },
@@ -283,15 +283,15 @@ export default {
   "正在读取…": { tw: "正在讀取…", en: "Loading…", ja: "読み込み中…", ko: "불러오는 중…" },
   "筛选": { tw: "篩選", en: "Filter", ja: "フィルタ", ko: "필터" },
   "只看{kind}": { tw: "只看{kind}", en: "{kind} only", ja: "{kind}のみ", ko: "{kind}만" },
-  "选择一个文件，查看它来自哪个文件夹。": {
-    tw: "選擇一個檔案，查看它來自哪個資料夾。",
-    en: "Select a file to see which folder it's in.",
+  "选择文件以查看所在文件夹。": {
+    tw: "選擇檔案以檢視所在資料夾。",
+    en: "Select a file to see its folder.",
     ja: "ファイルを選択すると、どのフォルダにあるかを確認できます。",
     ko: "파일을 선택하면 어느 폴더에 있는지 볼 수 있습니다.",
   },
-  "选择文件后，在这里查看它的属性。": {
-    tw: "選擇檔案後，在這裡查看它的屬性。",
-    en: "Select a file to see its properties here.",
+  "选择文件以查看属性。": {
+    tw: "選擇檔案以檢視屬性。",
+    en: "Select a file to see its properties.",
     ja: "ファイルを選択すると、ここにプロパティが表示されます。",
     ko: "파일을 선택하면 여기에 속성이 표시됩니다.",
   },
@@ -318,11 +318,11 @@ export default {
   "下一个": { tw: "下一個", en: "Next", ja: "次へ", ko: "다음" },
   "目录": { tw: "目錄", en: "Contents", ja: "目次", ko: "목차" },
   "正在读取": { tw: "正在讀取", en: "Loading", ja: "読み込み中", ko: "불러오는 중" },
-  "内容没有读到": { tw: "沒有讀取到內容", en: "Couldn't load the content", ja: "内容を読み込めませんでした", ko: "내용을 불러오지 못했습니다" },
+  "无法读取内容": { tw: "無法讀取內容", en: "Couldn't load content", ja: "内容を読み込めませんでした", ko: "내용을 불러오지 못했습니다" },
   "这张图片无法显示": { tw: "這張圖片無法顯示", en: "This image can't be shown", ja: "この画像は表示できません", ko: "이 이미지를 표시할 수 없습니다" },
-  "可能是系统不支持的格式，或文件已经损坏。文件信息在「详情」里。": {
-    tw: "可能是系統不支援的格式，或檔案已經損毀。檔案資訊在「詳細資料」裡。",
-    en: 'The format may not be supported by the system, or the file is damaged. File info is in "Details".',
+  "格式可能不受支持或文件已损坏；可在「详情」中查看文件信息。": {
+    tw: "格式可能不受支援或檔案已損毀；可在「詳細資料」中檢視檔案資訊。",
+    en: 'Unsupported format or damaged file. File details are in "Details".',
     ja: "システムが対応していない形式か、ファイルが破損している可能性があります。ファイル情報は「詳細」にあります。",
     ko: "시스템이 지원하지 않는 형식이거나 파일이 손상되었을 수 있습니다. 파일 정보는 ‘세부 정보’에 있습니다.",
   },

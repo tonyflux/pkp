@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	errDirectCheckpoint = i18n.New("断点续传记录对不上当前操作")
+	errDirectCheckpoint = i18n.New("断点续传记录与当前操作不匹配")
 	errDirectActive     = i18n.New("传输操作正在进行")
 )
 

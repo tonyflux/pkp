@@ -20,7 +20,7 @@ var (
 	ErrPermission = i18n.New("同步没有访问权限")
 	ErrNotFound   = i18n.New("同步项目不存在")
 	ErrUnknown    = i18n.New("同步操作结果待确认，已停止自动重试")
-	ErrRepair     = i18n.New("同步记录对不上了，请重新扫描并关联文件夹")
+	ErrRepair     = i18n.New("同步记录不匹配，请重新扫描并关联文件夹")
 	ErrChanged    = i18n.New("本地或云端文件已变更，请重新预览并确认")
 )
 

@@ -146,14 +146,14 @@ export default {
   },
   字幕颜色: { tw: "字幕顏色", en: "Subtitle color", ja: "字幕の色", ko: "자막 색상" },
   颜色: { tw: "顏色", en: "Color", ja: "色", ko: "색상" },
-  "这是 ASS 特效字幕：颜色跟原字幕走，调位置只挪底部的普通台词，定位特效和顶部、居中字幕不动。": {
-    tw: "這是 ASS 特效字幕：顏色跟原字幕走，調位置只移動底部的一般台詞，定位特效和頂部、置中字幕不會動。",
+  "此为 ASS 特效字幕：颜色遵循原字幕样式，调整位置仅移动底部常规台词，不影响定位特效及顶部、居中字幕。": {
+    tw: "此為 ASS 特效字幕：顏色遵循原字幕樣式，調整位置僅移動底部一般台詞，不影響定位特效及頂部、置中字幕。",
     en: "This is an ASS styled subtitle: colors follow the file, and position only shifts normal lines at the bottom without moving styled effects or top/centered text.",
     ja: "これは ASS 特殊効果字幕です。色は字幕ファイルに従い、位置は下部の通常のセリフだけを動かして、演出効果や上部・中央の字幕は維持します。",
     ko: "ASS 특수 효과 자막입니다. 색상은 원본 자막을 따르며, 위치는 아래쪽 일반 대사만 움직이고 효과나 위쪽·가운데 줄은 그대로 둡니다.",
   },
-  "这是图形字幕（蓝光 PGS、DVD 等）：改不了颜色，调位置只挪画面下半部分的字幕。": {
-    tw: "這是圖形字幕（藍光 PGS、DVD 等）：改不了顏色，調位置只移動畫面下半部的字幕。",
+  "此为图形字幕（蓝光 PGS、DVD 等）：不支持修改颜色，调整位置仅移动画面下半部分的字幕。": {
+    tw: "此為圖形字幕（藍光 PGS、DVD 等）：不支援修改顏色，調整位置僅移動畫面下半部的字幕。",
     en: "This is an image-based subtitle (Blu-ray PGS, DVD, etc.): color can't be changed, and position only moves subtitles in the lower half.",
     ja: "これは画像字幕（Blu-ray PGS、DVD など）です。色は変えられず、位置は画面下半分の字幕だけを調整します。",
     ko: "이미지 자막(블루레이 PGS, DVD 등)입니다. 색상은 바꿀 수 없으며 위치는 화면 아래쪽 자막만 움직입니다.",
@@ -248,11 +248,11 @@ export default {
   来自你的云端收藏: { tw: "來自你的雲端收藏", en: "From your cloud collection", ja: "あなたのクラウドコレクションから", ko: "내 클라우드 컬렉션에서" },
   "音频加载失败，请重试": {
     tw: "音訊載入失敗，請重試",
-    en: "This track didn't load. You can try again.",
+    en: "Failed to load this track. Please try again.",
     ja: "この曲を読み込めませんでした。再試行できます。",
     ko: "이 곡을 불러오지 못했습니다. 다시 시도해 보세요.",
   },
-  "云盘里的音频，点开就能听。": { tw: "雲端硬碟裡的音訊，點開就能聽。", en: "Audio from your drive, ready to play.", ja: "ドライブ内の音声をそのまま再生できます。", ko: "드라이브의 오디오를 바로 재생해 보세요." },
+  "直接播放云盘中的音频文件。": { tw: "直接播放雲端硬碟中的音訊檔案。", en: "Audio from your drive, ready to play.", ja: "ドライブ内の音声をそのまま再生できます。", ko: "드라이브의 오디오를 바로 재생해 보세요." },
   文件格式: { tw: "檔案格式", en: "Format", ja: "ファイル形式", ko: "파일 형식" },
   播放来源: { tw: "播放來源", en: "Source", ja: "再生元", ko: "재생 소스" },
   播放控制: { tw: "播放控制", en: "Playback controls", ja: "再生コントロール", ko: "재생 컨트롤" },
@@ -320,11 +320,11 @@ export default {
     ko: "파일 페이지로 돌아갑니다. 영상은 계속 재생됩니다",
   },
   未选择文件: { tw: "未選取檔案", en: "No selection", ja: "未選択", ko: "선택한 파일 없음" },
-  下载到电脑: { tw: "下載到電腦", en: "Download to Computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
+  下载到电脑: { tw: "下載到電腦", en: "Download to computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
   "正在加载…": { tw: "正在載入…", en: "Loading…", ja: "読み込み中…", ko: "불러오는 중…" },
   "视频加载失败，请重试": {
     tw: "影片載入失敗，請重試",
-    en: "The video didn't load. You can try again.",
+    en: "Failed to load the video. Please try again.",
     ja: "動画を読み込めませんでした。もう一度お試しください。",
     ko: "영상을 불러오지 못했습니다. 다시 시도해 보세요.",
   },

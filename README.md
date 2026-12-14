@@ -25,7 +25,7 @@ PKP is an independent desktop client for a PikPak account you already have. It i
   <img src="assets/screenshots/en/workspace-dark.webp" alt="PKP files workspace in English, including LAN sharing and fictional demo folders" width="880">
 </p>
 
-<p align="center"><i>Website demo of the development UI, using fictional accounts, folders and storage figures. The latest released download may look different. No production cloud data is shown.</i></p>
+<p align="center"><i>Note: Screenshots use local sample data and may differ slightly from the latest release.</i></p>
 
 ## What you can do
 
@@ -78,8 +78,6 @@ Historical two-platform releases from v0.2.0 include eight assets: the two insta
   </tr>
 </table>
 
-The screenshots show a development UI in the isolated website demo with fictional data. The assistant has not run a model, and the sync pair is simulated; they do not demonstrate real cloud operations. The player is described above rather than illustrated with a simulated video.
-
 ## LAN sharing
 
 Choose a local folder or a fixed account and cloud folder, then set a separate password and start sharing. The visitor page is read-only. It can request file preparation if allowed; playback depends on the media and device. Sharing is off by default and stops when PKP exits.
@@ -95,8 +93,6 @@ Choose a local folder or a fixed account and cloud folder, then set a separate p
 </p>
 
 <p align="center"><b>Visitor:</b> browse the authorized files.</p>
-
-The desktop capture is an isolated development demo with a simulated account, folder and network interface; it does not start sharing. The mobile capture shows a separate real loopback visitor session with example files, not a real phone or production cloud content.
 
 LAN access uses unencrypted HTTP: use it only on a trusted network and do not expose it to the public internet. See the [LAN sharing guide](docs/USAGE.en.md#lan-sharing) for setup, preparation, playback and security limits.
 
@@ -125,7 +121,7 @@ Read the privacy notice before you sign in: [English](PRIVACY.en.md) · [简体�
 </p>
 
 - Remembered passwords, AI keys, and TMDB credentials use macOS Keychain (service `com.pkp.desktop`), Windows Credential Manager or Linux Secret Service. Session tokens remain in a local credentials file. Remember-password and automatic-login options start checked; clear them to keep the sign-in password only in memory. Linux requires an unlocked session keyring. App Lock limits in-app access, not downloaded-file/config-directory encryption or guaranteed Linux capture protection.
-- Daily active installation statistics default to on in v0.3.0, including existing settings with no explicit choice, while preserving identifiable explicit off choices. v0.2.0 defaulted to off; v0.1.0 defaulted to on. A one-time notice explains the default and where to turn statistics off in Settings → Privacy & Security, also accessible before sign-in. Acknowledging or dismissing it is not consent and leaves statistics enabled; the notice has no turn-off button. With a reporting endpoint, recording starts at startup and sending can begin about 30 seconds later, before acknowledgment; without an endpoint, neither collection nor the notice occurs. Reports contain a random installation ID, version, OS/architecture, language and active local dates, not feature actions, frequencies, logs, accounts, filenames, paths, searches, questions or contents. This measures successfully reported active installations, not verified people or exact installs. Opt-out deletes the local ID and pending data, not server history. The app release does not deploy companion telemetry services.
+- Daily active installation statistics default to on in v0.3.0 (preserving identifiable explicit opt-outs) and can be turned off anytime under Settings → Privacy & Security, including before sign-in. Reports contain only a random installation ID, version, OS/architecture, language, and active local dates: no accounts, filenames, paths, searches, questions, file contents, or feature logs. Turning statistics off stops reporting and deletes the local ID and pending records; see [PRIVACY.en.md](PRIVACY.en.md#usage-statistics) for full retention and counting details.
 - The current source no longer requests a referral relationship after sign-in or adds developer referral parameters to the registration link. Relationships established by earlier versions are not automatically revoked.
 - Update checks have their own switch. Production builds check GitHub for a new release and wait for you to download and install. Disabling statistics leaves update checks as they are.
 - AI and TMDB are optional and use services and credentials you provide. After you allow a request, or choose “Always allow” for that account, the model can receive the question, conversation, and task metadata such as file names and paths. Review the prompt in the app before you send anything.
@@ -148,7 +144,7 @@ Copyright (C) 2026 tonyflux. PKP-owned source, build scripts, and documentation 
 
 v0.2.0 is the first open-source release. Its `PKP-0.2.0-source.tar.gz` is the PKP-owned source that corresponds to that release's installers, and `libmpv-sources.tar.gz` is the separate third-party source archive. v0.1.0's seven assets and [proprietary terms](docs/legal/v0.1.0-proprietary.txt) are unchanged. Those installers were built from a different source than this tree.
 
-The notes that used to lead this README are kept in [docs/legal/version-licensing.en.md](docs/legal/version-licensing.en.md). The wording is unchanged except the installation-guide link, which now points at that file’s location. The record’s opening section is the publication status above. It supersedes the older “v0.2.0 has not been published” sentence inside the retained notes.
+Historical release and licensing notes are kept in [docs/legal/version-licensing.en.md](docs/legal/version-licensing.en.md).
 
 The sign-in code uses identity parameters and signing constants associated with PikPak's official Android client, so this public source discloses those values. The maintainer has confirmed that the current parameters may be published and reused. That confirmation is not an endorsement by PikPak. Account data handling is described in the [privacy notice](PRIVACY.en.md).
 

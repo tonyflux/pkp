@@ -3,7 +3,7 @@ import type { Messages } from "./types";
 export default {
   技能根目录: { tw: "技能根目錄", en: "Skills root folder", ja: "スキルのルートフォルダー", ko: "스킬 루트 폴더" },
   "参数必须是字符串组成的 JSON 数组。": { tw: "參數必須是由字串組成的 JSON 陣列。", en: "Arguments must be a JSON array of strings.", ja: "引数は文字列の JSON 配列で指定してください。", ko: "인수는 문자열로 구성된 JSON 배열이어야 합니다." },
-  "确定删除此 MCP 服务器及其凭据吗？": { tw: "確定刪除此 MCP 伺服器及其憑證嗎？", en: "Delete this MCP server and its credentials?", ja: "この MCP サーバーと認証情報を削除しますか？", ko: "이 MCP 서버와 자격 증명을 삭제할까요?" },
+  "删除此 MCP 服务器及其凭据？": { tw: "刪除此 MCP 伺服器及其憑證？", en: "Delete this MCP server and its credentials?", ja: "この MCP サーバーと認証情報を削除しますか？", ko: "이 MCP 서버와 자격 증명을 삭제할까요?" },
   "添加 MCP 服务器": { tw: "新增 MCP 伺服器", en: "Add MCP server", ja: "MCP サーバーを追加", ko: "MCP 서버 추가" },
   "编辑 MCP 服务器": { tw: "編輯 MCP 伺服器", en: "Edit MCP server", ja: "MCP サーバーを編集", ko: "MCP 서버 편집" },
   服务器名称: { tw: "伺服器名稱", en: "Server name", ja: "サーバー名", ko: "서버 이름" },

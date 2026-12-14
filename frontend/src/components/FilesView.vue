@@ -119,8 +119,8 @@ const sortLabel = computed(() => sorts.find((s) => s.key === ui.sortKey)?.label 
 const heading = computed(() => {
   const query = ui.query.trim();
   if (aggregate.value) return { title: query ? t("搜索结果") : t("全部文件"), sub: t("所有账号") };
-  if (recent.value) return { title: t("最近添加"), sub: query ? t("“{query}” · 全盘", { query }) : "" };
-  if (query && indexReady.value) return { title: t("搜索结果"), sub: t("“{query}” · 全盘", { query }) };
+  if (recent.value) return { title: t("最近添加"), sub: query ? t("「{query}」· 全盘", { query }) : "" };
+  if (query && indexReady.value) return { title: t("搜索结果"), sub: t("「{query}」· 全盘", { query }) };
   if (ui.view === "starred") return { title: t("星标"), sub: t("你标记过的文件与文件夹") };
   if (ui.view === "trash") return { title: t("回收站"), sub: t("删除的内容会保留一段时间") };
   if (wholeDrive.value) return { title: t("全部文件"), sub: "" };

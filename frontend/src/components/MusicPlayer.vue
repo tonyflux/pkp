@@ -253,7 +253,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
               </div>
             </div>
             <template v-else>
-              <p class="context">{{ t("云盘里的音频，点开就能听。") }}</p>
+              <p class="context">{{ t("直接播放云盘中的音频文件。") }}</p>
               <dl class="metadata">
                 <div v-if="format" class="metadata-format">
                   <dt>{{ t("文件格式") }}</dt>

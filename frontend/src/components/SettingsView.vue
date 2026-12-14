@@ -235,12 +235,12 @@ const noticeLine = computed(() => {
   if (!s.available) return s.unavailable;
   if (!s.enabled) return t("已关闭：PKP 不会发送系统通知。");
   if (!s.allowed) return t("已开启，但系统还没有允许 PKP 发送通知。");
-  return t("已开启：传输和任务有结果时，由系统通知告诉你。");
+  return t("已开启：传输或任务完成时发送系统通知。");
 });
 // macOS asks once and remembers the answer; Windows does not ask at all.
 const notifyAllowHint = computed(() =>
   onWindows
-    ? t("PKP 的通知在 Windows 里被关掉了。{steps}", { steps: t(notifySettingsSteps) })
+    ? t("Windows 已关闭 PKP 通知。{steps}", { steps: t(notifySettingsSteps) })
     : onLinux
       ? t("桌面环境可能已禁用 PKP 的通知。{steps}", { steps: t(notifySettingsSteps) })
       : t("macOS 只询问一次。没看到询问，或之前选了「不允许」，{steps}", { steps: t(notifySettingsSteps) }),
@@ -713,7 +713,7 @@ onBeforeUnmount(() => {
           <div class="card">
             <div class="card-text">
               <strong>{{ t("壁纸") }}</strong>
-              <span v-if="ui.wallpaper">{{ t("正在使用您选择的图片；恢复默认将同时重置面板不透明度。") }}</span>
+              <span v-if="ui.wallpaper">{{ t("正在使用自定义图片；恢复默认将同时重置面板不透明度。") }}</span>
               <span v-else>{{ t("默认使用随浅色、深色变化的柔和背景；恢复默认也会重置面板不透明度。") }}</span>
             </div>
             <div class="actions">
@@ -1206,7 +1206,7 @@ onBeforeUnmount(() => {
         <!-- ---------- AI (Configure AI) ---------- -->
         <template v-else-if="tab === 'ai'">
           <p class="eyebrow">{{ t("设置 · AI") }}</p>
-          <h2>{{ t("配置自己的模型，掌控发给 AI 的内容范围") }}</h2>
+          <h2>{{ t("配置自定义模型，控制发送给 AI 的数据范围") }}</h2>
           <p class="lead">{{ t("整理建议、本地搜索与新文件分类均无需配置模型。接入自有模型后即可使用 AI 对话；API Key 安全保存于系统{store}。", { store: keychainName }) }}</p>
 
           <div v-if="!ai" class="late loading">
@@ -1272,7 +1272,7 @@ onBeforeUnmount(() => {
                 </SuggestMenu>
               </div>
               <p class="hint" :class="{ bad: sameModelConnection && modelList.error }" role="status">{{ modelHint }}</p>
-              <p v-if="sameModelConnection && modelList.ids !== null" class="hint">{{ t("直接显示接口返回的模型 ID；实际是否可用取决于您的账号权限与额度。") }}</p>
+              <p v-if="sameModelConnection && modelList.ids !== null" class="hint">{{ t("直接显示接口返回的模型 ID；实际是否可用取决于账号权限与额度。") }}</p>
 
               <div class="field">
                 <span id="ai-key">API Key</span>
@@ -1357,7 +1357,7 @@ onBeforeUnmount(() => {
                   {{
                     limitError ||
                     (unlimited
-                      ? t("不设上限：对话不会因用量中断，每轮确认前仍会显示预估消耗；实际费用由您的模型服务商结算。")
+                      ? t("不设上限：对话不会因用量中断，每轮确认前仍会显示预估消耗；实际费用由所选模型服务商结算。")
                       : t("单段对话累计用量达到上限后将停止请求，并保留已获取的结果。"))
                   }}
                 </p>
@@ -1454,7 +1454,7 @@ onBeforeUnmount(() => {
               </p>
               <template v-else>
                 <p class="hint">
-                  {{ t("填写您的 TMDB API Key（v3）或读取访问令牌（v4）（可在 themoviedb.org 账户设置中申请），用于在整理影视文件时精准匹配片名与年份；留空也可正常通过内置规则与 AI 识别。") }}
+                  {{ t("填写 TMDB API Key（v3）或读取访问令牌（v4），用于在整理影视文件时匹配片名与年份；留空也可正常通过内置规则与 AI 识别。") }}
                 </p>
 
                 <div class="field">

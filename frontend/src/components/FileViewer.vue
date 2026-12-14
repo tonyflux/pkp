@@ -406,7 +406,7 @@ onBeforeUnmount(() => {
 
           <div v-else-if="viewer.error" class="fault" role="alert">
             <span class="mark"><Icon name="alert" :size="34" /></span>
-            <h2>{{ t("内容没有读到") }}</h2>
+            <h2>{{ t("无法读取内容") }}</h2>
             <p>{{ viewer.error }}</p>
             <button @click="loadViewer()">{{ t("重试") }}</button>
           </div>
@@ -421,7 +421,7 @@ onBeforeUnmount(() => {
             <div v-if="imageFailed" class="fault" role="alert">
               <span class="mark"><Icon name="image" :size="38" /></span>
               <h2>{{ t("这张图片无法显示") }}</h2>
-              <p>{{ t("可能是系统不支持的格式，或文件已经损坏。文件信息在「详情」里。") }}</p>
+              <p>{{ t("格式可能不受支持或文件已损坏；可在「详情」中查看文件信息。") }}</p>
               <button @click="loadViewer()">{{ t("重试") }}</button>
             </div>
           </template>

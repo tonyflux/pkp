@@ -2,7 +2,7 @@
 
 [简体中文](PRIVACY.md) · English
 
-This notice covers the current PKP implementation and the released v0.1.0. It should be reviewed against the actual installation package and service configuration before subsequent releases. This document makes no guarantees about external services’ data retention periods or security.
+This notice covers the current PKP implementation and the released v0.1.0. This document makes no guarantees about external services’ data retention periods or security.
 
 ## What Is Stored Locally
 

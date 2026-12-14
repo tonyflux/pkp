@@ -107,11 +107,11 @@ export function viewerError(err: unknown): string {
   const status = /upstream status (\d{3})/.exec(raw);
   if (status) return t("云盘未返回文件内容（HTTP {status}），请稍后重试", { status: status[1] });
   // Go's errNoDownloadLink (services/drive.go), in its source words or the language in force.
-  const noLink = N_("这个文件暂时没有可用的下载地址，可能还没有处理完");
+  const noLink = N_("暂无可用下载地址，文件可能仍在处理中");
   if (raw.includes(noLink) || raw.includes(t(noLink))) return t(noLink);
   if (/file_in_recycle_bin/.test(raw)) return t("文件已移到回收站");
   if (/file_not_found|file_deleted/.test(raw)) return t("文件已不在云盘中");
-  if (/timeout|deadline exceeded/i.test(raw)) return t("读取超时，网络可能较慢，可以重试");
+  if (/timeout|deadline exceeded/i.test(raw)) return t("读取超时，请检查网络后重试");
   if (/connection refused|connection reset|no such host|network is unreachable|unexpected EOF|proxyconnect/i.test(raw)) {
     return t("网络连接中断，检查网络或代理后重试");
   }
@@ -133,7 +133,7 @@ export function unsupportedCopy(entry: { category: string; phase: string }): {
   if (entry.phase && entry.phase !== "PHASE_TYPE_COMPLETE") {
     return {
       kicker: "NOT READY",
-      title: t("文件还没有准备好"),
+      title: t("文件尚未处理完成"),
       body: t("待上传或云添加完成后即可查看内容；文件信息可在「详情」中查看。"),
       note: t("文件尚未就绪"),
     };

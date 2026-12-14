@@ -18,7 +18,7 @@ import (
 var ErrUnknown = i18n.New("暂无法确认云端是否已创建，请先核对云端状态")
 
 var (
-	errDirectCheckpoint = i18n.New("断点续传记录对不上当前操作")
+	errDirectCheckpoint = i18n.New("断点续传记录与当前操作不匹配")
 	errDirectActive     = i18n.New("传输操作正在进行")
 	errDirectExpired    = i18n.New("上传授权已过期，请先核对云端状态")
 )

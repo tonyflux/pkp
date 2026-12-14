@@ -398,7 +398,7 @@ async function applyExample() {
   if (busy.value) return;
   const previous = importJSON.value;
   const example = exampleJSON.value;
-  if (previous && !await confirmAction({ title: t("确认覆盖当前 JSON"), message: t("这将覆盖当前 JSON 输入。确定使用此示例吗？"), confirmLabel: t("使用此示例") })) return;
+  if (previous && !await confirmAction({ title: t("确认覆盖当前 JSON"), message: t("使用此示例将覆盖当前 JSON 内容，是否继续？"), confirmLabel: t("使用此示例") })) return;
   if (!active || !importing.value || busy.value || importJSON.value !== previous || exampleJSON.value !== example) return;
   importJSON.value = example;
   clearPreview();
@@ -626,7 +626,7 @@ async function authorize(server: Server, id: string) {
           if (!await confirmAction({
             eyebrow: `${server.name} · ${resource}`,
             title: t("确认通过代理访问外部站点"),
-            message: t("MCP 服务器 {name}（{resource}）请求通过你配置的代理访问另一个站点 {origin} 以完成 OAuth。仅在信任该站点和代理时允许。系统浏览器使用自己的网络设置，PKP 无法限制其跳转。是否继续？", { name: server.name, resource, origin }),
+            message: t("{name}（{resource}）请求通过代理访问 {origin} 以完成 OAuth（系统浏览器不受 PKP 跳转限制）。仅在信任该站点与代理时继续？", { name: server.name, resource, origin }),
             sections: [{ heading: t("通过代理访问的外部站点"), description: t("仅限本次授权使用，不会持久化保存。"), items: [origin] }],
             confirmLabel: t("允许并继续"),
           })) {
@@ -642,7 +642,7 @@ async function authorize(server: Server, id: string) {
           if (!await confirmAction({
             eyebrow: `${server.name} · ${resource}`,
             title: t("确认打开外部授权页面"),
-            message: t("MCP 服务器 {name}（{resource}）的授权页面 {origin} 无法确认解析为公网地址，可能是代理分配的虚拟地址（如 Fake-IP），也可能指向内网。系统浏览器使用自己的网络设置，PKP 无法限制其跳转。仅在信任该地址和网络时继续。是否打开？", { name: server.name, resource, origin }),
+            message: t("{name}（{resource}）的授权页 {origin} 未解析为公网地址（可能为代理 Fake-IP 或内网地址），系统浏览器不受 PKP 跳转限制。仅在信任该地址与网络时打开？", { name: server.name, resource, origin }),
             sections: [{ heading: t("在系统浏览器中打开"), description: t("无法确认解析为公网地址（可能是代理分配的虚拟地址如 Fake-IP，或内网地址）。"), items: [origin] }],
             confirmLabel: t("打开浏览器"),
           })) {
@@ -716,7 +716,7 @@ async function authorize(server: Server, id: string) {
           return;
         }
         const matched = oauthErrorRules.find(([pattern]) => message.includes(pattern));
-        throw new Error(matched ? matched[1]() : t("浏览器授权未完成。请检查服务器地址和浏览器中的授权结果，再试一次。"));
+        throw new Error(matched ? matched[1]() : t("浏览器授权未完成。请检查服务器地址和授权结果后重试。"));
       }
     }
   } finally { authorizing.value = ""; }
@@ -733,7 +733,7 @@ async function testServer(server: Server, authorizeOnly = false) {
     const accepted = await confirmAction({
       eyebrow: server.name,
       title: t("确认运行本地 MCP 命令"),
-      message: t("测试将以当前用户权限运行本地命令，启动后即可读写数据或联网，且不受沙箱隔离。确定继续吗？"),
+      message: t("测试将以当前用户权限直接运行该命令（无沙箱隔离，可读写数据或联网）。是否继续？"),
       confirmLabel: t("继续"),
     });
     if (!accepted || !active || cancelled.value) { setInFlight(false); busy.value = false; return; }
@@ -892,7 +892,7 @@ async function testServer(server: Server, authorizeOnly = false) {
         <div v-if="results.get(server.name)?.state === 'testing'" class="tool-skeleton" aria-hidden="true">
           <div v-for="i in 3" :key="i" class="skel tool-skel-bar" :style="{ '--i': i }" />
         </div>
-        <ConfirmInline v-if="confirmDelete === server.name" class="delete-confirm" :message="t('确定删除此 MCP 服务器及其凭据吗？')" :confirm-label="t('删除')" danger @confirm="confirmRemove(server.name)" @cancel="confirmDelete = ''" />
+        <ConfirmInline v-if="confirmDelete === server.name" class="delete-confirm" :message="t('删除此 MCP 服务器及其凭据？')" :confirm-label="t('删除')" danger @confirm="confirmRemove(server.name)" @cancel="confirmDelete = ''" />
         <div v-if="results.get(server.name)?.state === 'success' && results.get(server.name)?.tools && expandedTools.has(server.name)" class="tool-drawer">
           <p v-if="!results.get(server.name)?.tools?.length" class="tool-empty">{{ t("没有可用工具。") }}</p>
           <template v-else>
@@ -931,7 +931,7 @@ async function testServer(server: Server, authorizeOnly = false) {
       <summary><Icon name="shield" :size="14" /><span>{{ t("权限与安全提示") }}</span><Icon class="safety-caret" name="chevronDown" :size="14" /></summary>
       <div class="safety-body">
         <p>{{ t("本地 STDIO 命令以当前用户权限在无沙箱环境中运行。MCP 工具可能读取、更改数据或发送到外部；每次工具调用都需要你批准。") }}</p>
-        <p>{{ t("测试成功只表示当时连接成功，不代表服务器可信。启用后，对话可能在工具调用审批前连接服务器或启动命令；每次工具调用仍需另行批准。") }}</p>
+        <p>{{ t("测试通过仅说明当时可连接，不代表服务器可信。启用后对话可能提前连接或启动命令，每次工具调用仍需单独批准。") }}</p>
       </div>
     </details>
     <p class="hint scope-footnote">{{ t("此处配置 AI 助手使用的外部 MCP 服务器，与连接与集成中的 PKP MCP 服务不同。") }}</p>

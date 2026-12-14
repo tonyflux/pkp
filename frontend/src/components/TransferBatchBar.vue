@@ -126,7 +126,7 @@ async function act(run: () => Promise<void>) {
       <button
         class="quiet"
         :disabled="!plan.retry.length"
-        :title="title(plan.retry.length ? t('保留进度记录的任务将断点续传，其余从头开始') : t('所选的下载里没有暂停、失败、取消或中断的'))"
+        :title="title(plan.retry.length ? t('保留进度记录的任务将断点续传，其余从头开始') : t('所选下载中没有处于暂停、失败、取消或中断状态的任务'))"
         @click="act(() => resumeDownloads(plan.retry))"
       >
         <Icon name="restore" :size="17" />{{ label(retryText(plan.retry), plan.retry) }}
@@ -134,7 +134,7 @@ async function act(run: () => Promise<void>) {
       <button
         class="quiet"
         :disabled="!plan.cancel.length"
-        :title="title(plan.cancel.length ? t('已下载的部分会删除') : t('所选的下载都已停下'))"
+        :title="title(plan.cancel.length ? t('已下载的部分会删除') : t('所选下载均已停止'))"
         @click="asking = 'cancel'"
       >
         <Icon name="stop" :size="17" />{{ label(t("取消"), plan.cancel) }}
@@ -154,7 +154,7 @@ async function act(run: () => Promise<void>) {
       <button
         class="quiet"
         :disabled="!plan.retry.length"
-        :title="title(plan.retry.length ? t('保留进度记录的任务将断点续传，其余从头开始') : t('所选的上传里没有失败、取消或中断的'))"
+        :title="title(plan.retry.length ? t('保留进度记录的任务将断点续传，其余从头开始') : t('所选上传中没有处于失败、取消或中断状态的任务'))"
         @click="act(() => retryUploads(plan.retry))"
       >
         <Icon name="restore" :size="17" />{{ label(retryText(plan.retry), plan.retry) }}
@@ -162,7 +162,7 @@ async function act(run: () => Promise<void>) {
       <button
         class="quiet"
         :disabled="!plan.cancel.length"
-        :title="title(plan.cancel.length ? t('已上传的部分不保留') : t('所选的上传都已停下'))"
+        :title="title(plan.cancel.length ? t('已上传的部分不保留') : t('所选上传均已停止'))"
         @click="asking = 'cancel'"
       >
         <Icon name="stop" :size="17" />{{ label(t("取消"), plan.cancel) }}

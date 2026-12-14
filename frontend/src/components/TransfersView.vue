@@ -105,7 +105,7 @@ const FILTERS: { key: TransferFilter; label: string; empty: string }[] = [
 
 const SECTION: Record<TransferGroup, { title: string; note: string }> = {
   active: { title: N_("进行中"), note: N_("仅运行中的任务显示进度") },
-  attention: { title: N_("需要处理"), note: N_("出错原因就显示在任务旁边") },
+  attention: { title: N_("需要处理"), note: N_("错误原因显示在对应任务旁") },
   done: { title: N_("最近完成"), note: N_("按完成时间排列") },
 };
 
@@ -261,13 +261,13 @@ const unsynced = computed(() => {
 
 const empty = computed(() => {
   const q = needle.value.trim();
-  if (q) return { title: t("没有匹配“{q}”的任务", { q }), hint: "", clear: t("清除搜索") };
+  if (q) return { title: t("没有匹配「{q}」的任务", { q }), hint: "", clear: t("清除搜索") };
   if (filter.value !== "all") {
     const empty = FILTERS.find((f) => f.key === filter.value)?.empty ?? "";
     return { title: t(empty), hint: "", clear: t("查看全部") };
   }
   if (source.value === "download") {
-    return { title: t("还没有下载"), hint: t("在文件页选中文件或文件夹，点「下载到电脑」。"), clear: "" };
+    return { title: t("还没有下载"), hint: t("在文件页选中文件或文件夹，点击「下载到电脑」。"), clear: "" };
   }
   if (source.value === "upload") {
     return { title: t("还没有本地上传"), hint: t("把文件或文件夹拖到「全部文件」，或点「上传文件」。"), clear: "" };

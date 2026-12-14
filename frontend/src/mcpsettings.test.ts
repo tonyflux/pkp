@@ -76,7 +76,7 @@ describe("MCP settings", () => {
     expect(input.value).toBe("pasted data");
     expect(sheet.textContent).toContain("无需 API 密钥");
     button("使用此示例").click(); await settle();
-    expect(dialog().textContent).toContain("这将覆盖当前 JSON 输入");
+    expect(dialog().textContent).toContain("使用此示例将覆盖当前 JSON 内容");
     await answer(false);
     expect(input.value).toBe("pasted data");
     button("使用此示例").click(); await settle(); await answer(true);
@@ -268,7 +268,7 @@ describe("MCP settings", () => {
     backend.tools.mockResolvedValue([{ tool: "read", description: "Reads data" }]);
     host = document.createElement("div"); document.body.append(host); app = createApp({ render: () => h(AIMCPSettings) }); app.mount(host); await settle();
     button("测试连接").click(); await settle();
-    expect(dialog().textContent).toContain("不受沙箱隔离"); expect(dialog().querySelector("#mcp-confirm-title")?.textContent).toContain("确认运行本地 MCP 命令"); expect(backend.tools).not.toHaveBeenCalled();
+    expect(dialog().textContent).toContain("无沙箱隔离"); expect(dialog().querySelector("#mcp-confirm-title")?.textContent).toContain("确认运行本地 MCP 命令"); expect(backend.tools).not.toHaveBeenCalled();
     await answer(false); expect(backend.tools).not.toHaveBeenCalled();
     button("测试连接").click(); await settle(); await answer(true);
     expect(backend.tools).toHaveBeenCalledWith(expect.any(String), "local", true, "stdio");
@@ -396,9 +396,9 @@ describe("MCP settings", () => {
       const sheet = dialog();
       const message = sheet.textContent!;
       expect(sheet.querySelector("#mcp-confirm-title")?.textContent).toContain("确认通过代理访问外部站点");
-      for (const part of [remote.name, new URL(remote.url).origin, target, "配置的代理"]) expect(message).toContain(part);
+      for (const part of [remote.name, new URL(remote.url).origin, target, "通过代理访问"]) expect(message).toContain(part);
       expect(message).not.toContain(remote.url);
-      expect(message).toContain("系统浏览器使用自己的网络设置");
+      expect(message).toContain("系统浏览器不受 PKP 跳转限制");
       expect(backend.authorize).toHaveBeenCalledTimes(i + 1);
       await answer(true);
     }

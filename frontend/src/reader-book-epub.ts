@@ -94,7 +94,7 @@ export function sanitizeEpubChapter(source: string, path: string, images: Set<st
   const output = document.createDocumentFragment();
   let nodes = 0;
   function copy(node: Node, parent: Node, depth: number) {
-    if (++nodes > 120000 || depth > 100) throw new Error(t("这一章内容太多，暂时排版不了"));
+    if (++nodes > 120000 || depth > 100) throw new Error(t("当前章节内容过多，暂无法排版"));
     if (node.nodeType === 3) { parent.appendChild(document.createTextNode(node.textContent ?? "")); return; }
     if (node.nodeType !== 1) return;
     const sourceElement = node as Element, tag = sourceElement.localName.toLowerCase();

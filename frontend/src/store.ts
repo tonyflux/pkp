@@ -1225,10 +1225,10 @@ export async function sendTestNotice(): Promise<void> {
   try {
     await NotifyService.SendTest();
     systemNotices.note = onWindows
-      ? t("已发送。没看到的话，检查 Windows 设置里 PKP 的通知和「请勿打扰」。")
+      ? t("已发送。如未显示，请在 Windows 设置中检查 PKP 通知与「请勿打扰」。")
       : onLinux
-        ? t("已发送。没看到的话，检查桌面通知设置、「请勿打扰」和通知服务。")
-        : t("已发送。没看到的话，检查系统设置里 PKP 的通知样式和专注模式。");
+        ? t("已发送。如未显示，请检查桌面通知设置、「请勿打扰」和通知服务。")
+        : t("已发送。如未显示，请在系统设置中检查 PKP 通知样式与专注模式。");
   } catch (err) {
     systemNotices.note = errorText(err);
   }
@@ -1469,7 +1469,7 @@ async function ownerLost(owner: Account | null, removed: boolean) {
   await stopPlayback();
   notify(
     removed
-      ? t("已退出「{name}」，它的视频已停止播放", { name })
+      ? t("已退出「{name}」，该账号的视频播放已停止", { name })
       : t("「{name}」的登录已失效，播放已停止；重新登录后可从「继续播放」恢复", { name }),
     "error",
   );
@@ -1611,7 +1611,7 @@ export async function switchAccount(id: string): Promise<boolean> {
       } catch (err) {
         if (serial !== switchSerial) return false;
         const back = await DriveService.Status().catch(() => null);
-        if (back) await enterAccount(back, { message: t("没有切换到「{name}」：{error}", { name: accountName(id), error: errorText(err) }), tone: "error" });
+        if (back) await enterAccount(back, { message: t("无法切换到「{name}」：{error}", { name: accountName(id), error: errorText(err) }), tone: "error" });
         return false;
       }
       if (serial !== switchSerial) return false;
@@ -1862,7 +1862,7 @@ export async function watchExternalOpen(): Promise<void> {
 
 /** What the account on screen has started and not submitted, "" for nothing. */
 function unsubmitted(): string {
-  if (savedHistoryDirty.value) return t("这个搜索还有没保存的修改");
+  if (savedHistoryDirty.value) return t("当前搜索尚有未保存的更改");
   if (syncDraft.pending) return t("尚未确认的文件夹同步");
   const incomingShare = shareImportPending();
   if (incomingShare) return incomingShare;
@@ -2120,7 +2120,7 @@ export async function removeAccount(id: string): Promise<boolean> {
       status = await DriveService.RemoveAccount(id);
     } catch (err) {
       // Not removed: nothing changed, and the dialog says so.
-      notify(t("「{name}」没有移除：{error}", { name, error: errorText(err) }), "error");
+      notify(t("无法移除「{name}」：{error}", { name, error: errorText(err) }), "error");
       await loadAccounts();
       return false;
     }
@@ -3394,7 +3394,7 @@ function validateSavedHistoryDraft(): void {
 
 export function saveSavedHistoryChanges(): boolean {
   const item = currentSavedSearch.value;
-  if (!item) return savedHistoryFailure(t("找不到这条已保存的搜索了，请重新打开列表"));
+  if (!item) return savedHistoryFailure(t("未找到该已保存搜索，请重新打开列表"));
   try {
     validateSavedHistoryDraft();
     const draft = savedHistoryDefinition();
@@ -3460,7 +3460,7 @@ export function openSavedSearch(id: string, edit = false): void {
   if (!currentId.value || accounts.switching) return;
   if (savedSearches.account !== currentId.value) loadSavedSearches(currentId.value);
   const item = savedSearches.items.find((entry) => entry.id === id);
-  if (!item) { savedHistoryFailure(t("找不到这条已保存的搜索了，请重新打开列表")); return; }
+  if (!item) { savedHistoryFailure(t("未找到该已保存搜索，请重新打开列表")); return; }
   if (savedHistory.id === id && savedHistory.account === currentId.value) {
     if (!savedHistoryDirty.value && !edit) applySavedHistory(item);
     else ui.route = "files";
@@ -10174,7 +10174,7 @@ export async function revokeSessions(ids: string[], what: string) {
     return true;
   });
   await reloadApps();
-  if (ok) notify(t("已移除「{what}」，其将立即失去访问您 PikPak 的权限", { what }), "success");
+  if (ok) notify(t("已移除「{what}」，访问权限已立即撤销", { what }), "success");
   return !!ok;
 }
 
@@ -11017,7 +11017,7 @@ export async function removeTasks(items: TransferItem[], deleteFiles: boolean) {
     if (list) list.tasks = list.tasks.filter((t) => !gone.has(t.id));
     removed += ids.length;
   }
-  notify(deleteFiles ? t("已删除 {n} 个任务和它们保存的文件", { n: removed }) : t("已移除 {n} 条记录 · 云盘里的文件不动", { n: removed }), "success");
+  notify(deleteFiles ? t("已删除 {n} 个任务及本地文件", { n: removed }) : t("已移除 {n} 条记录 · 云盘文件不受影响", { n: removed }), "success");
 }
 
 // Opens folderId on the file page with a full breadcrumb, then selects

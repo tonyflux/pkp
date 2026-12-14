@@ -251,7 +251,7 @@ async function confirmAction(client: WebDAVClient) {
       </div>
       <ConfirmInline
         v-if="confirming?.username === client.username"
-        :message="confirming.action === 'remove' ? t('删除后，用这组账号密码登录的客户端将无法连接。') : t('旧密码立即失效，记着它的客户端要换成新密码才能再连接。')"
+        :message="confirming.action === 'remove' ? t('删除后，用这组账号密码登录的客户端将无法连接。') : t('旧密码将立即失效，已保存该密码的客户端需更新为新密码才能重新连接。')"
         :confirm-label="confirming.action === 'remove' ? t('删除客户端') : t('更换密码')"
         :danger="confirming.action === 'remove'"
         @cancel="confirming = null"
@@ -259,7 +259,7 @@ async function confirmAction(client: WebDAVClient) {
       />
     </div>
 
-    <p v-if="webdav && !clients.length" class="empty">{{ t("还没有客户端。添加一个，就能拿到连接用的账号和密码。") }}</p>
+    <p v-if="webdav && !clients.length" class="empty">{{ t("暂无客户端。添加一个客户端即可获取连接所需的账号和密码。") }}</p>
 
     <form v-if="adding" class="add-form" @submit.prevent="submitAdd">
       <input ref="addInput" v-model="newName" type="text" :placeholder="t('客户端名称，如 Infuse')" :aria-label="t('客户端名称')" @keydown.esc.prevent="adding = false" />

@@ -221,7 +221,7 @@ const snippet = (token: string) =>
         <small class="usage">{{ t("本月 {usage}", { usage: usageOf(session.id) || t("未产生流量") }) }}</small>
         <ConfirmInline
           v-if="confirming?.id === session.id"
-          :message="t('移除后「{name}」将立即失去访问您 PikPak 的权限，如需继续使用请在对应应用中重新连接。', { name: session.label || group.name })"
+          :message="t('移除后，「{name}」将立即失去访问你 PikPak 账号的权限；如需继续使用，请在对应应用中重新连接。', { name: session.label || group.name })"
           :confirm-label="t('移除连接')"
           danger
           @cancel="confirming = null"
@@ -267,7 +267,7 @@ const snippet = (token: string) =>
       <small v-if="usageOf(row.session.id)" class="usage">{{ t("本月 {usage}", { usage: usageOf(row.session.id) }) }}</small>
       <ConfirmInline
         v-if="confirming?.id === row.session.id"
-        :message="confirming.action === 'remove' ? t('移除后「{name}」将立即失去访问您 PikPak 的权限，如需继续使用需重新连接。', { name: nameOf(row) }) : t('旧令牌会立即失效，用到它的地方都要换成新令牌。')"
+        :message="confirming.action === 'remove' ? t('移除后，「{name}」将立即失去访问你 PikPak 账号的权限；如需继续使用，请重新连接。', { name: nameOf(row) }) : t('旧令牌会立即失效，用到它的地方都要换成新令牌。')"
         :confirm-label="confirming.action === 'remove' ? t('移除连接') : t('重新生成')"
         :danger="confirming.action === 'remove'"
         @cancel="confirming = null"

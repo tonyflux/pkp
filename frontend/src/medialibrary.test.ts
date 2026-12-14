@@ -150,7 +150,7 @@ describe("library account lifecycle", () => {
   it("reports changing snapshots rather than silently showing incomplete files", async () => {
     backend.answers.set("MediaLibraryPage", (account, after) => ({ account, ready: true, revision: after ? "changed" : "r", total: 2, next: after ? "" : "1", files: [file(after ? "2" : "1", "Movie.2020.mkv")] }));
     await loadMediaLibrary("a");
-    expect(mediaLibrary.error).toContain("索引已变化");
+    expect(mediaLibrary.error).toContain("索引已更新");
     expect(mediaLibrary.files).toEqual([]);
     expect(mediaLibrary.loading).toBe(false);
   });
@@ -158,10 +158,10 @@ describe("library account lifecycle", () => {
   it("rejects a short final page and total changes, and clears a rebuilding index", async () => {
     backend.answers.set("MediaLibraryPage", (account) => ({ account, ready: true, revision: "r", total: 2, next: "", files: [file("one", "Movie.2020.mkv")] }));
     await loadMediaLibrary("a");
-    expect(mediaLibrary.error).toContain("索引已变化");
+    expect(mediaLibrary.error).toContain("索引已更新");
     backend.answers.set("MediaLibraryPage", (account, after) => ({ account, ready: true, revision: "r", total: after ? 3 : 2, next: after ? "" : "one", files: [file(after ? "two" : "one", "Movie.2020.mkv")] }));
     await loadMediaLibrary("a");
-    expect(mediaLibrary.error).toContain("索引已变化");
+    expect(mediaLibrary.error).toContain("索引已更新");
     backend.answers.set("MediaLibraryPage", (account) => ({ account, ready: false, revision: "", total: 0, next: "", files: [] }));
     await loadMediaLibrary("a");
     expect(mediaLibrary.ready).toBe(false);

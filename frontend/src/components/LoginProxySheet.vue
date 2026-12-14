@@ -79,7 +79,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
           <span class="symbol" aria-hidden="true"><Icon name="globe" :size="22" /></span>
           <span class="kicker">NETWORK · PKP</span>
           <h2 id="net-sheet-title">{{ t("网络与代理") }}</h2>
-          <p id="net-sheet-text" class="text">{{ t("设置 PKP 自己的联网方式，只对 PKP 生效，不会改你电脑上的 VPN 或系统代理。") }}</p>
+          <p id="net-sheet-text" class="text">{{ t("配置 PKP 的联网方式，仅对 PKP 生效，不会更改系统 VPN 或代理设置。") }}</p>
         </header>
 
         <div v-if="!px" class="body loading">

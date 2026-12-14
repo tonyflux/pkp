@@ -830,7 +830,7 @@ var (
 	errNoPlayer = i18n.New("播放器还没有准备好")
 	// errNoDownloadLink is a file the server offers no link for yet;
 	// frontend/src/viewer.ts matches its words.
-	errNoDownloadLink = i18n.New("这个文件暂时没有可用的下载地址，可能还没有处理完")
+	errNoDownloadLink = i18n.New("暂无可用下载地址，文件可能仍在处理中")
 )
 
 // recycledFile reads one entry of the recycle bin. The server refuses a
@@ -1049,7 +1049,7 @@ func (d *DriveService) play(account, fileID string, start float64) (string, erro
 	if len(options) == 0 {
 		d.player.setLoading(false)
 		d.log.Warn("drive: no playable link", "file", fileID, "phase", file.Phase)
-		return "", i18n.New("这个视频暂时没有可播放的地址，可能还没有处理完")
+		return "", i18n.New("暂无可播放地址，视频可能仍在处理中")
 	}
 	choice := d.LocalSettings().PlaybackQuality
 	qualities := qualitiesOf(options)

@@ -108,7 +108,7 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 				break
 			}
 			if n.Phase != "" && n.Phase != "PHASE_TYPE_COMPLETE" && n.Phase != "COMPLETE" {
-				issue(rel, "blocked", i18n.T("云端文件还没处理完，先不同步它"), nodeAt(s.Local, rel), nodeAt(s.Cloud, rel))
+				issue(rel, "blocked", i18n.T("云端文件尚未处理完成，暂不同步"), nodeAt(s.Local, rel), nodeAt(s.Cloud, rel))
 				break
 			}
 		}
@@ -278,7 +278,7 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 			lc = !versionSame(l, b.Local)
 		}
 		if c.Mode == Backup && !lc || c.Mode == Download && !rc {
-			issue(rel, "target-edited", i18n.T("目标文件改过了，先保留目标端，不覆盖回源端"), l, r)
+			issue(rel, "target-edited", i18n.T("目标文件已被修改，保留目标端版本，不覆盖源端"), l, r)
 			continue
 		}
 		if lc && rc {
@@ -431,7 +431,7 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 	}
 	if deleteGuard(len(deleted), p.preview.Tracked, rootEmpty) {
 		p.preview.Blocked = true
-		p.preview.Error = i18n.T("这批要删的内容比较多，触发了防误删保护，请确认后再继续")
+		p.preview.Error = i18n.T("本次删除数量较多，已触发防误删保护，请确认后继续")
 	}
 	p.fingerprint = digest(struct {
 		Config       Config

@@ -230,7 +230,7 @@ func fileLink(f *drive.File, err error) (string, time.Time, int64, error) {
 	}
 	link := f.ContentLink()
 	if link == "" {
-		return "", time.Time{}, 0, i18n.New("云端还没有下载地址，可能文件还没保存完")
+		return "", time.Time{}, 0, i18n.New("云端暂无下载地址，文件可能尚未保存完成")
 	}
 	expire, _ := time.Parse(time.RFC3339, f.Links["application/octet-stream"].Expire)
 	return link, expire, int64(f.Size), nil

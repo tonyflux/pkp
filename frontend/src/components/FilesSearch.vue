@@ -230,7 +230,7 @@ function clearConditions() {
 
       <div class="fs-help">
         <Icon name="shield" :size="16" />
-        <span>{{ t("此处按条件精确筛选；如需语义检索，可使用「问 AI」（发送前会先征求您的确认）。") }}</span>
+        <span>{{ t("此处按条件精确筛选；如需语义检索，可使用「问 AI」（发送前会先请求你的确认）。") }}</span>
         <button class="fs-ask" @click="askAssistant(ui.query.trim())"><Icon name="spark" :size="14" />{{ t("问 AI") }}</button>
       </div>
     </div>

@@ -18,8 +18,8 @@ export default {
   "office|未找到匹配内容": { tw: "找不到符合的內容", en: "No matching text found", ja: "一致するテキストが見つかりません", ko: "일치하는 텍스트를 찾을 수 없습니다" },
   "office|正在打开文档…": { tw: "正在開啟文件…", en: "Opening document…", ja: "文書を開いています…", ko: "문서를 여는 중…" },
   "office|跳到第{page}页": { tw: "前往第 {page} 頁", en: "Go to page {page}", ja: "{page} ページに移動", ko: "{page}페이지로 이동" },
-  "只在本地只读预览，不联网，用的是本机字体，分页和复杂排版可能和原文件略有差别；图表、动画、音视频、宏和外部内容不显示（支持压缩 32 MB／展开 96 MB、DOCX 300 页以内）。": {
-    tw: "只在本機唯讀預覽，不連網，用的是本機字型，分頁和複雜排版可能和原檔案略有差異；圖表、動畫、影音、巨集與外部內容不顯示（支援壓縮 32 MB／展開 96 MB、DOCX 300 頁以內）。",
+  "仅在本地离线只读预览，使用本机字体渲染，分页与复杂排版可能与原文件略有差异；不显示图表、动画、音视频、宏及外部内容（上限：压缩 32 MB / 解压 96 MB，DOCX 最多 300 页）。": {
+    tw: "僅在本機離線唯讀預覽，使用本機字型算圖，分頁與複雜排版可能與原檔案略有差異；不顯示圖表、動畫、影音、巨集與外部內容（上限：壓縮 32 MB / 解壓縮 96 MB，DOCX 最多 300 頁）。",
     en: "Read-only offline preview using local fonts, so pagination and complex layouts may differ slightly. Charts, animations, media, macros and external content are hidden (limit: 32 MB compressed / 96 MB expanded, up to 300 DOCX pages).",
     ja: "ローカルのみの読み取り専用プレビュー。通信せず端末のフォントを使うため、改ページや複雑な組版は少し異なる場合があります。グラフ、アニメーション、動画・音声、マクロ、外部コンテンツは非表示（上限：圧縮 32 MB／展開 96 MB、DOCX 300 ページ）。",
     ko: "오프라인 읽기 전용 미리보기입니다. 로컬 글꼴을 써서 페이지 나누기나 복잡한 배치가 조금 다를 수 있으며 차트·애니메이션·미디어·매크로·외부 콘텐츠는 숨깁니다(최대 압축 32 MB / 해제 96 MB, DOCX 300페이지).",

@@ -40,7 +40,7 @@ export default {
   "不支持 DRM 或加密电子书": { tw: "不支援 DRM 或加密電子書", en: "DRM-protected or encrypted books are not supported", ja: "DRM保護または暗号化された書籍には対応していません", ko: "DRM 보호 또는 암호화된 책은 지원하지 않습니다" },
   "不支持固定版式 EPUB": { tw: "不支援固定版面 EPUB", en: "Fixed-layout EPUB is not supported", ja: "固定レイアウトのEPUBには対応していません", ko: "고정 레이아웃 EPUB는 지원하지 않습니다" },
   "电子书没有可阅读的章节": { tw: "電子書沒有可閱讀的章節", en: "This book has no readable chapters", ja: "この書籍には読める章がありません", ko: "읽을 수 있는 장이 없습니다" },
-  "这一章内容太多，暂时排版不了": { tw: "這一章內容太多，暫時無法排版", en: "This chapter is too large to lay out safely", ja: "この章は内容が多すぎて表示できません", ko: "이 장은 내용이 너무 많아 표시할 수 없습니다" },
+  "当前章节内容过多，暂无法排版": { tw: "目前章節內容過多，暫時無法排版", en: "This chapter is too large to lay out safely", ja: "この章は内容が多すぎて表示できません", ko: "이 장은 내용이 너무 많아 표시할 수 없습니다" },
   "文本字节范围无效": { tw: "文字位元組範圍無效", en: "The text byte range is invalid", ja: "テキストのバイト範囲が無効です", ko: "텍스트 바이트 범위가 올바르지 않습니다" },
   "文本字节范围不完整": { tw: "文字位元組範圍不完整", en: "The text byte range is incomplete", ja: "テキストのバイト範囲が不完全です", ko: "텍스트 바이트 범위가 불완전합니다" },
 } satisfies Messages;

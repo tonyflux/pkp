@@ -288,12 +288,12 @@ async function readMediaLibrary(account: string, request: number, sourceRevision
     for (;;) {
       const page = await DriveService.MediaLibraryPage(account, after, previewed ? 2000 : 500);
       if (!current()) return;
-      if (page.account !== account) throw new Error(t("媒体库账号已变化，请重试"));
+      if (page.account !== account) throw new Error(t("媒体库所属账号已切换，请重试"));
       if (!page.ready) {
         Object.assign(mediaLibrary, { ready: false, loaded: true, files: [], works: [], total: 0, read: 0 });
         return;
       }
-      if (revision !== null && (revision !== page.revision || total !== page.total)) throw new Error(t("媒体库索引已变化，请刷新"));
+      if (revision !== null && (revision !== page.revision || total !== page.total)) throw new Error(t("媒体库索引已更新，请刷新"));
       revision = page.revision;
       total = page.total;
       for (const file of page.files ?? []) {
@@ -313,10 +313,10 @@ async function readMediaLibrary(account: string, request: number, sourceRevision
         if (!current()) return;
       }
       if (!page.next) break;
-      if (page.next <= after) throw new Error(t("媒体库索引已变化，请刷新"));
+      if (page.next <= after) throw new Error(t("媒体库索引已更新，请刷新"));
       after = page.next;
     }
-    if (files.length !== total) throw new Error(t("媒体库索引已变化，请刷新"));
+    if (files.length !== total) throw new Error(t("媒体库索引已更新，请刷新"));
     if (!current()) return;
     const works = await groupLibraryAsync(files, mediaLibrary.history, overrides, current);
     if (!current() || !works) return;

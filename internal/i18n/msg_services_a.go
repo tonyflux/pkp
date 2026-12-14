@@ -60,8 +60,8 @@ func init() {
 		"这段对话超过 %d MB，无法保存": {Hant: "這段對話超過 %d MB，無法儲存", En: "This conversation is over %d MB and can't be saved", Ja: "この会話は %d MB を超えているため保存できません", Ko: "이 대화는 %d MB를 초과하여 저장할 수 없습니다"},
 		"对话内容无效，无法保存":       {Hant: "對話內容無效，無法儲存", En: "The conversation content is invalid and can't be saved", Ja: "会話の内容が無効なため保存できません", Ko: "대화 내용이 올바르지 않아 저장할 수 없습니다"},
 		"对话标识无效":            {Hant: "對話識別碼無效", En: "Invalid conversation ID", Ja: "会話 ID が無効です", Ko: "대화 ID가 올바르지 않습니다"},
-		"这条新文件记录的状态不对":      {Hant: "這筆新檔案記錄的狀態不對", En: "This new-file entry isn't in the right state", Ja: "この新着ファイル記録の状態が正しくありません", Ko: "이 새 파일 기록의 상태가 올바르지 않습니다"},
-		"这条新文件提醒已经不在了":      {Hant: "這則新檔案提醒已經不在了", En: "This new-file notice no longer exists", Ja: "この新着ファイル通知はもうありません", Ko: "이 새 파일 알림은 더 이상 없습니다"},
+		"该新文件记录状态异常":      {Hant: "該新檔案記錄狀態異常", En: "This new-file entry isn't in the right state", Ja: "この新着ファイル記録の状態が正しくありません", Ko: "이 새 파일 기록의 상태가 올바르지 않습니다"},
+		"该新文件提醒已不存在":      {Hant: "該新檔案提醒已不存在", En: "This new-file notice no longer exists", Ja: "この新着ファイル通知はもうありません", Ko: "이 새 파일 알림은 더 이상 없습니다"},
 		"无法保存播放记录：%w":       {Hant: "無法儲存播放記錄：%w", En: "Couldn't save the playback history: %w", Ja: "再生履歴を保存できません：%w", Ko: "재생 기록을 저장할 수 없습니다: %w"},
 
 		// drive.go
@@ -69,9 +69,9 @@ func init() {
 		"不支持的视图「%s」":                 {Hant: "不支援的檢視「%s」", En: "Unsupported view \"%s\"", Ja: "未対応のビュー「%s」", Ko: "지원하지 않는 보기 ‘%s’"},
 		"找不到保存设置的文件夹，改动无法保存":         {Hant: "找不到儲存設定的資料夾，變更無法儲存", En: "The settings folder can't be found, so changes can't be saved", Ja: "設定を保存するフォルダが見つからないため、変更を保存できません", Ko: "설정을 저장할 폴더를 찾을 수 없어 변경 사항을 저장할 수 없습니다"},
 		"播放器还没有准备好":                  {Hant: "播放器還沒有準備好", En: "The player isn't ready yet", Ja: "プレーヤーの準備がまだできていません", Ko: "플레이어가 아직 준비되지 않았습니다"},
-		"这个文件暂时没有可用的下载地址，可能还没有处理完":   {Hant: "這個檔案暫時沒有可用的下載位址，可能還沒有處理完", En: "This file has no download link yet; it may still be processing", Ja: "このファイルにはまだダウンロード URL がありません。処理中の可能性があります", Ko: "이 파일에는 아직 다운로드 주소가 없습니다. 처리 중일 수 있습니다"},
+		"暂无可用下载地址，文件可能仍在处理中":   {Hant: "暫無可用下載位址，檔案可能仍在處理中", En: "No download link available yet; the file may still be processing", Ja: "このファイルにはまだダウンロード URL がありません。処理中の可能性があります", Ko: "이 파일에는 아직 다운로드 주소가 없습니다. 처리 중일 수 있습니다"},
 		"回收站里已经没有这个文件":               {Hant: "垃圾桶裡已經沒有這個檔案", En: "This file is no longer in the Trash", Ja: "このファイルはもうゴミ箱にありません", Ko: "이 파일은 더 이상 휴지통에 없습니다"},
-		"这个视频暂时没有可播放的地址，可能还没有处理完":    {Hant: "這部影片暫時沒有可播放的位址，可能還沒有處理完", En: "This video has no playable link yet; it may still be processing", Ja: "この動画にはまだ再生できる URL がありません。処理中の可能性があります", Ko: "이 동영상에는 아직 재생 가능한 주소가 없습니다. 처리 중일 수 있습니다"},
+		"暂无可播放地址，视频可能仍在处理中":    {Hant: "暫無可播放位址，影片可能仍在處理中", En: "No playable link available yet; the video may still be processing", Ja: "この動画にはまだ再生できる URL がありません。処理中の可能性があります", Ko: "이 동영상에는 아직 재생 가능한 주소가 없습니다. 처리 중일 수 있습니다"},
 		"已移除 %d 项（共 %d 项），其余没有移除：%w": {Hant: "已移除 %d 項（共 %d 項），其餘沒有移除：%w", En: "Removed %d of %d; the rest weren't removed: %w", Ja: "%d 件を削除しました（全 %d 件）。残りは削除されていません：%w", Ko: "%d개를 제거했습니다(총 %d개). 나머지는 제거되지 않았습니다: %w"},
 
 		// menubar.go

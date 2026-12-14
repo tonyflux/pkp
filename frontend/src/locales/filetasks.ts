@@ -10,8 +10,8 @@ export default {
   "filetask|待查看": { tw: "待查看", en: "Needs review", ja: "未確認", ko: "확인 필요" },
   "filetask|收起任务详情": { tw: "收合任務詳情", en: "Collapse task details", ja: "操作結果を折りたたむ", ko: "작업 결과 접기" },
   "filetask|展开任务详情": { tw: "展開任務詳情", en: "Expand task details", ja: "操作結果を展開する", ko: "작업 결과 펼치기" },
-  "filetask|正在停止，等已发出的操作处理完": {
-    tw: "正在停止，等已送出的操作處理完", en: "Stopping; waiting for sent items to finish", ja: "停止中・送信済みの処理が終わるのを待っています", ko: "중지 중 · 보낸 항목이 끝나기를 기다리는 중",
+  "filetask|正在停止，等待已提交的操作完成": {
+    tw: "正在停止，等待已送出的操作完成", en: "Stopping; waiting for sent items to finish", ja: "停止中・送信済みの処理が終わるのを待っています", ko: "중지 중 · 보낸 항목이 끝나기를 기다리는 중",
   },
   "filetask|已排队，尚未提交": { tw: "已排入佇列，尚未提交", en: "Queued, not submitted", ja: "待機中・未送信", ko: "대기 중 · 아직 제출되지 않음" },
   "filetask|正在提交": { tw: "正在提交", en: "Submitting", ja: "送信中", ko: "제출 중" },
@@ -32,8 +32,8 @@ export default {
   "filetask|本次保留 {n} 条任务记录": { tw: "本次保留 {n} 筆任務記錄", en: "{n} task results kept for this session", ja: "このセッションで {n} 件の操作結果を保持", ko: "이 세션에 작업 결과 {n}개 보관됨" },
   "filetask|{n} 项任务进行中": { tw: "{n} 項任務進行中", en: "{n} tasks active", ja: "{n} 件の操作が進行中", ko: "작업 {n}개 진행 중" },
   "filetask|{n} 条结果": { tw: "{n} 筆結果", en: "{n} results", ja: "操作結果 {n} 件", ko: "결과 {n}개" },
-  "filetask|仅停止尚未发出的项目；已发出的操作将继续完成，不会撤销。": {
-    tw: "僅停止尚未發出的項目；已送出的操作將繼續完成，不會撤銷。",
+  "filetask|仅停止尚未提交的项目；已提交的操作将继续完成，不会撤销。": {
+    tw: "僅停止尚未提交的項目；已送出的操作將繼續完成，不會撤銷。",
     en: "Stops only unsent items. Items already sent will finish and won't be undone.",
     ja: "未送信の項目だけを止めます。送信済みの操作は完了まで続行され、取り消されません。",
     ko: "아직 보내지 않은 항목만 멈춥니다. 이미 보낸 작업은 끝까지 진행되며 취소되지 않습니다.",
@@ -59,8 +59,8 @@ export default {
   "filetask|确认重试失败项": { tw: "確認重試失敗項", en: "Confirm retry of failed items", ja: "失敗した項目の再試行を確認", ko: "실패한 항목 재시도 확인" },
   "filetask|确认重试 {n} 项": { tw: "確認重試 {n} 項", en: "Confirm retry of {n} items", ja: "{n} 件の再試行を確定", ko: "{n}개 항목 재시도 확인" },
   "filetask|重试失败项「{name}」": { tw: "重試失敗項「{name}」", en: "Retry failed item “{name}”", ja: "失敗した「{name}」を再試行", ko: "실패한 항목 ‘{name}’ 재시도" },
-  "filetask|在账号「{account}」重试「{operation}」，只重做失败的 {n} 项。": {
-    tw: "在帳號「{account}」重試「{operation}」，只重做失敗的 {n} 項。",
+  "filetask|将在账号「{account}」重试「{operation}」，仅重做失败的 {n} 项。": {
+    tw: "將在帳號「{account}」重試「{operation}」，僅重做失敗的 {n} 項。",
     en: "Retry “{operation}” on account “{account}” for the {n} failed items.",
     ja: "アカウント「{account}」で「{operation}」を再試行します。失敗した {n} 件のみやり直します。",
     ko: "계정 ‘{account}’에서 ‘{operation}’의 실패한 항목 {n}개만 다시 시도합니다.",

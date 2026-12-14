@@ -165,7 +165,7 @@ func (d *DriveService) UndoOrganize(account, recordID string) (OrganizeRecord, e
 	// Written before the first step: whatever happens next, the run is
 	// not undone a second time.
 	if err := d.keepOrganizeRecord(s.key, rec); err != nil {
-		return OrganizeRecord{}, i18n.Errorf("保存整理记录失败，撤销没执行：%w", err)
+		return OrganizeRecord{}, i18n.Errorf("保存整理记录失败，撤销未执行：%w", err)
 	}
 
 	var restore, back, made []*orgItem

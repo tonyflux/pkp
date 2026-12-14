@@ -195,7 +195,7 @@ func (d *DriveService) Organize(account string, req OrganizeRequest) (OrganizeRe
 			return d.keepOrganizeRecord(s.key, rec)
 		}
 		if err := r.save(); err != nil {
-			return OrganizeRecord{}, i18n.Errorf("保存整理记录失败，操作没执行：%w", err)
+			return OrganizeRecord{}, i18n.Errorf("保存整理记录失败，操作未执行：%w", err)
 		}
 	}
 

@@ -151,12 +151,12 @@ const arrivalSource = computed(() => {
       <p v-else-if="item.state === 'interrupted' && item.kind === 'download'" class="note">
         <Icon name="info" :size="16" />
         <span v-if="item.resumable">{{ t("上次退出时下载未完成，已下载的部分仍保留在本地，点击继续可续传。") }}</span>
-        <span v-else>{{ t("上次退出时还没下完，这次重新下载会从头开始。") }}</span>
+        <span v-else>{{ t("上次退出时下载尚未完成，本次重新下载将从头开始。") }}</span>
       </p>
       <p v-else-if="item.state === 'interrupted'" class="note">
         <Icon name="info" :size="16" />
         <span v-if="item.resumable">{{ t("上次退出时上传未完成，已上传的部分仍保留在云端，点击继续可续传。") }}</span>
-        <span v-else>{{ t("上次退出时还没传完，重传会从头开始，不能接上次的进度。") }}</span>
+        <span v-else>{{ t("上次退出时上传尚未完成，本次重新上传将从头开始，无法延续此前进度。") }}</span>
       </p>
       <p v-if="item.resumable && item.state === 'failed' && item.kind === 'upload'" class="note">
         <Icon name="info" :size="16" />

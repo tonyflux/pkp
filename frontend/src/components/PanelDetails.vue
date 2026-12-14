@@ -329,7 +329,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onEscape, true));
     </button>
 
     <p v-if="drive.detailError" class="error" role="status">
-      {{ t("详情没有读到：{error}", { error: drive.detailError }) }}
+      {{ t("无法读取详情：{error}", { error: drive.detailError }) }}
       <button class="small" @click="retryDetail">{{ t("重试") }}</button>
     </p>
 
@@ -467,7 +467,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onEscape, true));
         <dd>{{ t("只看{kind}", { kind: t(CATEGORY[ui.category]) }) }}</dd>
       </div>
     </dl>
-    <p class="note">{{ wholeDrive ? t("选择一个文件，查看它来自哪个文件夹。") : t("选择文件后，在这里查看它的属性。") }}</p>
+    <p class="note">{{ wholeDrive ? t("选择文件以查看所在文件夹。") : t("选择文件以查看属性。") }}</p>
     <FolderStatsCard v-if="ui.view === 'all' && !searching && !wholeDrive" :folder-id="drive.trail.at(-1)?.id ?? ''" :folder-name="folderTitle" />
   </div>
 </template>

@@ -37,7 +37,7 @@ export default {
   复制链接: { tw: "複製連結", en: "Copy link", ja: "リンクをコピー", ko: "링크 복사" },
   "此分享已失效，链接已无法访问，取消分享后也无法恢复。": {
     tw: "此分享已失效，連結已無法存取，取消分享後也無法復原。",
-    en: "This share has expired — the link won't open for others, and stopping the share won't restore it.",
+    en: "This share has expired. The link cannot be opened, and canceling the share will not restore it.",
     ja: "この共有はすでに無効です。リンクを開いても閲覧できず、共有を解除しても元には戻りません。",
     ko: "이 공유는 이미 만료되어 링크가 열리지 않으며 공유를 취소해도 복원되지 않습니다.",
   },
@@ -120,7 +120,7 @@ export default {
   },
   "工具将自动打开浏览器跳转至 PikPak 授权页，点击 Authorize 完成授权即可。": {
     tw: "工具將自動開啟瀏覽器跳轉至 PikPak 授權頁，點擊 Authorize 完成授權即可。",
-    en: "The tool opens PikPak's authorization page in your browser — click Authorize to allow access.",
+    en: "The tool opens PikPak's authorization page in your browser, and click Authorize to allow access.",
     ja: "ツールがブラウザで PikPak の認可ページを開きます。Authorize をクリックして許可してください。",
     ko: "도구가 브라우저에서 PikPak 인증 페이지를 엽니다. Authorize를 눌러 허용하면 됩니다.",
   },
@@ -177,8 +177,8 @@ export default {
   从未: { tw: "從未", en: "never", ja: "なし", ko: "없음" },
   "本月 {usage}": { tw: "本月 {usage}", en: "This month: {usage}", ja: "今月 {usage}", ko: "이번 달 {usage}" },
   未产生流量: { tw: "未產生流量", en: "no traffic", ja: "通信なし", ko: "트래픽 없음" },
-  "移除后「{name}」将立即失去访问您 PikPak 的权限，如需继续使用请在对应应用中重新连接。": {
-    tw: "移除後「{name}」將立即失去存取您 PikPak 的權限，如需繼續使用請在對應應用程式中重新連線。",
+  "移除后，「{name}」将立即失去访问你 PikPak 账号的权限；如需继续使用，请在对应应用中重新连接。": {
+    tw: "移除後，「{name}」將立即失去存取你 PikPak 帳號的權限；如需繼續使用，請在對應應用程式中重新連線。",
     en: "\"{name}\" loses access to your PikPak right away. Reconnect in that app if you need it again.",
     ja: "削除すると「{name}」はすぐ PikPak にアクセスできなくなります。もう一度使うときはそのアプリから再接続してください。",
     ko: "제거하면 “{name}”은(는) 즉시 PikPak에 접근할 수 없게 됩니다. 다시 쓰려면 해당 앱에서 연결해야 합니다.",
@@ -187,8 +187,8 @@ export default {
   "管理 WebDAV 凭证": { tw: "管理 WebDAV 憑證", en: "Manage WebDAV credentials", ja: "WebDAV 認証情報を管理", ko: "WebDAV 자격 증명 관리" },
   重新生成: { tw: "重新產生", en: "Regenerate", ja: "再生成", ko: "다시 생성" },
   "创建于 {date}": { tw: "建立於 {date}", en: "Created {date}", ja: "作成 {date}", ko: "생성 {date}" },
-  "移除后「{name}」将立即失去访问您 PikPak 的权限，如需继续使用需重新连接。": {
-    tw: "移除後「{name}」將立即失去存取您 PikPak 的權限，如需繼續使用需重新連線。",
+  "移除后，「{name}」将立即失去访问你 PikPak 账号的权限；如需继续使用，请重新连接。": {
+    tw: "移除後，「{name}」將立即失去存取你 PikPak 帳號的權限；如需繼續使用，請重新連線。",
     en: "\"{name}\" loses access to your PikPak right away. Reconnect if you want to use it again.",
     ja: "削除すると「{name}」はすぐ PikPak にアクセスできなくなります。再び使うには再接続が必要です。",
     ko: "제거하면 “{name}”은(는) 즉시 PikPak에 접근할 수 없게 됩니다. 다시 쓰려면 재연결해야 합니다.",
@@ -264,14 +264,14 @@ export default {
     ja: "削除すると、この認証情報でログインしているクライアントは接続できなくなります。",
     ko: "삭제하면 이 계정과 암호로 로그인한 클라이언트는 연결할 수 없습니다.",
   },
-  "旧密码立即失效，记着它的客户端要换成新密码才能再连接。": {
-    tw: "舊密碼立即失效，記著它的用戶端要換成新密碼才能再連線。",
+  "旧密码将立即失效，已保存该密码的客户端需更新为新密码才能重新连接。": {
+    tw: "舊密碼將立即失效，已儲存該密碼的用戶端需更新為新密碼才能重新連線。",
     en: "The old password stops working immediately; clients that saved it need the new one to reconnect.",
     ja: "古いパスワードはすぐに無効になります。保存しているクライアントは新しいパスワードに変えないと接続できません。",
     ko: "이전 암호는 즉시 만료됩니다. 저장해 둔 클라이언트는 새 암호로 바꿔야 다시 연결할 수 있습니다.",
   },
-  "还没有客户端。添加一个，就能拿到连接用的账号和密码。": {
-    tw: "還沒有用戶端。新增一個，就能取得連線用的帳號和密碼。",
+  "暂无客户端。添加一个客户端即可获取连接所需的账号和密码。": {
+    tw: "暫無用戶端。新增一個用戶端即可取得連線所需的帳號和密碼。",
     en: "No clients yet. Add one to get a username and password for connecting.",
     ja: "クライアントはまだありません。追加すると接続用のアカウントとパスワードを取得できます。",
     ko: "아직 클라이언트가 없습니다. 추가하면 연결용 계정과 암호를 받을 수 있습니다.",
@@ -335,7 +335,7 @@ export default {
   "解锁 PKP": { tw: "解鎖 PKP", en: "Unlock PKP", ja: "PKP のロックを解除", ko: "PKP 잠금 해제" },
   "打开 PKP": { tw: "開啟 PKP", en: "Open PKP", ja: "PKP を開く", ko: "PKP 열기" },
   "退出 PKP": { tw: "結束 PKP", en: "Quit PKP", ja: "PKP を終了", ko: "PKP 종료" },
-  下载到电脑: { tw: "下載到電腦", en: "Download to Computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
+  下载到电脑: { tw: "下載到電腦", en: "Download to computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
   本地上传: { tw: "本機上傳", en: "Upload", ja: "アップロード", ko: "업로드" },
   状态待同步: { tw: "狀態待同步", en: "Status not synced", ja: "状態は未同期です", ko: "상태 동기화 대기 중" },
   当前无法确认云端任务进度: { tw: "目前無法確認雲端任務進度", en: "Can't confirm cloud task progress right now", ja: "現在、クラウドタスクの進行状況を確認できません", ko: "지금은 클라우드 작업 진행률을 확인할 수 없습니다" },

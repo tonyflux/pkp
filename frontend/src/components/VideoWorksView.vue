@@ -196,7 +196,7 @@ useCommand("back", () => { if (ui.route === "files" && videoWorksShown.value && 
               <p class="path">{{ shownPath(picked(episode).entry.path) }}</p>
               <span v-if="episode.finished" class="finished">{{ t("已看完") }}</span>
               <span v-else-if="picked(episode).progress">{{ t("已播放 {time}", { time: clock(picked(episode).history!.position) }) }}</span>
-              <span v-else>{{ t("未记录观看") }}</span>
+              <span v-else>{{ t("暂无观看记录") }}</span>
               <progress v-if="picked(episode).history && picked(episode).history!.duration > 0" :value="Math.min(picked(episode).history!.position, picked(episode).history!.duration)" :max="picked(episode).history!.duration" :aria-label="t('观看进度')" />
             </div>
             <div class="episode-actions">
@@ -219,7 +219,7 @@ useCommand("back", () => { if (ui.route === "files" && videoWorksShown.value && 
               <div class="meta">
                 <h2 :title="value.title">{{ value.title }}</h2>
                 <p>{{ value.year ? String(value.year) : t("年份未知") }} · {{ t("{n} 个视频", { n: value.episodes.reduce((sum, episode) => sum + episode.versions.length, 0) }) }}</p>
-                <p class="watch-state">{{ value.finished ? t("已看完") : value.progress ? t("观看中") : t("未记录观看") }}<span v-if="value.manual"> · {{ t("手动分组") }}</span></p>
+                <p class="watch-state">{{ value.finished ? t("已看完") : value.progress ? t("观看中") : t("暂无观看记录") }}<span v-if="value.manual"> · {{ t("手动分组") }}</span></p>
               </div>
             </button>
           </li>

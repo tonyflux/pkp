@@ -7,7 +7,7 @@ func init() {
 		"局域网共享": {Hant: "區域網路共享", En: "LAN sharing", Ja: "LAN 共有", Ko: "LAN 공유"},
 		// applock
 		"这台 Mac 没有设置登录密码，无法使用系统身份验证": {Hant: "這台 Mac 沒有設定登入密碼，無法使用系統驗證", En: "This Mac has no login password, so system authentication can't be used", Ja: "この Mac にはログインパスワードが設定されていないため、システム認証を使用できません", Ko: "이 Mac에 로그인 암호가 설정되어 있지 않아 시스템 인증을 사용할 수 없습니다"},
-		"已取消验证":                             {Hant: "已取消驗證", En: "Authentication cancelled", Ja: "認証がキャンセルされました", Ko: "인증이 취소되었습니다"},
+		"已取消验证":                             {Hant: "已取消驗證", En: "Authentication canceled", Ja: "認証がキャンセルされました", Ko: "인증이 취소되었습니다"},
 		"身份验证没有通过":                          {Hant: "驗證未通過", En: "Authentication failed", Ja: "認証に失敗しました", Ko: "인증에 실패했습니다"},
 		"系统身份验证不可用":                         {Hant: "系統驗證無法使用", En: "System authentication is unavailable", Ja: "システム認証を使用できません", Ko: "시스템 인증을 사용할 수 없습니다"},
 		"这个系统上的 PKP 还不能使用系统身份验证":            {Hant: "此系統上的 PKP 尚不支援系統驗證", En: "PKP can't use system authentication on this system yet", Ja: "このシステムの PKP はまだシステム認証に対応していません", Ko: "이 시스템의 PKP는 아직 시스템 인증을 사용할 수 없습니다"},
@@ -33,7 +33,7 @@ func init() {
 		"云端文件与开始下载时不一致，请重新下载":          {Hant: "雲端檔案與開始下載時不一致，請重新下載", En: "The file in the drive changed since the download started. Download it again", Ja: "クラウドのファイルがダウンロード開始時から変更されました。もう一度ダウンロードしてください", Ko: "클라우드 파일이 다운로드를 시작했을 때와 다릅니다. 다시 다운로드하세요"},
 		"服务器返回的数据范围与请求不符":              {Hant: "伺服器傳回的資料範圍與請求不符", En: "The server returned a different data range than requested", Ja: "サーバーが返したデータ範囲がリクエストと一致しません", Ko: "서버가 반환한 데이터 범위가 요청과 다릅니다"},
 		"磁盘空间不足":                       {Hant: "磁碟空間不足", En: "Not enough disk space", Ja: "ディスクの空き容量が不足しています", Ko: "디스크 공간이 부족합니다"},
-		"同时下载数已达 PikPak 上限，请稍后点击「继续」": {Hant: "同時下載數已達 PikPak 上限，請稍後點擊「繼續」", En: "Simultaneous downloads hit PikPak's limit—click \"Resume\" in a moment", Ja: "このアカウントの同時ダウンロード接続数が上限に達しました（PikPak の制限）。しばらくしてから「再開」をクリックしてください", Ko: "동시 다운로드 연결이 PikPak 한도에 도달했습니다. 잠시 후 ‘계속’을 눌러 주세요"},
+		"同时下载数已达 PikPak 上限，请稍后点击「继续」": {Hant: "同時下載數已達 PikPak 上限，請稍後點擊「繼續」", En: "Simultaneous downloads hit PikPak's limit; click \"Resume\" in a moment", Ja: "このアカウントの同時ダウンロード接続数が上限に達しました（PikPak の制限）。しばらくしてから「再開」をクリックしてください", Ko: "동시 다운로드 연결이 PikPak 한도에 도달했습니다. 잠시 후 ‘계속’을 눌러 주세요"},
 		"连接 30 秒没有收到数据":                {Hant: "連線 30 秒未收到資料", En: "No data received for 30 seconds", Ja: "30 秒間データを受信していません", Ko: "30초 동안 데이터를 받지 못했습니다"},
 		"服务器提前断开了连接":                   {Hant: "伺服器提前中斷了連線", En: "The server closed the connection early", Ja: "サーバーが接続を途中で切断しました", Ko: "서버가 연결을 일찍 끊었습니다"},
 		"该文件位于云端归档（冷）存储中，暂无法读取":       {Hant: "此檔案位於雲端封存（冷）儲存中，暫無法讀取", En: "This file is in cloud archive (cold) storage and can't be read right now", Ja: "クラウドのファイルはアーカイブ（コールド）ストレージにあるため、現在取り出せません", Ko: "클라우드 파일이 보관(콜드) 저장소에 있어 지금은 가져올 수 없습니다"},
@@ -46,7 +46,7 @@ func init() {
 		"无法创建本地文件：%v":                  {Hant: "無法建立本機檔案：%v", En: "Can't create the local file: %v", Ja: "ローカルファイルを作成できません：%v", Ko: "로컬 파일을 만들 수 없습니다: %v"},
 		"无法保存下载的文件：%v":                 {Hant: "無法儲存下載的檔案：%v", En: "Can't save the downloaded file: %v", Ja: "ダウンロードしたファイルを保存できません：%v", Ko: "다운로드한 파일을 저장할 수 없습니다: %v"},
 		"云端文件已在回收站里":                   {Hant: "雲端檔案已在垃圾桶中", En: "The file is in the Trash", Ja: "クラウドのファイルはゴミ箱にあります", Ko: "클라우드 파일이 휴지통에 있습니다"},
-		"云端还没有下载地址，可能文件还没保存完":          {Hant: "雲端還沒有下載位址，檔案可能還沒儲存完成", En: "No download link from the cloud yet; the file might still be saving", Ja: "クラウドにまだダウンロードリンクがありません。ファイルの保存が完了していない可能性があります", Ko: "클라우드에 아직 다운로드 링크가 없습니다. 파일 저장이 끝나지 않았을 수 있습니다"},
+		"云端暂无下载地址，文件可能尚未保存完成":          {Hant: "雲端暫無下載位址，檔案可能尚未儲存完成", En: "No download link from the cloud yet; the file might still be saving", Ja: "クラウドにまだダウンロードリンクがありません。ファイルの保存が完了していない可能性があります", Ko: "클라우드에 아직 다운로드 링크가 없습니다. 파일 저장이 끝나지 않았을 수 있습니다"},
 		"网络连接反复中断：%v":                  {Hant: "網路連線反覆中斷：%v", En: "The network connection kept dropping: %v", Ja: "ネットワーク接続が何度も切断されました：%v", Ko: "네트워크 연결이 계속 끊어졌습니다: %v"},
 		"服务器没有按分段返回数据":                 {Hant: "伺服器未依分段傳回資料", En: "The server didn't return the data in ranges", Ja: "サーバーが分割してデータを返しませんでした", Ko: "서버가 데이터를 구간별로 반환하지 않았습니다"},
 		"服务器暂时出错（HTTP %d）":             {Hant: "伺服器暫時發生錯誤（HTTP %d）", En: "Temporary server error (HTTP %d)", Ja: "サーバーで一時的なエラーが発生しました（HTTP %d）", Ko: "일시적인 서버 오류입니다(HTTP %d)"},
@@ -93,7 +93,7 @@ func init() {
 
 		// tmdb
 		"请求超时":                  {Hant: "請求逾時", En: "Request timed out", Ja: "リクエストがタイムアウトしました", Ko: "요청 시간이 초과되었습니다"},
-		"请求已取消":                 {Hant: "請求已取消", En: "Request cancelled", Ja: "リクエストはキャンセルされました", Ko: "요청이 취소되었습니다"},
+		"请求已取消":                 {Hant: "請求已取消", En: "Request canceled", Ja: "リクエストはキャンセルされました", Ko: "요청이 취소되었습니다"},
 		"无法连接 %s：%s":             {Hant: "無法連線 %s：%s", En: "Can't reach %s: %s", Ja: "%s に接続できません：%s", Ko: "%s에 연결할 수 없습니다: %s"},
 		"还没有配置 TMDB 凭据":         {Hant: "尚未設定 TMDB 憑證", En: "No TMDB credentials set up yet", Ja: "TMDB の認証情報がまだ設定されていません", Ko: "아직 TMDB 자격 증명을 설정하지 않았습니다"},
 		"TMDB 请求过于频繁，请 %d 秒后重试": {Hant: "TMDB 請求過於頻繁，請於 %d 秒後重試", En: "Too many TMDB requests. Try again in %d s", Ja: "TMDB へのリクエストが多すぎます。%d 秒後にもう一度お試しください", Ko: "TMDB 요청이 너무 많습니다. %d초 후 다시 시도하세요"},

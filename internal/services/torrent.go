@@ -116,7 +116,7 @@ func readTorrentFile(path string) (torrent.Meta, error) {
 		return torrent.Meta{}, i18n.Errorf("无法打开此种子文件：%w", err)
 	}
 	if info.Size() > torrent.MaxSize {
-		return torrent.Meta{}, i18n.Errorf("这个文件超过 %d MB，看起来不像种子文件", torrent.MaxSize>>20)
+		return torrent.Meta{}, i18n.Errorf("该文件超过 %d MB，不是有效的种子文件", torrent.MaxSize>>20)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -125,7 +125,7 @@ func readTorrentFile(path string) (torrent.Meta, error) {
 	meta, err := torrent.Parse(data)
 	if err != nil {
 		if errors.Is(err, torrent.ErrNoV1Hash) {
-			return torrent.Meta{}, i18n.New("这是 BitTorrent v2 种子，云盘目前只认 v1 磁力链接")
+			return torrent.Meta{}, i18n.New("该文件为 BitTorrent v2 种子，云盘目前仅支持 v1 磁力链接")
 		}
 		return torrent.Meta{}, i18n.New("这个文件不是种子，或者已经损坏")
 	}

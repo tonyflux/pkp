@@ -39,14 +39,14 @@ const mapping = computed(() => {
       <dl class="names"><dt>{{ t("原相对路径") }}</dt><dd>{{ syncDialog.issue.path }}</dd><template v-if="syncDialog.issue.local && syncDialog.issue.cloud"><dt>{{ t("保留名称") }}</dt><dd>{{ syncDialog.issue.keepName || t("尚无可执行的保留名称，请重新检查。") }}</dd></template></dl>
     </template>
     <template v-else-if="syncDialog.kind === 'deletes' && syncDialog.preview">
-      <p class="warning">{{ t("这条同步的写入已经暂停；选暂不删除的话，两边文件都不会动。") }}</p>
+      <p class="warning">{{ t("当前同步的写入已暂停；若选择「暂不删除」，两端文件均不会发生变动。") }}</p>
       <p class="count">{{ t("{n} 个受跟踪文件将移入回收站", { n: syncDialog.preview.deletes }) }}</p>
       <p class="hint">{{ t("另含 {n} 个目录", { n: syncDialog.preview.deleteDirectories }) }}</p>
       <p class="hint">{{ t("上一次同步记录了 {n} 个文件", { n: syncDialog.preview.tracked }) }}<template v-if="syncDialog.preview.tracked > 0"> · {{ t("占受跟踪文件的 {ratio}%", { ratio: (syncDialog.preview.deletes / syncDialog.preview.tracked * 100).toFixed(1) }) }}</template></p>
       <p>{{ t("请检查磁盘连接、文件夹权限和源端内容；这次确认只针对这一批，以后的删除保护依然有效。") }}</p>
       <details class="batch" open><summary>{{ t("查看本批全部删除项") }} · {{ deletions.length }}</summary><ul><li v-for="change in deletions" :key="change.id"><strong>{{ change.path }}</strong><small>{{ change.direction === 'upload' ? t('删除位置：PikPak 回收站') : change.direction === 'download' ? t('删除位置：本地系统回收站') : syncDirectionName(change.direction) }} · {{ change.directory ? t('文件夹') : t('文件') }}</small><small v-if="change.reason">{{ change.reason }}</small></li></ul></details>
       <p class="note">{{ t("这些项目将移至本地或 PikPak 回收站，不会永久删除；若后续范围发生变化，仍需重新确认。") }}</p>
-      <label class="ack"><input v-model="syncDialog.acknowledged" type="checkbox" :disabled="changed || syncDialog.working" /><span>{{ t("我都核对好了，确认执行这批删除。") }}</span></label>
+      <label class="ack"><input v-model="syncDialog.acknowledged" type="checkbox" :disabled="changed || syncDialog.working" /><span>{{ t("我已核对清单，确认执行这批删除。") }}</span></label>
     </template>
     <p v-if="changed" class="error" role="alert">{{ t("计划已变化，请关闭后重新审阅。") }}</p>
     <p v-if="syncDialog.error" class="error" role="alert">{{ syncDialog.error }}</p>

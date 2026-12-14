@@ -68,8 +68,8 @@ const (
 )
 
 var (
-	errArrivalState     = i18n.New("这条新文件记录的状态不对")
-	errArrivalMissing   = i18n.New("这条新文件提醒已经不在了")
+	errArrivalState     = i18n.New("该新文件记录状态异常")
+	errArrivalMissing   = i18n.New("该新文件提醒已不存在")
 	errSuggestionReview = i18n.New("之前选好的保留记录无效")
 )
 

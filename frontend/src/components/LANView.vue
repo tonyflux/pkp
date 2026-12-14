@@ -358,7 +358,7 @@ async function saveName() { const item = space.value; if (!item || !rename.value
     <p v-if="lan.error || lan.status?.error" class="error" role="alert">{{ lan.error || lan.status?.error }} <button @click="refreshLAN">{{ t('lan|刷新状态') }}</button></p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <section class="service glass glass-sheet" data-lan-service>
-      <div class="service-main"><div class="status-line"><span class="dot" :class="{ live: lan.status?.running && !lan.error }"></span><h2>{{ lan.error ? t('lan|连接状态待确认') : lan.status?.running ? t('lan|正在共享') : t('lan|共享已关闭') }}</h2></div><p>{{ t('lan|走的是普通 HTTP、没有加密，同网络里抓包的人可能会看到密码和文件。请在家里或信任的 Wi-Fi 下使用。') }}</p>
+      <div class="service-main"><div class="status-line"><span class="dot" :class="{ live: lan.status?.running && !lan.error }"></span><h2>{{ lan.error ? t('lan|连接状态待确认') : lan.status?.running ? t('lan|正在共享') : t('lan|共享已关闭') }}</h2></div><p>{{ t('lan|当前使用未加密的 HTTP 协议，同一网络下的设备可能会截获密码和文件内容。请仅在家庭或受信任的 Wi-Fi 网络中使用。') }}</p>
         <div class="network"><span>{{ t('lan|监听网卡') }}</span><span class="select glass-well"><SelectMenu id="lan-network" v-model="network" class="face" :options="networkOptions" :label="t('lan|监听网卡')" :disabled="lan.status?.running || lan.busy"/><Icon name="chevronDown" :size="16"/></span><button :disabled="lan.busy" @click="networks">{{ t('lan|刷新网卡') }}</button></div>
         <p v-if="lan.status?.running">{{ t('lan|更换网卡前请停止共享；旧连接将中断。') }}</p>
         <div v-if="lan.status?.running && !lan.error" class="address"><code data-lan-address>{{ lan.status.address }}</code><button data-lan-copy @click="copy">{{ t('lan|复制地址') }}</button></div>
@@ -385,11 +385,11 @@ async function saveName() { const item = space.value; if (!item || !rename.value
           <h2 :title="space.name">{{ space.name }}</h2><p>{{ sourceName(space) }}</p><p class="root">{{ space.localPath || space.rootId || t('lan|云盘根目录') }}</p><p>{{ t('lan|来源账号和根目录固定，切换桌面账号不会改变此空间。更换来源请新建空间。') }}</p><p v-if="space.error" class="error" role="alert">{{ space.error }}</p><label class="field">{{ t('lan|空间名称') }}<input v-model="rename" maxlength="120" /></label><button :disabled="lan.busy || !rename.trim() || rename.trim() === space.name" @click="saveName">{{ t('lan|保存名称') }}</button>
         </section>
         <section class="space-preparation">
-        <div class="setting"><div><strong>{{ t('lan|允许准备文件') }}</strong><p>{{ t('lan|开启后，访客打开云盘文件或需兼容播放的视频时，将由本机进行下载或转码，并占用部分网络、磁盘与性能（本地目录仅生成兼容副本）。') }}</p></div><button role="switch" :aria-checked="space.allowPrepare" :disabled="lan.busy" data-lan-prepare @click="open('prepare')">{{ space.allowPrepare ? t('lan|已允许') : t('lan|未允许') }}</button></div>
+        <div class="setting"><div><strong>{{ t('lan|允许准备文件') }}</strong><p>{{ t('lan|开启后，访客访问云盘文件或需要转码播放的视频时，将由本机执行下载或转码，并占用网络、磁盘与 CPU 资源（本地目录仅生成兼容副本）。') }}</p></div><button role="switch" :aria-checked="space.allowPrepare" :disabled="lan.busy" data-lan-prepare @click="open('prepare')">{{ space.allowPrepare ? t('lan|已允许') : t('lan|未允许') }}</button></div>
         <section v-if="space.kind === 'cloud'" data-lan-sync>
           <hr/><h3>{{ t('lan|准备文件') }}</h3>
-          <p>{{ t('lan|同步里已经下载且核对无误的原件会直接复用；访客只会按需要触发准备，改不了你的同步设置。兼容格式副本由这里单独管理。') }}</p>
-          <p>{{ t('lan|电脑可以直接选文件提前准备好，不用先建同步。') }}</p>
+          <p>{{ t('lan|同步中已下载并校验无误的原件将直接复用；访客仅可按需触发准备，无法更改你的同步设置。兼容格式副本在此单独管理。') }}</p>
+          <p>{{ t('lan|可在电脑上直接选择文件提前准备，无需先建立同步任务。') }}</p>
           <p v-if="!sourceAccountReady" role="status">{{ t('lan|来源账号不可用，请先在账号管理中恢复登录。') }}</p>
           <p v-if="syncLoading" role="status">{{ t('正在加载') }}</p>
           <p v-if="syncError" class="error" role="alert">{{ syncError }} <button @click="loadSpaceSync">{{ t('lan|刷新状态') }}</button></p>
@@ -400,7 +400,7 @@ async function saveName() { const item = space.value; if (!item || !rename.value
             <button @click="manageSync(pair)">{{ t('lan|查看与管理同步') }}</button>
           </article>
         </section>
-        <div class="desktop-preparation"><p v-if="space.kind !== 'cloud'">{{ t('lan|电脑可以直接选文件提前准备好，不用先建同步。') }}</p><button ref="preparationTrigger" data-lan-choose-preparation :disabled="!canPrepareFiles" @click="preparingSpace = space.id">{{ t('lan|选择文件准备') }}</button></div>
+        <div class="desktop-preparation"><p v-if="space.kind !== 'cloud'">{{ t('lan|可在电脑上直接选择文件提前准备，无需先建立同步任务。') }}</p><button ref="preparationTrigger" data-lan-choose-preparation :disabled="!canPrepareFiles" @click="preparingSpace = space.id">{{ t('lan|选择文件准备') }}</button></div>
         </section>
         </div>
         <div class="actions space-actions"><button :disabled="lan.busy" @click="open('disable')">{{ space.enabled ? t('lan|停用空间') : t('lan|启用空间') }}</button><button class="danger" :disabled="lan.busy" @click="open('remove')">{{ t('lan|移除空间') }}</button></div>
@@ -426,7 +426,7 @@ async function saveName() { const item = space.value; if (!item || !rename.value
       </template>
       <template v-if="tab === 'cache'">
         <h2>{{ t('lan|存储与副本') }}</h2>
-        <p>{{ t('lan|新任务使用所选目录；已有原件和副本留在原处继续复用，不会移动或删除。等待任务恢复时仍使用原保存位置。') }}</p>
+        <p>{{ t('lan|新任务将使用所选目录；已有原件和副本保留在原位置继续复用，不会被移动或删除。暂停的任务恢复后仍使用原保存位置。') }}</p>
         <section class="storage-location"><h3>{{ t('lan|准备原件保存目录') }}</h3><p class="root" data-lan-original-directory>{{ lan.status?.originalDir }}</p><button data-lan-original-picker :disabled="lan.busy || picking || !lan.status || lan.status.storageBusy" @click="storageRoot('original')">{{ t('lan|选择准备原件保存目录') }}</button></section>
         <section class="storage-location"><h3>{{ t('lan|兼容与无损副本保存目录') }}</h3><p class="root" data-lan-copy-directory>{{ lan.status?.copyDir }}</p><button data-lan-copy-picker :disabled="lan.busy || picking || !lan.status || lan.status.storageBusy" @click="storageRoot('copies')">{{ t('lan|选择兼容与无损副本保存目录') }}</button></section>
         <p v-if="lan.status?.storageBusy" role="status">{{ t('lan|请等待正在准备的任务结束或取消后，再更改保存位置。') }}</p>
@@ -496,7 +496,7 @@ async function saveName() { const item = space.value; if (!item || !rename.value
                 <template v-else>
                   <p v-if="folderLoading" class="folder-state picker-state" role="status"><Orbit :size="20"/>{{ t('lan|读取目录中') }}</p>
                   <div v-else-if="folderError" class="folder-state picker-state"><Icon name="alert" :size="22"/><p class="error" role="alert">{{ folderError }}</p><button type="button" @click="browse(trail)">{{ t('重试') }}</button></div>
-                  <p v-else-if="folderReady && !folders.length" class="folder-state picker-state">{{ t('这里没有子文件夹，可以选择这里。') }}</p>
+                  <p v-else-if="folderReady && !folders.length" class="folder-state picker-state">{{ t('无子文件夹，可直接选择此文件夹。') }}</p>
                   <button v-for="folder in folders" v-else :key="folder.id" type="button" class="quiet picker-item" :data-lan-folder="folder.id" :title="folder.name" @click="browse([...trail, folder])"><span class="picker-thumb"><Icon name="folder" :size="20" filled/></span><span class="picker-copy"><span class="picker-name">{{ folder.name }}</span></span><Icon class="picker-chevron" name="chevronRight" :size="16"/></button>
                 </template>
                 </PickerItems>
@@ -508,19 +508,19 @@ async function saveName() { const item = space.value; if (!item || !rename.value
           </div>
         </template>
         <label class="check"><input v-model="draft.allowPrepare" type="checkbox"/>{{ t('lan|允许准备文件') }}</label>
-        <p>{{ t('lan|开启后，访客打开云盘文件或需兼容播放的视频时，将由本机进行下载或转码，并占用部分网络、磁盘与性能（本地目录仅生成兼容副本）。') }}</p>
+        <p>{{ t('lan|开启后，访客访问云盘文件或需要转码播放的视频时，将由本机执行下载或转码，并占用网络、磁盘与 CPU 资源（本地目录仅生成兼容副本）。') }}</p>
         <p>{{ t('lan|拥有共享密码的访客可查看此文件夹内的文件（含隐藏文件），请勿选择包含敏感内容的文件夹。') }}</p>
       </template>
-      <template v-else-if="modal === 'password'"><p>{{ t('lan|密码独立于应用锁和云盘登录，两次输入一致即可。密码不会显示在二维码中。') }}</p><label class="field">{{ t('lan|共享密码') }}<input v-model="password" :type="showPassword ? 'text' : 'password'" autocomplete="new-password" required /></label><label class="field">{{ t('lan|再次输入密码') }}<input v-model="repeat" :type="showPassword ? 'text' : 'password'" autocomplete="new-password" required /></label><button type="button" :aria-pressed="showPassword" @click="showPassword = !showPassword">{{ showPassword ? t('隐藏密码') : t('显示密码') }}</button><p v-if="lan.status?.hasPassword">{{ t('lan|所有访客将退出，正在下载和播放会中断；已取得的文件无法收回。电脑准备不自动取消。') }}</p></template>
-      <p v-else-if="modal === 'start'">{{ t('lan|走的是普通 HTTP、没有加密，同网络里抓包的人可能会看到密码和文件。请在家里或信任的 Wi-Fi 下使用。') }}</p>
-      <p v-else-if="modal === 'stop'">{{ t('lan|所有访客会退出，下载到设备和播放会中断。已启动的电脑准备不自动取消，原件和完成结果会保留；若需结束准备，请到任务中取消。') }}</p>
+      <template v-else-if="modal === 'password'"><p>{{ t('lan|密码独立于应用锁和云盘登录，两次输入一致即可。密码不会显示在二维码中。') }}</p><label class="field">{{ t('lan|共享密码') }}<input v-model="password" :type="showPassword ? 'text' : 'password'" autocomplete="new-password" required /></label><label class="field">{{ t('lan|再次输入密码') }}<input v-model="repeat" :type="showPassword ? 'text' : 'password'" autocomplete="new-password" required /></label><button type="button" :aria-pressed="showPassword" @click="showPassword = !showPassword">{{ showPassword ? t('隐藏密码') : t('显示密码') }}</button><p v-if="lan.status?.hasPassword">{{ t('lan|所有访客将退出登录，正在进行的下载和播放会中断；已下载的文件无法收回。本机准备任务不会自动取消。') }}</p></template>
+      <p v-else-if="modal === 'start'">{{ t('lan|当前使用未加密的 HTTP 协议，同一网络下的设备可能会截获密码和文件内容。请仅在家庭或受信任的 Wi-Fi 网络中使用。') }}</p>
+      <p v-else-if="modal === 'stop'">{{ t('lan|所有访客将退出登录，正在下载和播放会中断。已启动的本机准备任务不会自动取消，原件和已完成的结果会保留；如需终止，请在任务列表中取消。') }}</p>
       <p v-else-if="modal === 'cache'">{{ t('lan|仅清理本功能生成的兼容副本，正在使用的副本会跳过。不会删除源原件、已下载原件或其他下载结果。') }}</p>
-      <template v-else-if="modal === 'prepare'"><p>{{ t('lan|开启后，访客打开云盘文件或需兼容播放的视频时，将由本机进行下载或转码，并占用部分网络、磁盘与性能（本地目录仅生成兼容副本）。') }}</p><p>{{ t('lan|关闭后，访客将无法触发新的文件准备或下载，已由访客发起并等待中的任务也会暂停；您在本机发起的准备会继续完成，已就绪的文件访客仍可打开。') }}</p></template>
+      <template v-else-if="modal === 'prepare'"><p>{{ t('lan|开启后，访客访问云盘文件或需要转码播放的视频时，将由本机执行下载或转码，并占用网络、磁盘与 CPU 资源（本地目录仅生成兼容副本）。') }}</p><p>{{ t('lan|关闭后，访客将无法发起新的文件准备或下载，已由访客发起且等待中的任务也会暂停；你在本机发起的准备将继续完成，已就绪的文件访客仍可打开。') }}</p></template>
       <p v-else-if="modal === 'cancel'">{{ t('lan|取消此电脑准备？所有等待此任务的访客都会受到影响。保留原件，未完成副本不会发布。') }}</p>
       <p v-else-if="modal === 'resume'">{{ t('lan|恢复会重新核验来源和准备权限，并继续占用网络、磁盘和算力。') }}</p>
-      <p v-else>{{ t('lan|停用或移除会中断此空间的访问和传输，准备任务等待处理；不删除源文件和完成结果。启用后持有密码的访客可读取。') }}</p>
+      <p v-else>{{ t('lan|停用或移除将中断此空间的访问和传输，准备任务将保持等待状态；不会删除源文件和已完成的结果。重新启用后，持有密码的访客可继续读取。') }}</p>
       <p v-if="modal === 'create' && draft.kind === 'local'">{{ t('lan|文件夹内的隐藏文件也会被共享，请勿选择包含敏感内容的文件夹（快捷方式、符号链接等不会被共享）。') }}</p>
-      <label v-if="needsAcknowledgement" class="check"><input v-model="acknowledged" type="checkbox" data-lan-ack/>{{ t('lan|我知道了，这类操作下次不再提醒') }}</label><p v-if="modalError" class="error" role="alert">{{ modalError }}</p>
+      <label v-if="needsAcknowledgement" class="check"><input v-model="acknowledged" type="checkbox" data-lan-ack/>{{ t('lan|不再提醒此类操作') }}</label><p v-if="modalError" class="error" role="alert">{{ modalError }}</p>
       </div><footer><button type="button" :disabled="lan.busy || picking" @click="close">{{ t('lan|暂不操作') }}</button><button class="primary" data-lan-confirm :disabled="!canSubmit">{{ lan.busy ? t('lan|正在处理') : title }}</button></footer>
     </form></section></div></Teleport>
   </section>

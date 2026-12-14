@@ -109,7 +109,7 @@ export default {
   本地搜索: { tw: "本機搜尋", en: "Local Search", ja: "ローカル検索", ko: "로컬 검색" },
   "只在本地索引里筛选，不联网也不动用 AI。": {
     tw: "只在本機索引裡篩選，不連網也不用 AI。",
-    en: "Filtered in your local index only — offline, no AI used.",
+    en: "Filtered in your local index only (offline, no AI used).",
     ja: "ローカルインデックスだけで絞り込みます。AI も通信も使いません。",
     ko: "로컬 인덱스에서만 걸러냅니다. 오프라인이며 AI를 쓰지 않습니다.",
   },
@@ -141,8 +141,8 @@ export default {
     ko: "조건에 맞는 파일이 없습니다. 다른 조건을 써 보거나 조건을 지우세요.",
   },
   全选: { tw: "全選", en: "Select all", ja: "すべて選択", ko: "모두 선택" },
-  "此处按条件精确筛选；如需语义检索，可使用「问 AI」（发送前会先征求您的确认）。": {
-    tw: "此處依條件精確篩選；如需語意搜尋，可使用「問 AI」（傳送前會先徵求您的確認）。",
+  "此处按条件精确筛选；如需语义检索，可使用「问 AI」（发送前会先请求你的确认）。": {
+    tw: "此處依條件精確篩選；如需語意搜尋，可使用「問 AI」（傳送前會先請求你的確認）。",
     en: "Filtered here by exact conditions. To search by meaning, try “Ask AI” (you'll confirm what's sent first).",
     ja: "ここでは条件で正確に絞り込みます。意味で探したいときは「AI に聞く」をお試しください（送信前に内容を確認できます）。",
     ko: "여기서는 조건에 맞춰 정확히 걸러냅니다. 의미로 찾으려면 ‘AI에게 묻기’를 써 보세요(보내기 전에 내용을 먼저 확인합니다).",

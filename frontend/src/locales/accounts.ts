@@ -81,7 +81,7 @@ export default {
   },
   "重新登录此账号即可恢复使用，原有任务仍归属该账号。": {
     tw: "重新登入此帳號即可恢復使用，原有任務仍歸屬該帳號。",
-    en: "Sign in again to continue using this account—its existing tasks remain intact.",
+    en: "Sign in again to continue using this account. Existing tasks remain intact.",
     ja: "このアカウントに再ログインするとアクセスが戻り、既存のタスクもそのまま残ります。",
     ko: "다시 로그인하면 이어서 사용할 수 있으며 기존 작업도 이 계정에 그대로 유지됩니다.",
   },
@@ -93,7 +93,7 @@ export default {
   },
   "账号（邮箱或手机号）": { tw: "帳號（電子郵件或手機號碼）", en: "Account (email or phone)", ja: "アカウント（メールまたは電話番号）", ko: "계정(이메일 또는 휴대폰 번호)" },
   密码: { tw: "密碼", en: "Password", ja: "パスワード", ko: "암호" },
-  "已记住密码，可直接登录": { tw: "已記住密碼，可直接登入", en: "Password saved — sign in directly", ja: "保存済みのパスワードでログイン", ko: "암호가 저장되어 바로 로그인할 수 있습니다" },
+  "已记住密码，可直接登录": { tw: "已記住密碼，可直接登入", en: "Password saved. Sign in directly", ja: "保存済みのパスワードでログイン", ko: "암호가 저장되어 바로 로그인할 수 있습니다" },
   本机备注: { tw: "本機備註", en: "Local nickname", ja: "ローカルメモ", ko: "로컬 메모" },
   可选: { tw: "選填", en: "optional", ja: "任意", ko: "선택" },
   "例如：影视收藏": { tw: "例如：影視收藏", en: "e.g. Movies", ja: "例：映画コレクション", ko: "예: 영화 모음" },
@@ -130,7 +130,7 @@ export default {
   保存备注: { tw: "儲存備註", en: "Save nickname", ja: "メモを保存", ko: "메모 저장" },
   "仅在本机移除登录状态，不会删除云盘文件或取消已有分享。": {
     tw: "僅在本機移除登入狀態，不會刪除雲端硬碟檔案或取消已有分享。",
-    en: "Only signs out on this computer—your PikPak account, drive files, and shares remain intact.",
+    en: "Signs out on this computer only. Your PikPak account, drive files, and shares remain intact.",
     ja: "PKP からサインアウトするだけで、アカウントの解約やファイル削除、共有の停止は行いません。",
     ko: "PKP에서 로그인 상태만 제거하며 PikPak 계정, 파일, 기존 공유는 그대로 유지됩니다.",
   },
@@ -173,7 +173,7 @@ export default {
   重新登录此账号: { tw: "重新登入此帳號", en: "Sign in to this account again", ja: "このアカウントに再ログイン", ko: "이 계정에 다시 로그인" },
   "此账号登录状态已过期，重新登录后即可继续访问，不影响其他账号及后台任务。": {
     tw: "此帳號登入狀態已過期，重新登入後即可繼續存取，不影響其他帳號及背景任務。",
-    en: "This account's session expired. Sign in again to continue—other accounts and background tasks keep running.",
+    en: "This account's session expired. Sign in again to continue; other accounts and background tasks keep running.",
     ja: "このアカウントのログイン期限が切れました。再ログインするとファイルを開けます（他のアカウントやバックグラウンド処理には影響しません）。",
     ko: "이 계정의 로그인이 만료되었습니다. 다시 로그인하면 파일에 접근할 수 있으며 다른 계정과 백그라운드 작업에는 영향이 없습니다.",
   },
@@ -203,9 +203,9 @@ export default {
   注册: { tw: "註冊", en: "Sign up", ja: "登録", ko: "가입" },
 
   // Proxy sheet / proxydraft
-  "设置 PKP 自己的联网方式，只对 PKP 生效，不会改你电脑上的 VPN 或系统代理。": {
-    tw: "設定 PKP 自己的連網方式，只對 PKP 生效，不會改你電腦上的 VPN 或系統代理。",
-    en: "Set how PKP connects to the internet. This only applies to PKP and won't touch your VPN or system proxy.",
+  "配置 PKP 的联网方式，仅对 PKP 生效，不会更改系统 VPN 或代理设置。": {
+    tw: "設定 PKP 的連網方式，僅對 PKP 生效，不會變更系統 VPN 或代理設定。",
+    en: "Set how PKP connects to the internet. Applies only to PKP and won't change your VPN or system proxy.",
     ja: "PKP 専用の接続方法を選びます。PKP だけに適用され、VPN やシステムプロキシの設定は変わりません。",
     ko: "PKP의 인터넷 연결 방식을 설정합니다. PKP에만 적용되며 컴퓨터의 VPN이나 시스템 프록시는 바꾸지 않습니다.",
   },
@@ -282,7 +282,7 @@ export default {
   尚未测试: { tw: "尚未測試", en: "Not tested", ja: "未テスト", ko: "테스트 안 함" },
   "直连不使用代理，仅测试是否可连接至 PKP 服务。": {
     tw: "直連不使用代理，僅測試是否可連線至 PKP 服務。",
-    en: "Direct skips any proxy—the test checks whether PKP's service is reachable.",
+    en: "Direct skips proxies and only checks whether PKP's service is reachable.",
     ja: "直接接続ではプロキシを使わず、PKP サービスに届くかだけを確認します。",
     ko: "직접 연결은 프록시를 거치지 않으므로 테스트에서는 PKP 서비스 연결 가능 여부만 확인합니다.",
   },
@@ -296,20 +296,20 @@ export default {
   "180 天": { tw: "180 天", en: "180 days", ja: "180 日", ko: "180일" },
   "1 年": { tw: "1 年", en: "1 year", ja: "1 年", ko: "1년" },
   读取文件: { tw: "讀取檔案", en: "Read files", ja: "ファイルの読み取り", ko: "파일 읽기" },
-  查看并下载你的文件: { tw: "檢視並下載你的檔案", en: "View and download your files", ja: "ファイルを表示・ダウンロード", ko: "파일 보기 및 다운로드" },
+  查看并下载文件: { tw: "檢視並下載檔案", en: "View and download files", ja: "ファイルを表示・ダウンロード", ko: "파일 보기 및 다운로드" },
   读取和写入文件: { tw: "讀取和寫入檔案", en: "Read and write files", ja: "ファイルの読み書き", ko: "파일 읽기 및 쓰기" },
-  "查看、下载、上传并整理你的文件": { tw: "檢視、下載、上傳並整理你的檔案", en: "View, download, upload and organize your files", ja: "ファイルの表示・ダウンロード・アップロード・整理", ko: "파일 보기, 다운로드, 업로드 및 정리" },
+  "查看、下载、上传和整理文件": { tw: "檢視、下載、上傳和整理檔案", en: "View, download, upload, and organize files", ja: "ファイルの表示・ダウンロード・アップロード・整理", ko: "파일 보기, 다운로드, 업로드 및 정리" },
   管理文件: { tw: "管理檔案", en: "Manage files", ja: "ファイルの管理", ko: "파일 관리" },
   "完整文件管理（含移入回收站）": { tw: "完整檔案管理（含移至垃圾桶）", en: "Full file management (including Move to Trash)", ja: "完全なファイル管理（ゴミ箱への移動を含む）", ko: "전체 파일 관리(휴지통으로 이동 포함)" },
   云添加: { tw: "雲端新增", en: "Cloud Add", ja: "クラウド追加", ko: "클라우드 추가" },
   创建云添加任务: { tw: "建立雲端新增任務", en: "Create Cloud Add tasks", ja: "クラウド追加タスクを作成", ko: "클라우드 추가 작업 만들기" },
   创建并管理分享链接: { tw: "建立並管理分享連結", en: "Create and manage share links", ja: "共有リンクを作成・管理", ko: "공유 링크 만들기 및 관리" },
   账号设置: { tw: "帳號設定", en: "Account settings", ja: "アカウント設定", ko: "계정 설정" },
-  查看并修改你的资料与偏好设置: { tw: "檢視並修改你的資料與偏好設定", en: "View and change your profile and preferences", ja: "プロフィールと設定の表示・変更", ko: "프로필 및 환경설정 보기와 변경" },
+  查看并修改资料与偏好设置: { tw: "檢視並修改資料與偏好設定", en: "View and edit profile and preferences", ja: "プロフィールと設定の表示・変更", ko: "프로필 및 환경설정 보기와 변경" },
   创建个人访问令牌: { tw: "建立個人存取權杖", en: "Create personal access token", ja: "個人アクセストークンを作成", ko: "개인 액세스 토큰 만들기" },
   "有效令牌已达 {n} 个上限，请先删除不再使用的令牌后再新建。": {
     tw: "有效權杖已達 {n} 個上限，請先刪除不再使用的權杖後再建立。",
-    en: "You've reached the {n}-token limit—delete an unused token before creating another.",
+    en: "Active token limit ({n}) reached. Delete an unused token before creating another.",
     ja: "有効なトークンがすでに {n} 個あります。不要なものを消してから新しく作ってください。",
     ko: "유효한 토큰이 이미 {n}개 있습니다. 안 쓰는 토큰을 지운 뒤 새로 만드세요.",
   },
@@ -320,7 +320,7 @@ export default {
   服务与账号: { tw: "服務與帳號", en: "Services and account", ja: "サービスとアカウント", ko: "서비스 및 계정" },
   "如需永久删除文件或发送邀请，请使用通过浏览器授权的应用。": {
     tw: "如需永久刪除檔案或傳送邀請，請使用透過瀏覽器授權的應用程式。",
-    en: "Need to permanently delete files or send invites? Use an app authorized through your browser instead.",
+    en: "To permanently delete files or send invites, use an app authorized through your browser.",
     ja: "完全削除や招待を行いたい場合は、ブラウザで認可したアプリを使ってください。",
     ko: "영구 삭제나 초대가 필요하면 브라우저에서 인증한 앱을 사용하세요.",
   },
