@@ -4,6 +4,15 @@
 
 ## Unreleased
 
+## 1.0.5 · 2026-12-14
+
+- Add an assistant sidebar, slash commands, cross-account search, local recommendations and file organization rules. Review plans, actions and tool traces in the conversation.
+- Add assistant execution modes. Local Only does not call the model; Full Auto runs skill scripts, MCP tools and organization actions without step-by-step approval (permanent deletion remains prohibited). Enable it only for trusted extensions after reviewing their permissions.
+- Check installed skills for updates, preview file changes and confirm replacement. The assistant can run scripts inside a selected skill directory; individual approval is required by default. Scripts run with the current user's permissions and are not sandboxed.
+- Assistant replies containing magnet or ed2k links automatically request metadata and screenshots from the third-party service whatslink.link. Magnet requests send only the info hash; ed2k links are sent as-is.
+- Add a desktop edge notch on macOS and Windows for storage, transfers, tasks and quick actions. Adjust its position, auto-collapse it or drop files to upload.
+- Clean up all duplicate scan results using a fixed confirmation snapshot that protects starred and retained copies. Process batches and stop remaining batches when needed.
+- Improve initial playback loading and nearby seeks; fix installer locks during updates and Windows WebView2 installation warnings.
 - Fix a missed daily active installation when statistics are enabled and the app is briefly used after unlocking on a new day. Turning statistics off still stops recording and sending.
 - Fix daily active installation reporting reliability: when enabled with an endpoint, startup immediately attempts to send asynchronously, failures retry about once a minute, and successful sends are followed by checks about once an hour. Retries do not create new active dates; turning statistics off still stops sending and deletes the local ID and pending data.
 
