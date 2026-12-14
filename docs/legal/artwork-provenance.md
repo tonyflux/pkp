@@ -43,20 +43,22 @@ Current `build/appicon.png` and `build/appicon.icon/Assets/appicon.png` are byte
 
 - DMG background: drawn by tracked `build/darwin/dmg-background.swift` using AppKit gradients, text and arrows; its editable generating source is included.
 - TMDB mark: `frontend/src/assets/tmdb.svg` is an external service mark, not claimed as PKP-owned artwork. TMDB attribution remains in THIRD_PARTY.
-- Public screenshots: the active desktop README images (`assets/screenshots/{workspace,search,assistant,sync,lan-desktop,privacy}-dark.webp` and `assets/screenshots/en/{workspace,accounts,assistant,sync,lan-desktop,app-lock}-dark.webp`) were captured from the isolated local website demo, which uses a desktop UI snapshot and synthetic accounts, folders and storage data (`Demo`/`Archive`, `/Simulation/Travel`, `192.0.2.10`). They use the default `mist-dark.svg` backdrop; the demo does not access production cloud data or start LAN sharing. The mobile images (`lan-mobile.webp` and `en/lan-mobile.webp`) are earlier captures from a separate real loopback visitor session with example files, not a real phone or production cloud content. Earlier screenshots remain on disk, including `workspace.png` and `player.png` with synthetic data. The earlier English website illustrations copied from https://pkpapp.cc/en on 2026-11-02 were labeled on the site as redrawn from the UI with fictional demo data: `en/workspace.webp` and `en/player.webp` remain untouched, while `en/assistant.webp`, `en/sync.webp`, `en/accounts.webp`, and `en/app-lock.webp` were replaced by isolated browser captures. This record does not independently clear every embedded image or establish the rights of old binary releases.
+- Public screenshots: the active desktop README images (`assets/screenshots/{workspace,search,assistant,sync,lan-desktop,privacy}-dark.webp` and `assets/screenshots/en/{workspace,accounts,assistant,sync,lan-desktop,app-lock}-dark.webp`) were captured from the current desktop frontend in an isolated browser demo with synthetic account and folder data (`Demo`/`Archive`, `/Simulation/Travel`), based on the website demo's in-memory service fixtures. They use the default `mist-dark.svg` backdrop; the demo does not access production cloud data or start LAN sharing. The mobile images (`lan-mobile.webp` and `en/lan-mobile.webp`) were captured in a mobile-sized browser using the current LAN visitor page against a separate loopback-only server and example files, not a real phone or production cloud content. Earlier screenshots remain on disk, including `workspace.png` and `player.png` with synthetic data. The earlier English website illustrations copied from https://pkpapp.cc/en on 2026-11-02 were labeled on the site as redrawn from the UI with fictional demo data: `en/workspace.webp` and `en/player.webp` remain untouched, while `en/assistant.webp`, `en/sync.webp`, `en/accounts.webp`, and `en/app-lock.webp` were replaced by isolated browser captures. This record does not independently clear every embedded image or establish the rights of old binary releases.
 
-  - `assets/screenshots/workspace-dark.webp`: SHA-256 `2c7eca40ca8e3d2cd89ceac6f64d01d2766c0bb885f392a6b43aba7ea09d3fb0`.
-  - `assets/screenshots/search-dark.webp`: SHA-256 `bd5c296e44173e59a0f02551c125a059b933e65d397ee3d2c7e919581350f967`.
-  - `assets/screenshots/assistant-dark.webp`: SHA-256 `0dce84d5bf55c2b66abf5ad4065031fcd9942d2da9ac7a79092e419d24d62269`.
-  - `assets/screenshots/sync-dark.webp`: SHA-256 `98b6a00e8dfcb1433fc157c7c9ce5e65b7a3691b6ea07e50acb7e5218833da1b`.
-  - `assets/screenshots/lan-desktop-dark.webp`: SHA-256 `dcea8ef33e1e9c1662b007856cf728f4029f8388348081a413bfdfd62e0d9ad3`.
-  - `assets/screenshots/privacy-dark.webp`: SHA-256 `ca9b09960cda834307fd3b28ea5ed90b7e34451f9bf2f5bfbac39e8ca1f85823`.
-  - `assets/screenshots/en/workspace-dark.webp`: SHA-256 `2036c1f5786fe76137129f4f66ae0e052c92e3b4d5719e563a0871e95b78a6a7`.
-  - `assets/screenshots/en/accounts-dark.webp`: SHA-256 `9b19fdc0a216375f7bb7296423861bc2375559e898bcc736247d15a124187f6a`.
-  - `assets/screenshots/en/assistant-dark.webp`: SHA-256 `71507a83c68dc4b75c1b0bd53f73d252519d48928c17e8e86a3df3c9991b699b`.
-  - `assets/screenshots/en/sync-dark.webp`: SHA-256 `5686cef1f6a4070bf6bcc003e22ab19710a2b6e1da858c20ae23bdefc23f2734`.
-  - `assets/screenshots/en/lan-desktop-dark.webp`: SHA-256 `91722b9b7b3e950d6e073b1eb68a32013f5b5d3722681fd3a33505fe49a47a00`.
-  - `assets/screenshots/en/app-lock-dark.webp`: SHA-256 `ae7429e50849c5c648e3d672253934dc6132b62ae716cc6f0d8b6a0d790c2f34`.
+  - `assets/screenshots/workspace-dark.webp`: SHA-256 `0e35a80db5dc68a9a93e25396dc6eb9200f1c436836745eeb5e1d0c3ae850b4c`.
+  - `assets/screenshots/search-dark.webp`: SHA-256 `7f4de0c8c6abaa89791dec4b097baa406445277538ddb296b8e25b9675e5309d`.
+  - `assets/screenshots/assistant-dark.webp`: SHA-256 `fd9d60121d3573d88c2da728cdc3fc9ee207c8daa8039470d0da206573e1aba9`.
+  - `assets/screenshots/sync-dark.webp`: SHA-256 `24ebe67105edec1ea1c82e9a35da9af807aae401e96fb14027c257bc78ef6172`.
+  - `assets/screenshots/lan-desktop-dark.webp`: SHA-256 `48d5950cdfcc1ce353701155b091780d65c6a7bb40d05bf2b00d43c7dc97521b`.
+  - `assets/screenshots/privacy-dark.webp`: SHA-256 `edd417f3c045cc836315702190e302bc79bd84966802ff0b73e44e8ce218883e`.
+  - `assets/screenshots/lan-mobile.webp`: SHA-256 `26e84d7b017bc31c64b3d69b94020d383404ef751857f1fa366526c4c58b196a`.
+  - `assets/screenshots/en/workspace-dark.webp`: SHA-256 `e9a8da1afd5b458336f43ecb6d85b47bca4f3b10256453e2c7f581cf8ae1106f`.
+  - `assets/screenshots/en/accounts-dark.webp`: SHA-256 `13112fcc46a9a7f55a15772d54713769337a972c3a342ad3761aa40e2075039c`.
+  - `assets/screenshots/en/assistant-dark.webp`: SHA-256 `69c0eda3ef5b23c3e1063965279e346e99abf6647c2eb6015671667523f962f1`.
+  - `assets/screenshots/en/sync-dark.webp`: SHA-256 `66155ac2d24bf0bb3d67a6fb3d717aace1bedf271789f208da2e11d5b3e54692`.
+  - `assets/screenshots/en/lan-desktop-dark.webp`: SHA-256 `26fa00bad83920ea13bae4cef31cfc435729ddc1263384ee68f9cb2e05bf3e5a`.
+  - `assets/screenshots/en/app-lock-dark.webp`: SHA-256 `39d5333c41e623304e9544427a76a88e11f231463b217b591cadd3447dad59d6`.
+  - `assets/screenshots/en/lan-mobile.webp`: SHA-256 `284b29a981f964a0d630a70b6aa32569fb827779bd9347e54d5732ddf08cd5c7`.
 
   Earlier captures:
 
