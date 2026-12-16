@@ -60,6 +60,7 @@ func init() {
 		"没有可播放的地址":                          {Hant: "沒有可播放的位址", En: "No playable address", Ja: "再生できるアドレスがありません", Ko: "재생할 수 있는 주소가 없습니다"},
 		"无法显示视频画面，请重新打开播放器":                 {Hant: "無法顯示影片畫面，請重新開啟播放器", En: "Couldn't show the video picture; reopen the player", Ja: "動画を表示できません。プレーヤーを開き直してください", Ko: "동영상 화면을 표시할 수 없습니다. 플레이어를 다시 여세요"},
 		"播放速度必须大于 0":                        {Hant: "播放速度必須大於 0", En: "Speed must be greater than 0", Ja: "再生速度は 0 より大きくする必要があります", Ko: "재생 속도는 0보다 커야 합니다"},
+		"播放记录尚未完全读取":                     {Hant: "播放記錄尚未完全讀取", En: "Playback history has not been fully read", Ja: "再生履歴をすべて読み込めていません", Ko: "재생 기록을 모두 불러오지 못했습니다"},
 		"现在没有在播放":                           {Hant: "目前沒有在播放", En: "Nothing is playing", Ja: "現在再生していません", Ko: "지금 재생 중이 아닙니다"},
 		"这不是 PKP 保存的截图":                     {Hant: "這不是 PKP 儲存的截圖", En: "This isn't a screenshot saved by PKP", Ja: "これは PKP が保存したスクリーンショットではありません", Ko: "PKP가 저장한 스크린샷이 아닙니다"},
 		"截图":                                {Hant: "截圖", En: "Screenshot", Ja: "スクリーンショット", Ko: "스크린샷"},

@@ -2068,7 +2068,7 @@ describe("AI assistant · Confirmed cloud operations", () => {
 
   it.each(["cancel", "failure", "success"] as const)("records the actual file opening outcome: %s", async (outcome) => {
     const { turn, card } = await fileOperation("open_file", ["f1"]);
-    if (outcome === "failure") answer("PlayFile", () => { throw new Error("无法播放此文件"); });
+    if (outcome === "failure") answer("PlayFileAtSpeed", () => { throw new Error("无法播放此文件"); });
     if (outcome === "cancel") {
       player.owner = "b";
       player.presentation = "bar";
@@ -2084,7 +2084,7 @@ describe("AI assistant · Confirmed cloud operations", () => {
       await running;
       expect(card.state).toBe(outcome === "success" ? "done" : outcome === "cancel" ? "cancelled" : "failed");
       expect(card.progress.done).toBe(outcome === "success" ? 1 : 0);
-      expect(callsOf("PlayFile").length).toBe(outcome === "cancel" ? 0 : 1);
+      expect(callsOf("PlayFileAtSpeed").length).toBe(outcome === "cancel" ? 0 : 1);
       expect(assistant.running).toBe(false);
     } finally {
       player.owner = "";
