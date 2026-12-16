@@ -8,10 +8,14 @@ const backend = vi.hoisted(() => ({
   chapters: vi.fn<() => Promise<Chapter[]>>(),
   select: vi.fn<(kind: string, id: number) => Promise<void>>(),
   ai: vi.fn<(on: boolean, language: string) => Promise<void>>(),
-  playFile: vi.fn<(account: string, id: string) => Promise<void>>(),
+  playFile: vi.fn<(account: string, id: string, speed: number) => Promise<void>>(),
   membership: vi.fn<(account: string) => Promise<Membership>>(),
   stage: vi.fn<() => Promise<void>>(),
   windowButtons: vi.fn<() => Promise<void>>(),
+  seek: vi.fn<(delta: number) => Promise<void>>(),
+  speed: vi.fn<(value: number) => Promise<void>>(),
+  position: vi.fn<() => Promise<null>>(),
+  seekTo: vi.fn<(position: number) => Promise<void>>(),
 }));
 vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", async (importOriginal) => {
   const services = await importOriginal<typeof Services>();
@@ -21,8 +25,10 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", async (importOr
       ...services.PlayerService,
       Tracks: backend.tracks, Chapters: backend.chapters, SelectTrack: backend.select,
       SetStage: backend.stage, ShowWindowButtons: backend.windowButtons,
+      SetSpeed: backend.speed,
+      Seek: backend.seek, SeekTo: backend.seekTo,
     },
-    DriveService: { ...services.DriveService, SetAISubtitles: backend.ai, Membership: backend.membership, PlayFile: backend.playFile },
+    DriveService: { ...services.DriveService, SetAISubtitles: backend.ai, Membership: backend.membership, PlayFileAtSpeed: backend.playFile, PlaybackPosition: backend.position },
   };
 });
 import PlayerView from "./components/PlayerView.vue";
@@ -30,6 +36,7 @@ import StatusPill from "./components/StatusPill.vue";
 import OptionList from "./components/OptionList.vue";
 import { accounts, drive, memberships, player, ui } from "./store";
 import { stamp } from "./format";
+import { setSeekInterval } from "./seek";
 
 const member = (active = true): Membership => ({ active, expire: "2029-02-14T12:00:00Z", items: [], notice: "" });
 const account = (id: string): Account => ({
@@ -123,6 +130,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 640, 40));
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
   nativeSubtitle = 1;
+  setSeekInterval(15);
   player.playlist = [];
   player.mode = "sequential";
   player.index = -1;
@@ -149,6 +157,10 @@ beforeEach(() => {
   backend.chapters.mockResolvedValue([]);
   backend.stage.mockResolvedValue(undefined);
   backend.windowButtons.mockResolvedValue(undefined);
+  backend.seek.mockResolvedValue(undefined);
+  backend.seekTo.mockResolvedValue(undefined);
+  backend.speed.mockResolvedValue(undefined);
+  backend.position.mockResolvedValue(null);
   backend.playFile.mockResolvedValue(undefined);
   backend.membership.mockResolvedValue(member());
   backend.select.mockImplementation(async (kind, id) => {
@@ -165,6 +177,96 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  setSeekInterval(15);
+});
+
+describe("video seek interval", () => {
+  it.each([
+    { windowed: false, fullscreen: false },
+    { windowed: false, fullscreen: true },
+    { windowed: true, fullscreen: false },
+  ])("uses the interval from player settings in windowed=$windowed fullscreen=$fullscreen", async ({ windowed, fullscreen }) => {
+    ui.fullscreen = fullscreen;
+    const host = await mountPlayer(windowed);
+    expect(host.querySelector('[aria-label="后退 15 秒"]')).not.toBeNull();
+    host.querySelector<HTMLButtonElement>('button[aria-label="播放设置"]')!.click();
+    await settle();
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="快进 / 后退间隔"]')!;
+    expect(document.activeElement).toBe(input);
+    expect(host.querySelector(".dock")?.classList.contains("hidden")).toBe(false);
+    expect(input.value).toBe("15");
+    input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(input.value).toBe("");
+    expect(host.querySelector('[aria-label="后退 15 秒"]')).not.toBeNull();
+    input.value = "5";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(document.activeElement).toBe(input);
+    expect(host.querySelector('[aria-label="后退 5 秒"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="前进 5 秒"]')).not.toBeNull();
+    host.querySelector<HTMLButtonElement>('[aria-label="后退 5 秒"]')!.click();
+    host.querySelector<HTMLButtonElement>('[aria-label="前进 5 秒"]')!.click();
+    expect(backend.seek.mock.calls).toEqual([[-5], [5]]);
+    backend.seek.mockClear();
+    expect(localStorage.getItem("pkp.seekInterval")).toBe("5");
+    for (const invalid of ["", "0", "1000", "1.5"]) {
+      input.value = invalid;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      expect(input.value).toBe(invalid);
+      expect(host.querySelector('[aria-label="后退 5 秒"]')).not.toBeNull();
+      expect(localStorage.getItem("pkp.seekInterval")).toBe("5");
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      expect(input.value).toBe("5");
+    }
+    input.value = "0";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("blur"));
+    expect(input.value).toBe("5");
+    expect(host.querySelector('input[aria-label="快进 / 后退间隔"]')).toBe(input);
+    input.focus();
+    // Vue ignores a bubbled event stamped in the same fake millisecond as its listener.
+    vi.setSystemTime(Date.now() + 1);
+    const key = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    input.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(true);
+    await settle();
+    expect(host.querySelector('input[aria-label="快进 / 后退间隔"]')).toBeNull();
+    host.querySelector<HTMLButtonElement>('button[aria-label="播放设置"]')!.click();
+    await settle();
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="快进 / 后退间隔"]')!.value).toBe("5");
+    vi.setSystemTime(Date.now() + 1);
+    host.querySelector<HTMLInputElement>('input[aria-label="快进 / 后退间隔"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="后退 5 秒"]')!.click();
+    host.querySelector<HTMLButtonElement>('[aria-label="前进 5 秒"]')!.click();
+    expect(backend.seek.mock.calls).toEqual([[-5], [5]]);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    expect(backend.seek.mock.calls).toEqual([[-5], [5], [-5], [5]]);
+    const slider = host.querySelector('[aria-label="播放进度"]')!;
+    slider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    expect(backend.seekTo).toHaveBeenCalledWith(15);
+    expect(backend.seek).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([100, 999])("uses a %i-second interval", async (seconds) => {
+    const host = await mountPlayer();
+    host.querySelector<HTMLButtonElement>('button[aria-label="播放设置"]')!.click();
+    await settle();
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="快进 / 后退间隔"]')!;
+    input.value = String(seconds);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    for (const [direction, delta] of [["后退", -seconds], ["前进", seconds]] as const) {
+      const button = host.querySelector<HTMLButtonElement>(`[aria-label="${direction} ${seconds} 秒"]`)!;
+      expect(button.title).toBe(`${direction} ${seconds} 秒`);
+      button.click();
+      expect(backend.seek).toHaveBeenLastCalledWith(delta);
+    }
+  });
 });
 
 describe("player settings disclosure", () => {
@@ -193,15 +295,15 @@ describe("video queue controls", () => {
     const next = host.querySelector<HTMLButtonElement>('[aria-label="下一个视频"]')!;
     previous.click();
     await settle();
-    expect(backend.playFile).toHaveBeenLastCalledWith("playing", "first");
+    expect(backend.playFile).toHaveBeenLastCalledWith("playing", "first", 1);
     expect(previous.disabled).toBe(true);
     expect(next.disabled).toBe(false);
     next.click();
     await settle();
-    expect(backend.playFile).toHaveBeenLastCalledWith("playing", "second");
+    expect(backend.playFile).toHaveBeenLastCalledWith("playing", "second", 1);
     next.click();
     await settle();
-    expect(backend.playFile).toHaveBeenLastCalledWith("playing", "third");
+    expect(backend.playFile).toHaveBeenLastCalledWith("playing", "third", 1);
     expect(next.disabled).toBe(true);
   });
 
@@ -212,7 +314,7 @@ describe("video queue controls", () => {
     const host = await mountPlayer();
     host.querySelector<HTMLButtonElement>('[aria-label="下一个视频"]')!.click();
     await settle();
-    expect(backend.playFile).toHaveBeenCalledWith("playing", "first");
+    expect(backend.playFile).toHaveBeenCalledWith("playing", "first", 1);
   });
 });
 

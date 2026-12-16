@@ -11,6 +11,7 @@ import { onBeforeUnmount, onMounted } from "vue";
 import { Events } from "@wailsio/runtime";
 import { RAIL_QUERY, isTyping, modKey } from "./dom";
 import { t } from "./i18n";
+import { seekInterval } from "./seek";
 import { checkUpdates } from "./updatestore";
 import {
   NAV_KEYS,
@@ -324,7 +325,7 @@ export function shortcutGroups(): { title: string; rows: ShortcutRow[] }[] {
       title: t("播放"),
       rows: [
         { label: t("播放 / 暂停"), keys: [[space]] },
-        { label: t("后退 / 前进 15 秒"), keys: [["←"], ["→"]] },
+        { label: t("后退 / 前进 {n} 秒", { n: seekInterval.value }), keys: [["←"], ["→"]] },
         { label: t("调高 / 调低音量"), keys: [["↑"], ["↓"]] },
         { label: t("静音"), keys: [["M"]] },
         { label: t("全屏"), keys: [["F"]] },

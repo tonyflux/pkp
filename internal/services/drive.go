@@ -1020,19 +1020,36 @@ func (d *DriveService) indexErr(err error) {
 // carries on in the account it was started in: the next video of a session
 // that keeps playing across a switch is still that account's.
 func (d *DriveService) PlayFile(account, fileID string) (string, error) {
-	return d.play(account, fileID, 0)
+	return d.play(account, fileID, 0, nil)
 }
 
 // ResumeFile is PlayFile starting at position seconds: Continue Watching picks a
 // video up where it was left.
 func (d *DriveService) ResumeFile(account, fileID string, position float64) (string, error) {
-	return d.play(account, fileID, max(position, 0))
+	return d.play(account, fileID, max(position, 0), nil)
 }
 
-func (d *DriveService) play(account, fileID string, start float64) (string, error) {
+// PlayFileAtSpeed opens a file at speed without changing the outgoing file's
+// speed while its links are being resolved.
+func (d *DriveService) PlayFileAtSpeed(account, fileID string, speed float64) (string, error) {
+	return d.play(account, fileID, 0, &speed)
+}
+
+// ResumeFileAtSpeed opens a file at position and speed.
+func (d *DriveService) ResumeFileAtSpeed(account, fileID string, position, speed float64) (string, error) {
+	return d.play(account, fileID, max(position, 0), &speed)
+}
+
+func (d *DriveService) play(account, fileID string, start float64, speed *float64) (string, error) {
+	if speed != nil && !(*speed > 0) {
+		return "", i18n.New("播放速度必须大于 0")
+	}
 	if d.player == nil {
 		return "", errNoPlayer
 	}
+	d.player.loadMu.Lock()
+	speedGen := d.player.speedGen
+	d.player.loadMu.Unlock()
 	s, err := d.sessionFor(account)
 	if err != nil {
 		return "", err
@@ -1061,7 +1078,7 @@ func (d *DriveService) play(account, fileID string, start float64) (string, erro
 		Options: qualities,
 		Current: chosen.Key,
 		Choice:  choice,
-	}, start)
+	}, start, speed, speedGen)
 	if err != nil {
 		return "", err
 	}

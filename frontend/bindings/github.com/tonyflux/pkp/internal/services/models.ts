@@ -2462,12 +2462,21 @@ export interface PlayHistoryPage {
 }
 
 /**
+ * PlaybackResumePrompt mirrors the pending decision into the active player window.
+ */
+export interface PlaybackResumePrompt {
+    "id": number;
+    "name": string;
+    "position": number;
+    "error": boolean;
+}
+
+/**
  * PlayerCommand is a session change asked for in the separate window.
  */
 export interface PlayerCommand {
     /**
-     * Name is "sync" (send the session again), "playAt", "stop",
-     * "cancelNext" (skip the automatic advance once) or "mode".
+     * Name is "sync", "playAt", "stop", "cancelNext", "mode", or a resume answer.
      */
     "name": string;
 
@@ -2480,6 +2489,11 @@ export interface PlayerCommand {
      * Mode is the play mode for "mode", as in PlayerSession.
      */
     "mode"?: string;
+
+    /**
+     * PromptID identifies the resume question answered by the player window.
+     */
+    "promptId"?: number;
 }
 
 /**
@@ -2500,6 +2514,8 @@ export interface PlayerSession {
      */
     "owner": Account;
     "source": string;
+    "resumePrompt": PlaybackResumePrompt | null;
+    "resumePromptInPlayer": boolean;
 }
 
 /**

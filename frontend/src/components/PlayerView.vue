@@ -14,12 +14,14 @@ import SelectMenu, { type SelectOption } from "./SelectMenu.vue";
 import SubtitleSettings from "./SubtitleSettings.vue";
 import PlaylistQueue from "./PlaylistQueue.vue";
 import RangeSlider from "./RangeSlider.vue";
+import SeekSettings from "./SeekSettings.vue";
 import { bytes, clock } from "../format";
 import { onMac, onWindows, revealFileLabel, useOutsideClick } from "../dom";
 import { canChoose } from "../quality";
 import { useStage } from "../stage";
 import { trackDetail, trackLabel } from "../tracks";
 import { modes, usePlayerKeys, useTransport } from "../transport";
+import { seekInterval } from "../seek";
 import { PlayerService } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import type { Chapter, Track } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import {
@@ -91,6 +93,7 @@ const morePop = ref<HTMLElement>();
 const tuneOpen = ref(false);
 const tuneButton = ref<HTMLButtonElement>();
 const tunePop = ref<HTMLElement>();
+const seekSettingsOpen = ref(false);
 // The separate window's playlist Play order list: teleported, so the pointer on
 // it has left the drawer.
 const modeOpen = ref(false);
@@ -221,6 +224,7 @@ const controlsHidden = computed(() => {
     speedOpen.value ||
     moreOpen.value ||
     tuneOpen.value ||
+    seekSettingsOpen.value ||
     modeOpen.value
   )
     return false;
@@ -785,17 +789,15 @@ onBeforeUnmount(() => {
             <button class="icon main" :title="state.paused ? t('播放') : t('暂停')" :aria-label="state.paused ? t('播放') : t('暂停')" @click="playerCommands.toggle()">
               <Icon :name="state.paused ? 'play' : 'pause'" :size="20" filled />
             </button>
-            <button class="icon ghost" :title="t('下一个视频')" :aria-label="t('下一个视频')" :disabled="!canPlayNextTrack" @click="playNextTrack">
+            <button class="icon ghost" :title="t('下一个视频')" :aria-label="t('下一个视频')" :disabled="!canPlayNextTrack" @click="playNextTrack()">
               <Icon name="skipNext" :size="20" filled />
             </button>
 
-            <button class="step" :title="t('后退 15 秒')" :aria-label="t('后退 15 秒')" @click="playerCommands.seek(-15)">
-              <Icon name="back15" :size="26" />
-              <em>15</em>
+            <button class="icon ghost" :title="t('后退 {n} 秒', { n: seekInterval })" :aria-label="t('后退 {n} 秒', { n: seekInterval })" @click="playerCommands.seek(-seekInterval)">
+              <Icon name="rewind" :size="20" />
             </button>
-            <button class="step" :title="t('前进 15 秒')" :aria-label="t('前进 15 秒')" @click="playerCommands.seek(15)">
-              <Icon name="forward15" :size="26" />
-              <em>15</em>
+            <button class="icon ghost" :title="t('前进 {n} 秒', { n: seekInterval })" :aria-label="t('前进 {n} 秒', { n: seekInterval })" @click="playerCommands.seek(seekInterval)">
+              <Icon name="fastForward" :size="20" />
             </button>
 
             <div class="volume">
@@ -959,6 +961,8 @@ onBeforeUnmount(() => {
                 <SubtitleSettings :kind="subKind" :subtitles="subShown" @close="closeTune" />
               </div>
             </div>
+
+            <SeekSettings @update:open="seekSettingsOpen = $event" />
 
             <button class="icon ghost" :title="t('截图（S），存到「图片 › PKP」')" @click="screenshot">
               <Icon name="camera" :size="20" />
@@ -1870,30 +1874,8 @@ onBeforeUnmount(() => {
   filter: brightness(1.08);
 }
 
-/* The step amount sits inside the circular arrow, as on the design board. */
-.step {
-  position: relative;
-  width: 40px;
-  height: 40px;
-  min-height: 40px;
-  padding: 0;
-  border-radius: 50%;
-  background: transparent;
-  border-color: transparent;
-  color: #ededed;
-}
-
 .main + .ghost {
   margin-right: 8px;
-}
-
-.step em {
-  position: absolute;
-  font-style: normal;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  padding-top: 2px;
 }
 
 .ghost {
@@ -1903,7 +1885,6 @@ onBeforeUnmount(() => {
 }
 
 .ghost:hover:not(:disabled),
-.step:hover:not(:disabled),
 .ghost.on {
   background: rgba(255, 255, 255, 0.12);
 }
@@ -1911,7 +1892,6 @@ onBeforeUnmount(() => {
 /* Round controls keep their shape in a narrow dock; the volume slider gives
    way only after every advanced control moves into the overflow menu. */
 .main,
-.step,
 .ghost {
   flex: none;
 }
@@ -1951,12 +1931,6 @@ onBeforeUnmount(() => {
     height: 44px;
     min-height: 44px;
     margin-right: 0;
-  }
-
-  .step {
-    width: 36px;
-    height: 36px;
-    min-height: 36px;
   }
 }
 
@@ -2030,6 +2004,17 @@ onBeforeUnmount(() => {
 @container stage (max-width: 600px) {
   .dock :deep(.dock-menu), .more-wrap, .tune-wrap {
     position: static;
+  }
+  .dock :deep(.seek-settings) {
+    position: static;
+  }
+  .dock :deep(.seek-settings .panel) {
+    left: 0;
+    right: auto;
+    bottom: calc(100% + 8px);
+    width: min(280px, 100%);
+    max-height: calc(100cqh - 190px);
+    overflow-y: auto;
   }
   .dock :deep(.dock-menu .popover), .dock .more-pop {
     position: absolute;

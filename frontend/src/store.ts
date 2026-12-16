@@ -10,6 +10,7 @@ import { applyLanguage, i18n, isLocale, N_, t, type LanguagePref } from "./i18n"
 import { pickLocalDirectory } from "./folderdialog";
 import { enqueueFileTask, fileTasks, settleFileTask, stopFileTask, taskCounts, taskFinished, type FileTask, type FileTaskItemState } from "./filetasks";
 import { playFinished } from "./plays";
+import { resumePolicy, rememberSpeed, savedSpeed, recordSpeed } from "./playbackprefs";
 import { closeShareImport, openShareImport, shareImport, shareImportBusy, shareImportPending } from "./shareimport";
 import { shareLink } from "./sharelink";
 import { clearLinkPreviewCache, linkCanonicalKey, resolveLinkCloudStatus, type LinkCloudStatus, type OfflineLinkRecord } from "./linkpreview";
@@ -2497,6 +2498,7 @@ async function readPlayHistory(owner: string, account: string, serial: number, c
 
 export async function clearPlayHistory(): Promise<boolean> {
   if (playHistory.clearing) return false;
+  beginPlaybackRequest();
   const account = accountKey();
   playHistory.clearing = true;
   historySerial += 1;
@@ -2527,12 +2529,7 @@ export async function clearPlayHistory(): Promise<boolean> {
   }
 }
 
-/**
- * resumePlay starts a Continue Playing entry where it was left. It is an explicit
- * play, so it goes through play() like any other: the session's queue
- * becomes this one file. A record whose file is gone says so and offers to
- * be removed instead of failing on the play.
- */
+/** Continue Playing explicitly resumes the latest record independently of the opening policy. */
 export async function resumePlay(record: RecentPlay) {
   if (!record.available) return;
   const account = accountKey();
@@ -2542,11 +2539,12 @@ export async function resumePlay(record: RecentPlay) {
     notify(t("「{name}」现在无法播放", { name: record.name }), "error");
     return;
   }
-  await play(detail, [detail], playFinished(record.position, record.duration) ? 0 : record.position);
+  await play(detail, [detail], record.position > 0 ? record.position : 0);
 }
 
 /** forgetPlay removes PKP's own record of a play whose file is gone. */
 export async function forgetPlay(record: RecentPlay) {
+  beginPlaybackRequest();
   const account = accountKey();
   const ok = await run(t("移除记录"), async () => {
     await DriveService.ForgetPlay(record.fileId);
@@ -11133,6 +11131,85 @@ export async function viewFile(item: Pick<TransferItem, "account" | "fileId">) {
 // eof=true, and the advance fired a second time — skipping a file.
 let eofHandled = false;
 
+type ResumeAnswer = "resume" | "start" | "retry" | "cancel";
+type ResumePrompt = { id: number; name: string; position: number; error: boolean };
+export const resumePromptInPlayer = ref(false);
+export const resumePrompt = ref<ResumePrompt | null>(null);
+let playRequest = 0;
+let promptID = 0;
+let promptAnswer: ((answer: ResumeAnswer) => void) | null = null;
+let playbackRequestFromQueue = false;
+let nativePlayback: Promise<void> | null = null;
+
+// Serialize native opens and stops; a dispatched load can still change mpv when superseded.
+function trackNativePlayback<T>(operation: Promise<T>): Promise<T> {
+  const pending = operation.then(() => undefined, () => undefined);
+  nativePlayback = pending;
+  void pending.then(() => { if (nativePlayback === pending) nativePlayback = null; });
+  return operation;
+}
+
+export function answerResumePrompt(answer: ResumeAnswer) {
+  const prompt = resumePrompt.value;
+  if (!prompt) return;
+  if ((prompt.error && answer === "resume" && prompt.position <= 0) || (!prompt.error && answer === "retry")) return;
+  if (inPlayerWindow) {
+    sendPlayerCommand({ name: `resume:${answer}`, index: 0, promptId: prompt.id });
+    return;
+  }
+  promptAnswer?.(answer);
+}
+
+function askResume(name: string, position: number, error = false): Promise<ResumeAnswer> {
+  promptAnswer?.("cancel");
+  // Promise.withResolvers is unavailable on the project's supported WebKit versions.
+  return new Promise((resolve) => {
+    promptAnswer = (answer) => {
+      promptAnswer = null;
+      resumePrompt.value = null;
+      resolve(answer);
+    };
+    resumePrompt.value = { id: ++promptID, name, position, error };
+  });
+}
+
+function beginPlaybackRequest(fromQueue = false) {
+  promptAnswer?.("cancel");
+  playbackRequestFromQueue = fromQueue;
+  return ++playRequest;
+}
+
+async function resolvePlaybackStart(account: string, entry: Entry, request: number, explicit?: number, automatic = false): Promise<number | null> {
+  const continueExplicitly = explicit !== undefined && explicit > 0;
+  if (explicit === 0) return 0;
+  if (!continueExplicitly && resumePolicy.value === "start") return 0;
+  for (;;) {
+    let record: RecentPlay | null;
+    try {
+      record = await DriveService.PlaybackPosition(account, entry.id);
+    } catch {
+      if (request !== playRequest) return null;
+      if (!continueExplicitly && resumePolicy.value === "start") return 0;
+      const local = await DriveService.LocalPlayHistory(account).catch(() => null);
+      if (request !== playRequest) return null;
+      if (!continueExplicitly && resumePolicy.value === "start") return 0;
+      const record = local?.find((item) => item.fileId === entry.id && item.available);
+      const current = player.owner === account && player.playlist[player.index]?.id === entry.id && !player.state.loading ? player.state : null;
+      const candidate = current && record ? current : record;
+      const position = candidate && Number.isFinite(candidate.position) && candidate.position >= 5 && !playFinished(candidate.position, candidate.duration) ? candidate.position : 0;
+      const answer = await askResume(entry.name, position, true);
+      if (answer === "retry") continue;
+      return answer === "start" ? 0 : answer === "resume" && position > 0 ? position : null;
+    }
+    if (request !== playRequest) return null;
+    if (!record || !record.available || !Number.isFinite(record.position) || record.position < 5 || playFinished(record.position, record.duration)) return 0;
+    if (continueExplicitly || resumePolicy.value === "auto" || (automatic && resumePolicy.value === "ask")) return record.position;
+    if (resumePolicy.value === "start") return 0;
+    const answer = await askResume(entry.name, record.position);
+    return answer === "resume" ? record.position : answer === "start" ? 0 : null;
+  }
+}
+
 /**
  * play starts or reuses the playback session with `entry`, from `startAt`
  * seconds when it resumes a recent play. The picture opens on the immersive
@@ -11142,18 +11219,24 @@ let eofHandled = false;
  * the queue; previewing or selecting other files never does. Each item keeps
  * its own account; replacing another account's video asks first.
  */
-export async function play(entry: Entry, queue?: Entry[], startAt = 0): Promise<OpenOutcome> {
+export async function play(entry: Entry, queue?: Entry[], startAt?: number): Promise<OpenOutcome> {
+  resumePromptInPlayer.value = false;
+  const request = beginPlaybackRequest();
   const account = entryAccount(entry);
   const screen = currentId.value;
+  if (nativePlayback) {
+    await nativePlayback;
+    if (request !== playRequest) return "cancelled";
+  }
   if (player.presentation !== "off" && player.owner && player.owner !== account) {
     const owner = player.owner;
     if (!(await askReplace(owner))) return "cancelled";
-    // Opening this video writes where the other one was left; asking first
-    // is how a failure to keep it can be said.
     const saved = await DriveService.SavePlayback().catch(() => null);
     if (saved === null) notify(t("无法保存「{name}」的播放进度", { name: accountName(owner) }), "error");
   }
-  if (!account || currentId.value !== screen || accounts.switching || !accountById(account) || accountById(account)?.needsPassword) return "cancelled";
+  if (request !== playRequest || !account || currentId.value !== screen || accounts.switching || !accountById(account) || accountById(account)?.needsPassword) return "cancelled";
+  const selectedStart = await resolvePlaybackStart(account, entry, request, startAt);
+  if (selectedStart === null || request !== playRequest || currentId.value !== screen || accounts.switching || !accountById(account) || accountById(account)?.needsPassword) return "cancelled";
   // A queue is of one kind: music plays on into music
   // in the same folder, a video into the videos beside it.
   const audio = entry.category === "audio";
@@ -11161,17 +11244,20 @@ export async function play(entry: Entry, queue?: Entry[], startAt = 0): Promise<
   const previous = { owner: player.owner, playlist: player.playlist, index: player.index, source: player.source };
   const previousView = { presentation: player.presentation, returnRoute: player.returnRoute };
   const previousRoute = ui.route;
+  const pendingPlaylist = reactive(list.length ? list : [{ ...entry, account }]);
   const restore = () => {
+    if (player.playlist !== pendingPlaylist) return;
     Object.assign(player, previous, previousView);
     if (ui.route === "player") ui.route = previousRoute;
   };
-  player.playlist = list.length ? list : [{ ...entry, account }];
+  player.playlist = pendingPlaylist;
   player.index = Math.max(0, player.playlist.findIndex((e) => entryKey(e) === entryKey(entry)));
   player.source = playSource(entry);
   if (player.presentation === "off" || player.presentation === "bar") showImmersive();
   // The host reports the stage rectangle on mount, and the native surface
   // has to exist before mpv initialises its video output.
   await nextTick();
+  if (request !== playRequest) { restore(); return "cancelled"; }
   if (currentId.value !== screen || accounts.switching) {
     restore();
     return "cancelled";
@@ -11187,11 +11273,19 @@ export async function play(entry: Entry, queue?: Entry[], startAt = 0): Promise<
     }
   }
 
-  const opened = await run(t("播放"), async () => {
-    if (startAt > 0) await DriveService.ResumeFile(account, entry.id, startAt);
-    else await DriveService.PlayFile(account, entry.id);
-    return true;
-  });
+  if (request !== playRequest || currentId.value !== screen || accounts.switching) { restore(); return "cancelled"; }
+
+  const opened = await trackNativePlayback(run(t("播放"), async () => {
+    const speed = rememberSpeed.value ? savedSpeed.value : 1;
+    if (selectedStart > 0) await DriveService.ResumeFileAtSpeed(account, entry.id, selectedStart, speed);
+    else await DriveService.PlayFileAtSpeed(account, entry.id, speed);
+    return true as const;
+  }));
+  if (request !== playRequest && currentId.value === screen && !accounts.switching) {
+    if (opened && player.playlist === pendingPlaylist) player.owner = account;
+    else if (!opened) restore();
+    return "cancelled";
+  }
   if (!opened) {
     restore();
     return "failed";
@@ -11245,12 +11339,17 @@ export function collapsePlayer() {
 /** stopPlayback is the only action that ends the session. */
 export async function stopPlayback() {
   if (inPlayerWindow) return sendPlayerCommand({ name: "stop", index: 0 });
+  const request = beginPlaybackRequest();
+  if (nativePlayback) {
+    await nativePlayback;
+    if (request !== playRequest) return;
+  }
   // The session is dropped only once mpv has stopped; otherwise the bar
   // would vanish while the sound carried on.
-  const ok = await run(t("停止"), async () => {
+  const ok = await trackNativePlayback(run(t("停止"), async () => {
     await PlayerService.StopPlayback();
     return true;
-  });
+  }));
   if (!ok) return;
   if (player.presentation === "window") await PlayerService.CloseWindow().catch(() => undefined);
   player.presentation = "off";
@@ -11318,6 +11417,7 @@ function playerWindowClosed() {
   if (player.presentation !== "window") return;
   if (restoreOnClose) showImmersive();
   else player.presentation = "bar";
+  resumePromptInPlayer.value = false;
   restoreOnClose = false;
 }
 
@@ -11325,7 +11425,7 @@ function playerWindowClosed() {
 function publishSession() {
   if (player.presentation !== "window") return;
   const owner = accountById(player.owner) ?? { id: "", login: "", label: "", nickname: "", avatar: "", current: false, needsPassword: false, usedAt: "", aiConsent: false, aiContentConsent: false };
-  const session: PlayerSession = { playlist: player.playlist, index: player.index, mode: player.mode, owner, source: player.source };
+  const session: PlayerSession = { playlist: player.playlist, index: player.index, mode: player.mode, owner, source: player.source, resumePrompt: resumePrompt.value, resumePromptInPlayer: resumePromptInPlayer.value };
   void Events.Emit(PlayerSessionEvent, session);
 }
 
@@ -11340,7 +11440,13 @@ function onPlayerCommand(command: PlayerCommand) {
       publishSession();
       break;
     case "playAt":
-      void playAt(command.index);
+      void playAt(command.index, false, true);
+      break;
+    case "next":
+      playNextTrack(true);
+      break;
+    case "previous":
+      playPreviousTrack(true);
       break;
     case "stop":
       void stopPlayback();
@@ -11353,6 +11459,12 @@ function onPlayerCommand(command: PlayerCommand) {
       break;
     case "restore":
       void returnToMain();
+      break;
+    case "resume:resume":
+    case "resume:start":
+    case "resume:retry":
+    case "resume:cancel":
+      if (command.promptId === resumePrompt.value?.id) answerResumePrompt(command.name.slice(7) as ResumeAnswer);
       break;
   }
 }
@@ -11372,7 +11484,7 @@ async function applyRememberedVolume() {
 
 export const nowPlaying = computed<Entry | null>(() => player.playlist[player.index] ?? null);
 
-export async function playAt(index: number) {
+export async function playAt(index: number, automatic = false, fromPlayerWindow = false) {
   if (inPlayerWindow) return sendPlayerCommand({ name: "playAt", index });
   const entry = player.playlist[index];
   if (!entry) return;
@@ -11381,15 +11493,28 @@ export async function playAt(index: number) {
     notify(t("需要重新登录"), "error");
     return;
   }
-  const opened = await run(t("播放"), async () => { await DriveService.PlayFile(owner, entry.id); return true; });
-  if (opened === undefined) return;
+  const request = beginPlaybackRequest(true);
+  resumePromptInPlayer.value = (fromPlayerWindow || automatic) && player.presentation === "window";
+  if (nativePlayback) {
+    await nativePlayback;
+    if (request !== playRequest) return;
+  }
+  const startAt = await resolvePlaybackStart(owner, entry, request, automatic && index === player.index ? 0 : undefined, automatic);
+  if (startAt === null || request !== playRequest || player.playlist[index] !== entry || (accounts.switching && !accounts.keepPlaying) || !accountById(owner) || accountById(owner)?.needsPassword) return;
+  const opened = await trackNativePlayback(run(t("播放"), async () => {
+    const speed = rememberSpeed.value ? savedSpeed.value : 1;
+    if (startAt > 0) await DriveService.ResumeFileAtSpeed(owner, entry.id, startAt, speed);
+    else await DriveService.PlayFileAtSpeed(owner, entry.id, speed);
+    return true as const;
+  }));
+  if (opened === undefined || player.playlist[index] !== entry) return;
   player.index = index;
   player.owner = owner;
   await applyRememberedVolume();
 }
 
-function playNext() {
-  if (player.index + 1 < player.playlist.length) void playAt(player.index + 1);
+function playNext(automatic = false) {
+  if (player.index + 1 < player.playlist.length) void playAt(player.index + 1, automatic);
 }
 
 /** canPlayNextTrack is whether ⏭ leads anywhere: a later entry, or any other one in Shuffle. */
@@ -11398,9 +11523,10 @@ export const canPlayNextTrack = computed(
 );
 
 /** playNextTrack is ⏭ on the music page: the next entry, a random other one in Shuffle. */
-export function playNextTrack() {
-  if (player.mode === "shuffle" && player.playlist.length > 1) void playAt(pickShuffle(player.playlist.length, player.index));
-  else playNext();
+export function playNextTrack(fromPlayerWindow = false) {
+  if (inPlayerWindow) return sendPlayerCommand({ name: "next", index: 0 });
+  if (player.mode === "shuffle" && player.playlist.length > 1) void playAt(pickShuffle(player.playlist.length, player.index), false, fromPlayerWindow);
+  else if (player.index + 1 < player.playlist.length) void playAt(player.index + 1, false, fromPlayerWindow);
 }
 
 /**
@@ -11408,9 +11534,10 @@ export function playNextTrack() {
  * the start of this one when it has played a few seconds or is the first,
  * else the entry before.
  */
-export function playPreviousTrack() {
+export function playPreviousTrack(fromPlayerWindow = false) {
+  if (inPlayerWindow) return sendPlayerCommand({ name: "previous", index: 0 });
   if (player.state.position > 3 || player.index === 0) void playerCommands.seekTo(0);
-  else void playAt(player.index - 1);
+  else void playAt(player.index - 1, false, fromPlayerWindow);
 }
 
 /** audioDetails reads the playing music file's own tags and cover (null when it cannot be read). */
@@ -11444,18 +11571,26 @@ function advanceAfterEnd() {
   }
   switch (player.mode) {
     case "sequential":
-      playNext();
+      playNext(true);
       break;
     case "one":
-      void playAt(player.index);
+      void playAt(player.index, true);
       break;
     case "shuffle":
-      if (player.playlist.length > 1) void playAt(pickShuffle(player.playlist.length, player.index));
+      if (player.playlist.length > 1) void playAt(pickShuffle(player.playlist.length, player.index), true);
       break;
     case "stop":
       break;
   }
 }
+
+watch([currentId, () => accounts.switching], () => {
+  if (!inPlayerWindow && (!playbackRequestFromQueue || !accounts.keepPlaying)) beginPlaybackRequest();
+}, { flush: "sync" });
+
+watch(appLocked, (locked) => {
+  if (locked && !inPlayerWindow) beginPlaybackRequest();
+}, { flush: "sync" });
 
 export function setPlayMode(mode: PlayMode) {
   if (inPlayerWindow) return sendPlayerCommand({ name: "mode", index: 0, mode });
@@ -11492,7 +11627,10 @@ export const playerCommands = {
     return run(t("音量"), () => PlayerService.SetVolume(v));
   },
   mute: (on: boolean) => run(t("静音"), () => PlayerService.SetMuted(on)),
-  speed: (v: number) => run(t("倍速"), () => PlayerService.SetSpeed(v)),
+  speed: (v: number) => run(t("倍速"), async () => {
+    await PlayerService.SetSpeed(v);
+    recordSpeed(v);
+  }),
   /** quality saves the rendition preference and applies it from the same position. */
   quality: (choice: string) => run(t("切换清晰度"), () => DriveService.SetPlaybackQuality(choice)),
   /** AI subtitles use an empty language for the original speech. Return success for track switching. */
@@ -11672,7 +11810,7 @@ export async function bootstrap() {
       task.processed = Math.max(task.processed, Math.min(p.done, task.items.length));
     });
     watch(
-      [() => player.playlist, () => player.index, () => player.mode, () => player.presentation, () => playingOwner.value, () => player.source],
+      [() => player.playlist, () => player.index, () => player.mode, () => player.presentation, () => playingOwner.value, () => player.source, resumePrompt, resumePromptInPlayer],
       () => publishSession(),
     );
     // The window came back from the menu bar, desktop edge dock (or the Dock), maybe with something to show.
@@ -11773,6 +11911,8 @@ export async function bootstrapPlayerWindow() {
     player.index = event.data.index;
     player.mode = event.data.mode as PlayMode;
     player.source = event.data.source;
+    resumePrompt.value = event.data.resumePrompt;
+    resumePromptInPlayer.value = event.data.resumePromptInPlayer;
     player.ownerInfo = event.data.owner?.id ? event.data.owner : null;
     received?.();
   });

@@ -820,12 +820,29 @@ export function PlayFile(account: string, fileID: string): $CancellablePromise<s
 }
 
 /**
+ * PlayFileAtSpeed opens a file at speed without changing the outgoing file's
+ * speed while its links are being resolved.
+ */
+export function PlayFileAtSpeed(account: string, fileID: string, speed: number): $CancellablePromise<string> {
+    return $Call.ByID(1147105659, account, fileID, speed);
+}
+
+/**
  * PlayHistoryPage reads one cloud page for an explicit account and merges the
  * latest local records. Cloud errors are returned so callers can keep their
  * local snapshot visible while reporting a background sync failure.
  */
 export function PlayHistoryPage(account: string, pageToken: string): $CancellablePromise<$models.PlayHistoryPage> {
     return $Call.ByID(3374326718, account, pageToken);
+}
+
+/**
+ * PlaybackPosition returns the latest known play for an explicit account and
+ * file, including finished plays. Cloud history is bounded to historyPages;
+ * a cloud error or incomplete scan is returned rather than mistaking history for none.
+ */
+export function PlaybackPosition(account: string, fileID: string): $CancellablePromise<$models.RecentPlay | null> {
+    return $Call.ByID(3365048511, account, fileID);
 }
 
 /**
@@ -1114,6 +1131,13 @@ export function ResumeDownload(account: string, id: string): $CancellablePromise
  */
 export function ResumeFile(account: string, fileID: string, position: number): $CancellablePromise<string> {
     return $Call.ByID(1429831228, account, fileID, position);
+}
+
+/**
+ * ResumeFileAtSpeed opens a file at position and speed.
+ */
+export function ResumeFileAtSpeed(account: string, fileID: string, position: number, speed: number): $CancellablePromise<string> {
+    return $Call.ByID(2639090900, account, fileID, position, speed);
 }
 
 /**

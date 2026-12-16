@@ -635,6 +635,207 @@ func TestPlayHistoryPageCarriesUnavailableFilesAcrossPages(t *testing.T) {
 	}
 }
 
+func TestPlaybackPositionMergeAndAccounts(t *testing.T) {
+	var requests atomic.Int32
+	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if authAndTokenRoutes(w, r) {
+			return
+		}
+		requests.Add(1)
+		if r.URL.Query().Get("page_token") == "" {
+			io.WriteString(w, `{"events":[`+playEvent("other", "2026-10-24T08:00:00Z", 5, 100, liveRef("other"))+`],"next_page_token":"p2"}`)
+			return
+		}
+		io.WriteString(w, `{"events":[`+playEvent("same", "2026-10-22T08:00:00Z", 40, 100, liveRef("same"))+`],"next_page_token":"p3"}`)
+	})
+	owner, _ := svc.active()
+	if err := owner.playLog().opened(playRecord{FileID: "same", Position: 60, Duration: 100, PlayedAt: "2026-10-23T08:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	other := seedSession(t, svc, "other@example.com")
+	if err := other.playLog().opened(playRecord{FileID: "same", Position: 10, Duration: 100, PlayedAt: "2026-10-21T08:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.PlaybackPosition(owner.key, "same")
+	if err != nil || got == nil || got.Position != 60 || !got.Local || !got.Available || requests.Load() != 2 {
+		t.Fatalf("owner = %+v, %v, requests %d", got, err, requests.Load())
+	}
+	got, err = svc.PlaybackPosition(other.key, "same")
+	if err != nil || got == nil || got.Position != 40 || !got.Local {
+		t.Fatalf("other = %+v, %v", got, err)
+	}
+	for _, account := range []string{"", "missing"} {
+		if _, err := svc.PlaybackPosition(account, "same"); !errors.Is(err, errNoSuchAccount) {
+			t.Errorf("account %q: %v", account, err)
+		}
+	}
+}
+
+func TestPlaybackPositionNoRecordClearAndLive(t *testing.T) {
+	events := `{"events":[` + playEvent("same", "2026-10-22T08:00:00Z", 30, 100, liveRef("same")) + `]}`
+	svc := playsService(t, events, 0)
+	owner, _ := svc.active()
+	if got, err := svc.PlaybackPosition(owner.key, "missing"); err != nil || got != nil {
+		t.Fatalf("missing = %+v, %v", got, err)
+	}
+	if err := owner.playLog().opened(playRecord{FileID: "same", Position: 50, Duration: 100, PlayedAt: "2026-10-23T08:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	svc.player = &PlayerService{track: playTrack{account: owner.key, fileID: "same", position: 57, duration: 100, valid: true}}
+	got, err := svc.PlaybackPosition(owner.key, "same")
+	if err != nil || got == nil || got.Position != 57 {
+		t.Fatalf("live = %+v, %v", got, err)
+	}
+	svc.player.track.account = "another-account"
+	got, err = svc.PlaybackPosition(owner.key, "same")
+	if err != nil || got == nil || got.Position != 50 {
+		t.Fatalf("foreign live = %+v, %v", got, err)
+	}
+	if err := owner.playLog().clear(time.Date(2026, 10, 22, 8, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	svc.player.track.account = owner.key
+	if got, err := svc.PlaybackPosition(owner.key, "same"); err != nil || got != nil {
+		t.Fatalf("cleared = %+v, %v", got, err)
+	}
+}
+
+func TestPlaybackPositionCloudFailureOnLaterPage(t *testing.T) {
+	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if authAndTokenRoutes(w, r) {
+			return
+		}
+		if r.URL.Query().Get("page_token") == "" {
+			io.WriteString(w, `{"events":[`+playEvent("other", "2026-10-24T08:00:00Z", 5, 100, liveRef("other"))+`],"next_page_token":"p2"}`)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"error":"permission_denied","error_code":10}`)
+	})
+	owner, _ := svc.active()
+	if err := owner.playLog().opened(playRecord{FileID: "same", Position: 30}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.PlaybackPosition(owner.key, "same"); err == nil || got != nil {
+		t.Fatalf("cloud failure = %+v, %v", got, err)
+	}
+}
+
+func TestPlaybackPositionHistoryBoundAndFirstPageFailure(t *testing.T) {
+	var requests atomic.Int32
+	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if authAndTokenRoutes(w, r) {
+			return
+		}
+		n := requests.Add(1)
+		io.WriteString(w, fmt.Sprintf(`{"events":[%s],"next_page_token":"p%d"}`,
+			playEvent("other", "2026-10-24T08:00:00Z", 5, 100, liveRef("other")), n))
+	})
+	owner, _ := svc.active()
+	if got, err := svc.PlaybackPosition(owner.key, "missing"); err == nil || got != nil || requests.Load() != historyPages {
+		t.Fatalf("bounded lookup = %+v, %v, requests %d; want incomplete-history error", got, err, requests.Load())
+	}
+	failing := playsService(t, "", http.StatusForbidden)
+	if got, err := failing.PlaybackPosition(failing.Status().AccountID, "missing"); err == nil || got != nil {
+		t.Fatalf("first-page failure = %+v, %v", got, err)
+	}
+}
+
+func TestPlaybackPositionStopsAtClearCutoff(t *testing.T) {
+	var requests atomic.Int32
+	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if authAndTokenRoutes(w, r) {
+			return
+		}
+		n := requests.Add(1)
+		at := "2026-10-24T08:00:00Z"
+		if n >= 2 {
+			at = "2026-10-23T08:00:00Z"
+		}
+		io.WriteString(w, fmt.Sprintf(`{"events":[%s],"next_page_token":"p%d"}`,
+			playEvent("other", at, 5, 100, liveRef("other")), n))
+	})
+	owner, _ := svc.active()
+	if err := owner.playLog().clear(time.Date(2026, 10, 23, 8, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.playLog().opened(playRecord{FileID: "same", Position: 60, Duration: 100, PlayedAt: "2026-10-24T09:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.PlaybackPosition(owner.key, "same")
+	if err != nil || got == nil || got.Position != 60 || !got.Local || requests.Load() != 2 {
+		t.Fatalf("cleared history = %+v, %v, requests %d", got, err, requests.Load())
+	}
+}
+
+func TestPlaybackPositionIncompleteAfterClear(t *testing.T) {
+	var requests atomic.Int32
+	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if authAndTokenRoutes(w, r) {
+			return
+		}
+		n := requests.Add(1)
+		io.WriteString(w, fmt.Sprintf(`{"events":[%s],"next_page_token":"p%d"}`,
+			playEvent("other", "2026-10-24T08:00:00Z", 5, 100, liveRef("other")), n))
+	})
+	owner, _ := svc.active()
+	if err := owner.playLog().clear(time.Date(2026, 10, 23, 8, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.PlaybackPosition(owner.key, "missing"); err == nil || got != nil || requests.Load() != historyPages {
+		t.Fatalf("incomplete after clear = %+v, %v, requests %d", got, err, requests.Load())
+	}
+}
+
+func TestPlaybackPositionHonorsClearDuringCloudRequest(t *testing.T) {
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	defer close(release)
+	var requests atomic.Int32
+	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if authAndTokenRoutes(w, r) {
+			return
+		}
+		requests.Add(1)
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		io.WriteString(w, `{"events":[`+playEvent("other", "2026-10-23T08:00:00Z", 5, 100, liveRef("other"))+`],"next_page_token":"p2"}`)
+	})
+	owner, _ := svc.active()
+	type result struct {
+		play *RecentPlay
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		play, err := svc.PlaybackPosition(owner.key, "same")
+		done <- result{play, err}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("history request did not start")
+	}
+	if err := owner.playLog().clear(time.Date(2026, 10, 24, 8, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.playLog().opened(playRecord{FileID: "same", Position: 60, Duration: 100, PlayedAt: "2026-10-25T08:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	release <- struct{}{}
+	select {
+	case got := <-done:
+		if got.err != nil || got.play == nil || got.play.Position != 60 || !got.play.Local || requests.Load() != 1 {
+			t.Fatalf("in-flight clear = %+v, %v, requests %d", got.play, got.err, requests.Load())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("playback lookup did not return")
+	}
+}
+
 func playIDs(plays []RecentPlay) []string {
 	ids := make([]string, len(plays))
 	for i, p := range plays {

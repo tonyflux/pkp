@@ -17,7 +17,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => ({
   DriveService: new Proxy({}, {
     get: (_target, name) =>
       name === "ListAllAccounts" ? backend.list
-        : name === "PlayFile" ? backend.play
+        : name === "PlayFileAtSpeed" ? backend.play
           : name === "SavePlayback" ? backend.save
             : name === "Accounts" ? backend.accounts
               : name === "Status" ? backend.status
@@ -76,9 +76,9 @@ describe("all-accounts files", () => {
     expect(entryKey(a)).not.toBe(entryKey(b));
     expect(host.querySelectorAll(".card")).toHaveLength(2);
     expect(await play(a, [a, b])).toBe("opened");
-    expect(backend.play).toHaveBeenLastCalledWith("a", "same-id");
+    expect(backend.play).toHaveBeenLastCalledWith("a", "same-id", 1);
     await playAt(1);
-    expect(backend.play).toHaveBeenLastCalledWith("b", "same-id");
+    expect(backend.play).toHaveBeenLastCalledWith("b", "same-id", 1);
     expect(player.owner).toBe("b");
     expect(drive.status?.accountId).toBe("a");
   });
@@ -177,6 +177,8 @@ describe("all-accounts files", () => {
     let resolvePlay!: (value: string) => void;
     backend.play.mockImplementationOnce(() => new Promise((done) => { resolvePlay = done; }));
     const pending = play(a, [a]);
+    await nextTick();
+    await nextTick();
     await nextTick();
     expect(ui.route).toBe("player");
     expect(player.presentation).toBe("immersive");

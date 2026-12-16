@@ -7,7 +7,8 @@ import PlayerView from "./components/PlayerView.vue";
 import MusicPlayer from "./components/MusicPlayer.vue";
 import { PlayerService } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import LockScreen from "./components/LockScreen.vue";
-import { appLocked, bootstrapPlayerWindow, dismiss, nowPlaying, returnToMain, ui, useTelemetryActivity, watchAppLock } from "./store";
+import PlaybackResumePrompt from "./components/PlaybackResumePrompt.vue";
+import { appLocked, bootstrapPlayerWindow, dismiss, nowPlaying, resumePromptInPlayer, returnToMain, ui, useTelemetryActivity, watchAppLock } from "./store";
 import { t } from "./i18n";
 
 const ready = ref(false);
@@ -72,6 +73,7 @@ onMounted(async () => {
       @click="dismiss"
     >{{ ui.message }}</button>
   </main>
+  <PlaybackResumePrompt v-if="!appLocked && resumePromptInPlayer" />
 
   <!-- App Lock: the picture is paused under it, the controls and the title gone. -->
   <LockScreen v-if="appLocked" />

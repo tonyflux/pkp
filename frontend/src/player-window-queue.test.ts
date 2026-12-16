@@ -13,10 +13,17 @@ it("sends a queue selection to the main player window without calling the drive"
   const events: typeof Events = Reflect.get(runtime, "Events");
   const emit = vi.spyOn(events, "Emit");
   // The store reads location at module load, so simulate a separate window before importing it.
-  const { player, playAt } = await import("./store");
+  const { player, playAt, playNextTrack, playPreviousTrack, resumePrompt, answerResumePrompt } = await import("./store");
   player.playlist = [{ id: "second", name: "second.mp4", category: "video" } as Entry];
   player.index = 0;
   await playAt(0);
   expect(emit).toHaveBeenCalledWith("player:command", { name: "playAt", index: 0 });
   expect(emit).toHaveBeenCalledTimes(1);
+  playNextTrack();
+  playPreviousTrack();
+  expect(emit).toHaveBeenCalledWith("player:command", { name: "next", index: 0 });
+  expect(emit).toHaveBeenCalledWith("player:command", { name: "previous", index: 0 });
+  resumePrompt.value = { id: 12, name: "second.mp4", position: 42, error: false };
+  answerResumePrompt("resume");
+  expect(emit).toHaveBeenCalledWith("player:command", { name: "resume:resume", index: 0, promptId: 12 });
 });

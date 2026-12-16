@@ -44,12 +44,13 @@ import ConnectivityNotice from "./components/ConnectivityNotice.vue";
 import UpdateSettings from "./components/UpdateSettings.vue";
 import PrivacySettings from "./components/PrivacySettings.vue";
 import UpdateNotice from "./components/UpdateNotice.vue";
+import PlaybackResumePrompt from "./components/PlaybackResumePrompt.vue";
 import { watchUpdates } from "./updatestore";
 import { watchConnectivity } from "./connectivity";
 import { WORKSPACE_QUERY, onMac, onWindows, useMedia } from "./dom";
 import { t } from "./i18n";
 import { installShortcuts } from "./shortcuts";
-import { accounts, appLocked, assistant, bootstrap, drive, notify, nowPlaying, openSettings, player, settingsFocus, telemetry, ui, useTelemetryActivity, videoWorksShown, watchAppLock } from "./store";
+import { accounts, appLocked, assistant, bootstrap, drive, notify, nowPlaying, openSettings, player, resumePromptInPlayer, settingsFocus, telemetry, ui, useTelemetryActivity, videoWorksShown, watchAppLock } from "./store";
 import AssistantConfirmSheet from "./components/AssistantConfirmSheet.vue";
 import AssistantConnectSheet from "./components/AssistantConnectSheet.vue";
 import AssistantConsentSheet from "./components/AssistantConsentSheet.vue";
@@ -248,6 +249,7 @@ onMounted(() => {
     <AppLockPasswordSheet />
     <!-- Last: its questions come up over any of these sheets. -->
     <AccountDialogs />
+    <PlaybackResumePrompt v-if="!resumePromptInPlayer && !appLocked" />
   </div>
   <AppLockPasswordSheet v-if="!signedIn" />
   <TelemetryNoticeSheet v-if="showTelemetryNotice" />

@@ -1,6 +1,13 @@
 import type { Messages } from "./types";
 
 export default {
+  "快进 / 后退间隔": { tw: "快轉 / 倒退間隔", en: "Seek interval", ja: "早送り / 巻き戻しの間隔", ko: "앞으로 / 뒤로 이동 간격" },
+  "设置播放器按钮和方向键每次跳转的秒数（1–999 秒，默认 15 秒）。": {
+    tw: "設定播放器按鈕和方向鍵每次跳轉的秒數（1–999 秒，預設 15 秒）。",
+    en: "Seconds skipped by player buttons and arrow keys (1–999 seconds; default 15).",
+    ja: "プレーヤーのボタンと矢印キーで移動する秒数（1～999 秒、初期値 15 秒）。",
+    ko: "플레이어 버튼과 방향키로 이동할 시간(1–999초, 기본값 15초).",
+  },
   "开始测试": { tw: "開始測試", en: "Start test", ja: "テスト開始", ko: "테스트 시작" },
   "无法连接": { tw: "無法連線", en: "Unreachable", ja: "接続不可", ko: "연결 불가" },
   "连通性测试": { tw: "連通性測試", en: "Connectivity test", ja: "接続テスト", ko: "연결 테스트" },
@@ -1006,7 +1013,7 @@ export default {
   "放大 / 缩小": { tw: "放大 / 縮小", en: "Zoom in / out", ja: "拡大 / 縮小", ko: "확대 / 축소" },
   关闭预览: { tw: "關閉預覽", en: "Close preview", ja: "プレビューを閉じる", ko: "미리보기 닫기" },
   "播放 / 暂停": { tw: "播放 / 暫停", en: "Play / Pause", ja: "再生 / 一時停止", ko: "재생 / 일시정지" },
-  "后退 / 前进 15 秒": { tw: "倒退 / 快轉 15 秒", en: "Back / forward 15 seconds", ja: "15 秒戻る / 進む", ko: "15초 뒤로 / 앞으로" },
+  "后退 / 前进 {n} 秒": { tw: "倒退 / 快轉 {n} 秒", en: (p) => `Back / forward ${p.n} ${p.n === "1" ? "second" : "seconds"}`, ja: "{n} 秒戻る / 進む", ko: "{n}초 뒤로 / 앞으로" },
   "调高 / 调低音量": { tw: "調高 / 調低音量", en: "Volume up / down", ja: "音量を上げる / 下げる", ko: "볼륨 높이기 / 낮추기" },
   截图: { tw: "截圖", en: "Screenshot", ja: "スクリーンショット", ko: "스크린샷" },
 } satisfies Messages;

@@ -9,10 +9,13 @@
 // shown. No lyrics, spectrum or anything else made up.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import AccountIdentity from "./AccountIdentity.vue";
+import DockMenu from "./DockMenu.vue";
 import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
 import RangeSlider from "./RangeSlider.vue";
 import SelectMenu from "./SelectMenu.vue";
+import SeekSettings from "./SeekSettings.vue";
+import SpeedOptions from "./SpeedOptions.vue";
 import { Window } from "@wailsio/runtime";
 import Thumb from "./Thumb.vue";
 import { bytes, clock } from "../format";
@@ -46,6 +49,7 @@ import { t, N_, i18n } from "../i18n";
 
 defineProps<{ windowed?: boolean }>();
 const { scrubEl, scrub, state, position, progress } = useTransport();
+const speedOpen = ref(false);
 
 const entry = computed(() => nowPlaying.value);
 const count = computed(() => player.playlist.length);
@@ -211,7 +215,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
     </header>
 
     <main class="layout">
-      <section class="listening" :class="{ art: !!cover }" :style="artStyle">
+      <section class="listening" :class="{ art: !!cover, 'speed-open': speedOpen }" :style="artStyle">
         <div class="intro">
           <!-- The English eyebrow carries its gloss in the reader's language;
                in English it would only repeat itself. -->
@@ -297,13 +301,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 
           <div class="control-row">
             <div class="transport">
-              <button class="skip" :title="t('上一首')" :aria-label="t('上一首')" :disabled="!hasDuration && player.index === 0" @click="playPreviousTrack">
+              <button class="skip" :title="t('上一首')" :aria-label="t('上一首')" :disabled="!hasDuration && player.index === 0" @click="playPreviousTrack()">
                 <Icon name="skipPrevious" :size="20" filled />
               </button>
               <button class="play" :title="state.paused ? t('播放') : t('暂停')" :aria-label="state.paused ? t('播放') : t('暂停')" @click="playerCommands.toggle()">
                 <Icon :name="state.paused ? 'play' : 'pause'" :size="23" filled />
               </button>
-              <button class="skip" :title="t('下一首')" :aria-label="t('下一首')" :disabled="!canPlayNextTrack" @click="playNextTrack">
+              <button class="skip" :title="t('下一首')" :aria-label="t('下一首')" :disabled="!canPlayNextTrack" @click="playNextTrack()">
                 <Icon name="skipNext" :size="20" filled />
               </button>
             </div>
@@ -313,6 +317,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
               {{ caption }}
               <span v-if="sounding" class="wave" aria-hidden="true"><i /><i /><i /><i /></span>
             </span>
+            <SeekSettings />
+            <DockMenu v-model:open="speedOpen" class="speed" icon="gauge" :value="`${state.speed}×`" :title="t('倍速：{speed}', { speed: `${state.speed}×` })">
+              <template #default="{ close }">
+                <SpeedOptions compact @done="close" @close="close" />
+              </template>
+            </DockMenu>
 
             <div class="volume">
               <button class="skip" :title="state.muted ? t('取消静音') : t('静音')" @click="toggleMute">
@@ -538,6 +548,11 @@ button {
   overflow: hidden;
   border: 1px solid var(--line);
   background: #262628;
+}
+
+.listening.speed-open {
+  overflow: visible;
+  z-index: 3;
 }
 
 /* Keep the blurred backdrop unscaled: transforms enlarge the scrollable area in WebKit. */
@@ -858,10 +873,18 @@ h1 {
   padding-top: 14px;
 }
 
+.control-row > :deep(.speed) {
+  flex: none;
+}
+
 .transport {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.control-row > :deep(.seek-settings) {
+  margin-left: auto;
 }
 
 .skip {
@@ -1304,6 +1327,11 @@ h1 {
   .caption {
     display: none;
   }
+
+  .control-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
 }
 
 
@@ -1420,13 +1448,13 @@ h1 {
 
 .windowed .control-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: auto auto minmax(0, 1fr) minmax(32px, 104px);
   gap: 8px;
   padding-top: 4px;
 }
 
 .windowed .transport {
-  grid-column: 2;
+  grid-column: 3;
   grid-row: 1;
   gap: 10px;
 }
@@ -1445,23 +1473,74 @@ h1 {
 }
 
 .windowed .caption {
-  display: flex;
-  grid-column: 1;
-  grid-row: 1;
-  gap: 6px;
-  font-size: 11px;
-}
-
-.windowed .caption .wave {
   display: none;
 }
 
+.windowed .control-row > :deep(.seek-settings) {
+  grid-column: 1;
+  grid-row: 1;
+  margin-left: 0;
+  justify-self: start;
+  z-index: 2;
+}
+
+.windowed .control-row > :deep(.seek-settings .panel) {
+  left: 0;
+  right: auto;
+}
+
+.windowed .control-row > :deep(.speed) {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.windowed .control-row > :deep(.speed .entry) {
+  gap: 4px;
+  padding: 0 6px;
+}
+
+.windowed .speed :deep(.popover) {
+  bottom: calc(100% + 8px);
+  left: 0;
+  right: auto;
+  max-width: calc(100cqw - 48px);
+}
+
+.windowed .speed-options :deep(header) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .windowed .volume {
-  grid-column: 3;
+  grid-column: 4;
   grid-row: 1;
   width: 104px;
   max-width: 100%;
   justify-self: end;
+}
+
+@container music (max-width: 420px) {
+  .windowed .volume :deep(.rslider) {
+    display: none;
+  }
+
+  .windowed .control-row > :deep(.speed .entry) {
+    width: 40px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .windowed .control-row > :deep(.speed .entry b) { display: none; }
+
+  .windowed .volume {
+    width: auto;
+  }
 }
 
 .windowed .queue {

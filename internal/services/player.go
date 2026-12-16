@@ -199,6 +199,8 @@ type PlayerService struct {
 	// switch, the way back from a failed one — so none of them replaces a
 	// file another has just started.
 	loadMu sync.Mutex
+	// speedGen counts successful explicit speed changes, under loadMu.
+	speedGen uint64
 
 	mu            sync.Mutex
 	state         PlayerState
@@ -538,13 +540,13 @@ func (p *PlayerService) MpvVersion() (string, error) {
 // sent upstream on every request — that is where credentials, User-Agent and
 // Referer belong. The returned string is the local URL mpv was given.
 func (p *PlayerService) Open(rawURL string, headers map[string]string) (string, error) {
-	return p.openVideo("", "", rawURL, headers, QualityState{}, 0)
+	return p.openVideo("", "", rawURL, headers, QualityState{}, 0, nil, 0)
 }
 
 // openVideo is Open for a drive file of account: fileID and its renditions
 // are what later quality switches work from. start > 0 opens it that many
 // seconds in.
-func (p *PlayerService) openVideo(account, fileID, rawURL string, headers map[string]string, quality QualityState, start float64) (string, error) {
+func (p *PlayerService) openVideo(account, fileID, rawURL string, headers map[string]string, quality QualityState, start float64, speed *float64, speedGen uint64) (string, error) {
 	if strings.TrimSpace(rawURL) == "" {
 		return "", i18n.New("没有可播放的地址")
 	}
@@ -575,6 +577,25 @@ func (p *PlayerService) openVideo(account, fileID, rawURL string, headers map[st
 	// its generation are in place.
 	p.loadMu.Lock()
 	defer p.loadMu.Unlock()
+	if speed != nil && speedGen != p.speedGen {
+		speed = nil
+	}
+	var previousSpeed float64
+	if speed != nil {
+		if err := p.mpv.GetProperty(ctx, "speed", &previousSpeed); err != nil {
+			p.stream.Unpublish(handle.ID)
+			p.setLoading(false)
+			return "", err
+		}
+	}
+	if speed != nil {
+		if err := p.mpv.SetProperty(ctx, "speed", *speed); err != nil {
+			restoreErr := p.mpv.SetProperty(ctx, "speed", previousSpeed)
+			p.stream.Unpublish(handle.ID)
+			p.setLoading(false)
+			return "", errors.Join(err, restoreErr)
+		}
+	}
 	p.mu.Lock()
 	p.gen++
 	p.fileID, p.account = "", ""
@@ -587,6 +608,9 @@ func (p *PlayerService) openVideo(account, fileID, rawURL string, headers map[st
 	p.reportPlayback(outAccount, outID, outPos, outDur, outOK)
 	p.resetShifts(ctx)
 	if err := p.load(ctx, handle.URL, start); err != nil {
+		if speed != nil {
+			err = errors.Join(err, p.mpv.SetProperty(ctx, "speed", previousSpeed))
+		}
 		p.stream.Unpublish(handle.ID)
 		p.setLoading(false)
 		return "", err
@@ -792,12 +816,18 @@ func (p *PlayerService) SetMuted(muted bool) error {
 
 // SetSpeed sets the playback rate, 1 being normal.
 func (p *PlayerService) SetSpeed(speed float64) error {
-	if speed <= 0 {
+	if !(speed > 0) {
 		return i18n.New("播放速度必须大于 0")
 	}
-	return p.withContext(func(ctx context.Context) error {
+	p.loadMu.Lock()
+	defer p.loadMu.Unlock()
+	err := p.withContext(func(ctx context.Context) error {
 		return p.mpv.SetProperty(ctx, "speed", speed)
 	})
+	if err == nil {
+		p.speedGen++
+	}
+	return err
 }
 
 // StopPlayback unloads the current file and revokes its proxy handle.

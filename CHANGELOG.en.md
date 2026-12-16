@@ -2,7 +2,10 @@
 
 [简体中文](CHANGELOG.md) · English
 
-## Unreleased
+## 1.0.6 · 2026-12-17
+
+- Customize the seek interval, remember playback speed and choose a resume policy in playback settings; the music player also offers speed controls.
+- Fix playback state and speed races when switching files, detached-window resume prompts, dialog shortcuts, cross-account queue playback and progress lookup after clearing history.
 
 ## 1.0.5 · 2026-12-14
 

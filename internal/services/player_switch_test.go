@@ -150,6 +150,113 @@ func landedNear(t *testing.T, p *PlayerService, want float64) {
 	}
 }
 
+func TestPlayFileAtSpeed(t *testing.T) {
+	clip, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media, _ := serveClip(t, clip)
+	d, p := playingDrive(t, func() string { return videoJSON(media.URL+"/origin", media.URL+"/t480") })
+	if _, err := d.PlayFileAtSpeed("", "f1", 1.5); err != nil {
+		t.Fatal(err)
+	}
+	getSpeed := func() float64 {
+		t.Helper()
+		var speed float64
+		if err := p.mpv.GetProperty(context.Background(), "speed", &speed); err != nil {
+			t.Fatal(err)
+		}
+		return speed
+	}
+	if got := getSpeed(); got != 1.5 {
+		t.Fatalf("speed = %v, want 1.5", got)
+	}
+	if _, err := d.ResumeFileAtSpeed("", "f1", 1, 0.75); err != nil {
+		t.Fatal(err)
+	}
+	if got := getSpeed(); got != 0.75 {
+		t.Fatalf("resumed speed = %v, want 0.75", got)
+	}
+	for _, speed := range []float64{0, -1, math.NaN(), 1000} {
+		if _, err := d.PlayFileAtSpeed("", "f1", speed); err == nil {
+			t.Errorf("speed %v accepted", speed)
+		}
+		if got := getSpeed(); got != 0.75 {
+			t.Errorf("speed after rejected %v = %v, want 0.75", speed, got)
+		}
+	}
+	if _, err := d.PlayFile("", "f1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := getSpeed(); got != 0.75 {
+		t.Fatalf("legacy playback speed = %v, want 0.75", got)
+	}
+}
+
+func TestPlayFileAtSpeedDuringLinkLookup(t *testing.T) {
+	clip, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media, _ := serveClip(t, clip)
+	for _, tc := range []struct {
+		name   string
+		resume bool
+		change float64
+		want   float64
+	}{
+		{"play reset", false, 0, 1},
+		{"play changed", false, 1.75, 1.75},
+		{"resume remembered", true, 0, 1.5},
+		{"resume changed", true, 1.75, 1.75},
+		{"failed change", false, 1000, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			d, p := playingDrive(t, func() string {
+				close(entered)
+				<-release
+				return videoJSON(media.URL+"/origin", media.URL+"/t480")
+			})
+			defer unblock()
+			if err := p.SetSpeed(1.25); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				if tc.resume {
+					_, err = d.ResumeFileAtSpeed("", "f1", 1, 1.5)
+				} else {
+					_, err = d.PlayFileAtSpeed("", "f1", 1)
+				}
+				done <- err
+			}()
+			<-entered
+			if tc.change != 0 {
+				err := p.SetSpeed(tc.change)
+				if (err != nil) != (tc.change == 1000) {
+					t.Fatalf("SetSpeed(%v): %v", tc.change, err)
+				}
+			}
+			unblock()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			var got float64
+			if err := p.mpv.GetProperty(context.Background(), "speed", &got); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("speed = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // Switching renditions is a reload, but nothing on screen may say so: the
 // position and duration hold, a paused video stays paused where it was, and
 // the choice outlives the video — the next one starts in it.

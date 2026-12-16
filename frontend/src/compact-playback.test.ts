@@ -11,6 +11,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", async (importOr
 
 import CompactPlaybackBar from "./components/CompactPlaybackBar.vue";
 import { accounts, drive, player, ui } from "./store";
+import { setSeekInterval } from "./seek";
 
 let app: App;
 let host: HTMLElement;
@@ -18,6 +19,7 @@ let host: HTMLElement;
 beforeEach(async () => {
   backend.toggle.mockResolvedValue(undefined);
   backend.seek.mockResolvedValue(undefined);
+  setSeekInterval(15);
   accounts.list = [
     { id: "a", label: "Tony", login: "first@example.com" },
     { id: "b", label: "Tony", login: "second@example.com" },
@@ -44,6 +46,7 @@ afterEach(() => {
   player.playlist = [];
   accounts.list = [];
   drive.status = null;
+  setSeekInterval(15);
 });
 
 describe("collapsed playback bar", () => {
@@ -58,9 +61,22 @@ describe("collapsed playback bar", () => {
     host.querySelector('[role="slider"]')!.dispatchEvent(key);
     await nextTick();
     expect(backend.toggle).toHaveBeenCalledOnce();
-    expect(backend.seek).toHaveBeenCalledWith(8);
+    expect(backend.seek).toHaveBeenCalledWith(18);
     expect(key.defaultPrevented).toBe(true);
-    expect(host.querySelector('[role="slider"]')!.getAttribute("aria-valuenow")).toBe("8");
+    expect(host.querySelector('[role="slider"]')!.getAttribute("aria-valuenow")).toBe("18");
+  });
+
+  it("applies the selected interval to the timeline and clamps at the ends", async () => {
+    setSeekInterval(5);
+    const slider = host.querySelector('[role="slider"]')!;
+    slider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+    expect(backend.seek).toHaveBeenLastCalledWith(0);
+    slider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    expect(backend.seek).toHaveBeenLastCalledWith(5);
+    player.state = { ...player.state, position: 118 };
+    await nextTick();
+    slider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    expect(backend.seek).toHaveBeenLastCalledWith(120);
   });
 
   it("keeps the paused state and owner visible while the player is in a separate window", async () => {

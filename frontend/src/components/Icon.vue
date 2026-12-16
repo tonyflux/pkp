@@ -3,7 +3,7 @@ import { computed } from "vue";
 
 // One thin line system at a single stroke weight. No emoji:
 // they render differently per platform and carry no accessible name.
-// Settings and seek arrows are adapted from Lucide 0.468.0; see THIRD_PARTY_LICENSES.
+// Settings and playback arrows are adapted from Lucide 0.468.0; see THIRD_PARTY_LICENSES.
 const paths: Record<string, string> = {
   folder: "M3 7.5A2.5 2.5 0 0 1 5.5 5h3.2a2 2 0 0 1 1.5.7l1 1.2h7.3A2.5 2.5 0 0 1 21 9.4v7.1A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z",
   file: "M14 3H7.5A2.5 2.5 0 0 0 5 5.5v13A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V8zM14 3v5h5",
@@ -42,9 +42,8 @@ const paths: Record<string, string> = {
   user: "M12 12.5a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20.3a7.6 7.6 0 0 1 15 0",
   volume: "M11 5.5L6.8 9H4.2A1.2 1.2 0 0 0 3 10.2v3.6A1.2 1.2 0 0 0 4.2 15h2.6L11 18.5zM15 9.6a3.4 3.4 0 0 1 0 4.8M17.8 7a7 7 0 0 1 0 10",
   mute: "M11 5.5L6.8 9H4.2A1.2 1.2 0 0 0 3 10.2v3.6A1.2 1.2 0 0 0 4.2 15h2.6L11 18.5zM15.5 10l5 4M20.5 10l-5 4",
-  // The centre remains clear for the overlaid seek interval.
-  back15: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5",
-  forward15: "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5",
+  rewind: "M11 6L3.5 12 11 18zM20.5 6L13 12l7.5 6z",
+  fastForward: "M3.5 6L11 12l-7.5 6zM13 6l7.5 6-7.5 6z",
   pip: "M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5zM12.5 12.5h5.5v4.5h-5.5z",
   fullscreen: "M4.5 9V5.5a1 1 0 0 1 1-1H9M15 4.5h3.5a1 1 0 0 1 1 1V9M19.5 15v3.5a1 1 0 0 1-1 1H15M9 19.5H5.5a1 1 0 0 1-1-1V15",
   repeat: "M6.5 7.5h10.2a2.8 2.8 0 0 1 2.8 2.8v.7M17.5 16.5H7.3a2.8 2.8 0 0 1-2.8-2.8v-.7M6.5 7.5l2.6-2.6M6.5 7.5l2.6 2.6M17.5 16.5l-2.6 2.6M17.5 16.5l-2.6-2.6",

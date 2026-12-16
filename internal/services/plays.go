@@ -556,6 +556,81 @@ func (d *DriveService) LocalPlayHistory(account string) ([]RecentPlay, error) {
 	return plays, nil
 }
 
+// PlaybackPosition returns the latest known play for an explicit account and
+// file, including finished plays. Cloud history is bounded to historyPages;
+// a cloud error or incomplete scan is returned rather than mistaking history for none.
+func (d *DriveService) PlaybackPosition(account, fileID string) (*RecentPlay, error) {
+	if account == "" {
+		return nil, errNoSuchAccount
+	}
+	s, err := d.sessionFor(account)
+	if err != nil {
+		return nil, err
+	}
+	var events []drive.Event
+	token := ""
+	for range historyPages {
+		list, err := callIn(d, s, func(ctx context.Context, client *drive.Client) (*drive.EventList, error) {
+			return client.ListEvents(ctx, drive.ListEventsParams{
+				Type: drive.EventTypePlay, Limit: historyPage,
+				ThumbnailSize: drive.ThumbnailMedium, PageToken: token,
+			})
+		})
+		if err != nil {
+			return nil, err
+		}
+		if list == nil || len(list.Events) == 0 {
+			token = ""
+			break
+		}
+		var cleared time.Time
+		if plays := s.playLog(); plays != nil {
+			plays.mu.Lock()
+			cleared = playedAt(plays.cleared)
+			plays.mu.Unlock()
+		}
+		found := false
+		for _, event := range list.Events {
+			if !cleared.IsZero() && !playedAt(event.UpdatedTime).After(cleared) {
+				found = true
+				break
+			}
+			if event.FileID == fileID {
+				events = append(events, event)
+				found = true
+				break
+			}
+		}
+		if found || list.NextPageToken == "" {
+			token = ""
+			break
+		}
+		if list.NextPageToken == token {
+			return nil, i18n.New("播放记录尚未完全读取")
+		}
+		token = list.NextPageToken
+	}
+	if len(events) == 0 && token != "" {
+		return nil, i18n.New("播放记录尚未完全读取")
+	}
+	plays, _ := d.mergePlaysOf(s, events)
+	for _, play := range plays {
+		if play.FileID != fileID {
+			continue
+		}
+		// A clear or forget removes the local record, so an old live sample
+		// must not restore it. Otherwise the live sample is more current.
+		if play.Local && d.player != nil {
+			owner, id, position, duration, ok := d.player.lastPlayed()
+			if ok && owner == account && id == fileID {
+				play.Position, play.Duration = position, duration
+			}
+		}
+		return &play, nil
+	}
+	return nil, nil
+}
+
 // PlayHistoryPage reads one cloud page for an explicit account and merges the
 // latest local records. Cloud errors are returned so callers can keep their
 // local snapshot visible while reporting a background sync failure.

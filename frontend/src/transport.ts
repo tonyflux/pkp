@@ -10,6 +10,7 @@ import { useScrub } from "./scrub";
 import { cancelNextOnce, nextUp, player, playerCommands } from "./store";
 import type { PlayMode } from "./store";
 import { t } from "./i18n";
+import { seekInterval } from "./seek";
 
 export const modes: { value: PlayMode; readonly label: string; icon: string }[] = [
   { value: "sequential", get label() { return t("顺序播放"); }, icon: "list" },
@@ -41,6 +42,7 @@ export function useTransport() {
       committed.value = target;
       void playerCommands.seekTo(target);
     },
+    () => seekInterval.value,
   );
 
   function percent(seconds: number): number {
@@ -99,7 +101,7 @@ export interface PlayerKeyOptions {
  */
 export function usePlayerKeys(opts: PlayerKeyOptions): (event: KeyboardEvent) => void {
   return (event) => {
-    if (isTyping(event)) return;
+    if (isTyping(event) || (event.target as HTMLElement | null)?.closest?.('[aria-modal="true"]')) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const s = player.state;
 
@@ -108,10 +110,10 @@ export function usePlayerKeys(opts: PlayerKeyOptions): (event: KeyboardEvent) =>
         void playerCommands.toggle();
         break;
       case "ArrowLeft":
-        void playerCommands.seek(-15);
+        void playerCommands.seek(-seekInterval.value);
         break;
       case "ArrowRight":
-        void playerCommands.seek(15);
+        void playerCommands.seek(seekInterval.value);
         break;
       case "ArrowUp":
         void playerCommands.volume(Math.min(100, Math.round(s.volume) + 5));

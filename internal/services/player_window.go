@@ -42,19 +42,30 @@ type PlayerSession struct {
 	Mode string `json:"mode"`
 	// Owner is the account the videos belong to, which the separate window
 	// names as the main window's player does.
-	Owner  Account `json:"owner"`
-	Source string  `json:"source"`
+	Owner                Account               `json:"owner"`
+	Source               string                `json:"source"`
+	ResumePrompt         *PlaybackResumePrompt `json:"resumePrompt"`
+	ResumePromptInPlayer bool                  `json:"resumePromptInPlayer"`
 }
 
 // PlayerCommand is a session change asked for in the separate window.
 type PlayerCommand struct {
-	// Name is "sync" (send the session again), "playAt", "stop",
-	// "cancelNext" (skip the automatic advance once) or "mode".
+	// Name is "sync", "playAt", "stop", "cancelNext", "mode", or a resume answer.
 	Name string `json:"name"`
 	// Index is the playlist position for "playAt".
 	Index int `json:"index"`
 	// Mode is the play mode for "mode", as in PlayerSession.
 	Mode string `json:"mode,omitempty"`
+	// PromptID identifies the resume question answered by the player window.
+	PromptID int64 `json:"promptId,omitempty"`
+}
+
+// PlaybackResumePrompt mirrors the pending decision into the active player window.
+type PlaybackResumePrompt struct {
+	ID       int64   `json:"id"`
+	Name     string  `json:"name"`
+	Position float64 `json:"position"`
+	Error    bool    `json:"error"`
 }
 
 // playerWindowURL is the page the separate window loads; the frontend mounts

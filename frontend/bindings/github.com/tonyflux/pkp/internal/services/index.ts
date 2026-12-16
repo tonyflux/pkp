@@ -147,6 +147,7 @@ export type {
     OrganizeSkip,
     OrganizeUndo,
     PlayHistoryPage,
+    PlaybackResumePrompt,
     PlayerCommand,
     PlayerSession,
     PlayerState,
