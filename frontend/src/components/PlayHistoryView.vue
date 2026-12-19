@@ -6,6 +6,7 @@ import Orbit from "./Orbit.vue";
 import Thumb from "./Thumb.vue";
 import { clock, stamp } from "../format";
 import { N_, t } from "../i18n";
+import { preferences } from "../preferences";
 import { playFinished, playHasProgress } from "../plays";
 import { vSlide } from "../slide";
 import { clearPlayHistory, currentId, forgetPlay, loadPlayHistory, playHistory, resumePlay, ui } from "../store";
@@ -17,8 +18,8 @@ const filters: { key: Filter; label: string }[] = [
   { key: "finished", label: N_("已看完") },
 ];
 const filter = ref<Filter>("all");
-const layout = ref<"grid" | "list">(localStorage.getItem("pkp.historyLayout") === "list" ? "list" : "grid");
-watch(layout, (value) => localStorage.setItem("pkp.historyLayout", value));
+const layout = ref<"grid" | "list">(preferences.getItem("pkp.historyLayout") === "list" ? "list" : "grid");
+watch(layout, (value) => preferences.setItem("pkp.historyLayout", value));
 const confirming = ref(false);
 const scroll = ref<HTMLElement | null>(null);
 let scrollTop = 0;

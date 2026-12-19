@@ -4,9 +4,15 @@
 
 This document describes current product behavior and does not imply that a public release is available. See the [Installation Guide](INSTALL.en.md) for installation status and platform limitations.
 
+## Window loading and recovery
+
+If the main window times out, PKP reloads it once. If it still fails, follow the system prompt to quit and reopen PKP. During a reload, navigation from the tray or desktop edge notch waits for the main window. A separate viewer closes only after the main window confirms receipt. If the handoff times out, the viewer stays open so you can try “View in main window” again.
+
 ## Appearance
 
 The default backdrop is a soft mist pattern adapted to light and dark themes; you can also choose a custom wallpaper. “Reset” removes the custom image, restores the default background, and resets panel background opacity to 80%. It does not change “Reduce transparency.”
+
+If local storage is not writable, PKP warns you when setting or resetting the wallpaper. Playback speed, resume policy and seek interval still sync between the main window and the separate player, but may revert to their previous values after a restart.
 
 Under “Settings → General,” set panel background opacity from 0–100%. When no value has been saved, the default is 80%; saved percentages remain unchanged. This affects background panels only: dialogs, menus, and playback surfaces remain protected rather than becoming transparent. Low opacity or a busy custom wallpaper may make text difficult to read; increase opacity or enable “Reduce transparency” if needed.
 

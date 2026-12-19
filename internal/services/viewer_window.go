@@ -5,16 +5,14 @@ import (
 	"crypto/rand"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/tonyflux/pkp/internal/i18n"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
-const (
-	EventViewerReturn          = "viewer:return"
-	EventViewerReturnCancelled = "viewer:return-cancelled"
-)
+const viewerReturnWait = time.Minute
 
 // ViewerWindowState is an independent snapshot, never a mirror of selection.
 type ViewerWindowState struct {
@@ -34,9 +32,16 @@ type ViewerReturnRequest struct {
 
 type viewerWindow struct {
 	window    *application.WebviewWindow
-	account   string
+	account   *accountSession
+	epoch     uint64
 	state     ViewerWindowState
+	creating  bool
+	closing   bool
 	returning bool
+}
+
+func (v *viewerWindow) expired() bool {
+	return v.closing || v.account.sessionEpoch.Load() != v.epoch
 }
 
 func (d *DriveService) viewerAccount(ctx context.Context) (*accountSession, error) {
@@ -45,11 +50,13 @@ func (d *DriveService) viewerAccount(ctx context.Context) (*accountSession, erro
 		view, ok := d.viewerWindows[caller.ID()]
 		d.viewerMu.Unlock()
 		if ok {
-			s := d.byKey(view.account)
-			if s == nil {
+			if d.byKey(view.account.key) != view.account {
 				return nil, errNoSuchAccount
 			}
-			return s, nil
+			if view.expired() {
+				return nil, context.Canceled
+			}
+			return view.account, nil
 		}
 		if strings.HasPrefix(caller.Name(), "viewer-") {
 			return nil, context.Canceled
@@ -121,17 +128,20 @@ func (d *DriveService) OpenViewerWindow(ctx context.Context, state ViewerWindowS
 	if err != nil {
 		return err
 	}
-	// The page already has the entry; PreviewFile/ReadText checks it against
-	// this account when loading. Opening the window must not wait for the API.
+	// Take the epoch before the liveness check: expiry during creation must
+	// invalidate the pending window even if the account signs back in.
+	view := viewerWindow{account: s, epoch: s.sessionEpoch.Load(), state: state}
 	if _, err := s.api(); err != nil {
 		return err
 	}
 	app := application.Get()
-	if app == nil {
+	if app == nil || d.viewerDispatch == nil {
 		return i18n.New("无法打开查看窗口")
 	}
-	d.viewerMu.Lock()
-	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
+	if d.shuttingDown() {
+		return context.Canceled
+	}
+	window := application.NewWindow(application.WebviewWindowOptions{
 		Name:  "viewer-" + rand.Text(),
 		Title: state.Entry.Name,
 		Width: 1000, Height: 760, MinWidth: 480, MinHeight: 360,
@@ -141,18 +151,11 @@ func (d *DriveService) OpenViewerWindow(ctx context.Context, state ViewerWindowS
 			TitleBar: application.MacTitleBarHiddenInset,
 		},
 	})
-	if d.viewerWindows == nil {
-		d.viewerWindows = make(map[uint]viewerWindow)
-	}
-	d.viewerWindows[window.ID()] = viewerWindow{window: window, account: s.key, state: state}
-	d.viewerMu.Unlock()
-	window.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
-		if d.player != nil {
-			d.player.closePreviewWindow(previewOwnerKey{windowID: window.ID()})
+	view.window = window
+	window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
+		if d.viewerClosing(window.ID()) {
+			event.Cancel()
 		}
-		d.viewerMu.Lock()
-		delete(d.viewerWindows, window.ID())
-		d.viewerMu.Unlock()
 	})
 	window.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
 		d.settingsMu.Lock()
@@ -160,9 +163,91 @@ func (d *DriveService) OpenViewerWindow(ctx context.Context, state ViewerWindowS
 		d.settingsMu.Unlock()
 		d.applyWebviewProxy(d.proxyConfig(settings))
 	})
-	window.Show()
-	ApplyWindowTheme(window)
+	ready := make(chan error, 1)
+	d.viewerDispatch(func() {
+		ready <- d.createViewer(view, func() {
+			app.Window.Add(window)
+			window.Run()
+		}, func() {
+			window.Show()
+			ApplyWindowTheme(window)
+		}, window.Close)
+	})
+	select {
+	case err := <-ready:
+		return err
+	case <-d.appDone:
+		return context.Canceled
+	}
+}
+
+// WebView2 pumps messages inside Run. Even a callback on the UI thread can
+// re-enter creation. Revoke access immediately, but let Run finish before Close.
+func (d *DriveService) createViewer(view viewerWindow, create, show, closeWindow func()) error {
+	view.creating = true
+	if !d.registerViewer(view) {
+		return context.Canceled
+	}
+	create()
+	id := view.window.ID()
+	d.viewerMu.Lock()
+	current := d.viewerWindows[id]
+	current.creating = false
+	current.closing = current.expired() || d.shuttingDown()
+	if current.closing {
+		delete(d.viewerWindows, id)
+	} else {
+		d.viewerWindows[id] = current
+	}
+	d.viewerMu.Unlock()
+	if current.closing {
+		d.releaseViewer(id)
+		if !d.shuttingDown() {
+			closeWindow()
+		}
+		return context.Canceled
+	}
+	show()
 	return nil
+}
+
+// A cancelled close is replayed by createViewer, not by a second UI post.
+func (d *DriveService) viewerClosing(id uint) bool {
+	d.viewerMu.Lock()
+	view, exists := d.viewerWindows[id]
+	if view.creating {
+		view.closing = true
+		d.viewerWindows[id] = view
+	} else {
+		delete(d.viewerWindows, id)
+	}
+	d.viewerMu.Unlock()
+	if exists && !view.creating {
+		d.releaseViewer(id)
+	}
+	return view.creating
+}
+
+func (d *DriveService) releaseViewer(id uint) {
+	if d.menu != nil {
+		d.menu.cancelReturn(id, nil)
+	}
+	if d.player != nil {
+		d.player.closePreviewWindow(previewOwnerKey{windowID: id})
+	}
+}
+
+func (d *DriveService) registerViewer(view viewerWindow) bool {
+	d.viewerMu.Lock()
+	defer d.viewerMu.Unlock()
+	if d.shuttingDown() || view.expired() {
+		return false
+	}
+	if d.viewerWindows == nil {
+		d.viewerWindows = make(map[uint]viewerWindow)
+	}
+	d.viewerWindows[view.window.ID()] = view
+	return true
 }
 
 func (d *DriveService) ViewerWindow(ctx context.Context) (ViewerWindowState, error) {
@@ -173,7 +258,7 @@ func (d *DriveService) ViewerWindow(ctx context.Context) (ViewerWindowState, err
 	d.viewerMu.Lock()
 	view, ok := d.viewerWindows[caller.ID()]
 	d.viewerMu.Unlock()
-	if !ok {
+	if !ok || view.expired() {
 		return ViewerWindowState{}, fmt.Errorf("viewer: window closed")
 	}
 	state := view.state
@@ -181,21 +266,13 @@ func (d *DriveService) ViewerWindow(ctx context.Context) (ViewerWindowState, err
 	return state, nil
 }
 
-func (d *DriveService) viewerMainWindow() *application.WebviewWindow {
-	if d.player == nil {
-		return nil
-	}
-	d.player.mu.Lock()
-	main := d.player.window
-	d.player.mu.Unlock()
-	return main
-}
-
 // ReturnViewerToMain requests a handoff; only the main window may acknowledge it.
 func (d *DriveService) ReturnViewerToMain(ctx context.Context, state ViewerWindowState) error {
+	if d.shuttingDown() {
+		return context.Canceled
+	}
 	caller := callerWindow(ctx)
-	main := d.viewerMainWindow()
-	if caller == nil || main == nil {
+	if caller == nil || d.menu == nil {
 		return i18n.New("无法打开查看窗口")
 	}
 	s, err := d.viewerAccount(ctx)
@@ -207,82 +284,106 @@ func (d *DriveService) ReturnViewerToMain(ctx context.Context, state ViewerWindo
 	}
 	d.viewerMu.Lock()
 	view, ok := d.viewerWindows[caller.ID()]
-	if !ok {
+	if !ok || view.expired() {
 		d.viewerMu.Unlock()
 		return context.Canceled
 	}
-	if view.returning {
+	if view.creating || view.returning {
 		d.viewerMu.Unlock()
-		return nil
+		return context.Canceled
+	}
+	id := caller.ID()
+	state.WindowID = id
+	req := &menuRequest{
+		MenuBarOpen: MenuBarOpen{Target: "viewer", Viewer: &ViewerReturnRequest{Account: s.key, State: state}},
+		done:        make(chan bool, 1),
+	}
+	// Registration and withdrawal must not pass each other. No UI calls
+	// under viewerMu, including asynchronous dispatch on a reentrant UI loop.
+	if !d.menu.enqueue(req) {
+		d.viewerMu.Unlock()
+		return context.Canceled
 	}
 	view.returning = true
-	d.viewerWindows[caller.ID()] = view
+	d.viewerWindows[id] = view
 	d.viewerMu.Unlock()
-	state.WindowID = caller.ID()
-	main.Show()
-	main.Focus()
-	application.Get().Event.Emit(EventViewerReturn, ViewerReturnRequest{Account: view.account, State: state})
-	return nil
-}
+	d.menu.syncWindows()
+	d.menu.mark()
 
-// FinishViewerReturn closes the detached window only after the main page receives it.
-func (d *DriveService) FinishViewerReturn(ctx context.Context, windowID uint, restored bool) error {
-	caller := callerWindow(ctx)
-	main := d.viewerMainWindow()
-	if caller == nil || main == nil || caller.ID() != main.ID() {
+	accepted, err := d.waitViewerReturn(ctx, id, req)
+	if accepted {
+		if active, activeErr := d.active(); activeErr != nil || active != s {
+			err = context.Canceled
+		} else {
+			_, err = s.api()
+		}
+	}
+	d.viewerMu.Lock()
+	current, exists := d.viewerWindows[id]
+	if !exists || current.expired() || d.shuttingDown() {
+		d.viewerMu.Unlock()
 		return context.Canceled
 	}
-	d.viewerMu.Lock()
-	view, ok := d.viewerWindows[windowID]
-	d.viewerMu.Unlock()
-	if !ok || !view.returning {
-		return nil
-	}
-	var err error
-	if restored {
-		var s *accountSession
-		s, err = d.active()
-		if err == nil {
-			if s.key != view.account {
-				err = context.Canceled
-			} else {
-				_, err = s.api()
-			}
-		}
-		restored = err == nil
-	}
-	d.viewerMu.Lock()
-	if current, exists := d.viewerWindows[windowID]; exists {
-		current.returning = false
-		d.viewerWindows[windowID] = current
-	}
-	d.viewerMu.Unlock()
-	if restored {
-		main.Show()
-		main.Focus()
-		view.window.Close()
+	if accepted && err == nil {
+		delete(d.viewerWindows, id)
+		d.viewerMu.Unlock()
+		d.releaseViewer(id)
+		d.queueViewerClose(view.window.Close)
 	} else {
-		application.Get().Event.Emit(EventViewerReturnCancelled, windowID)
+		current.returning = false
+		d.viewerWindows[id] = current
+		d.viewerMu.Unlock()
 	}
 	return err
 }
 
-// Removed or expired accounts must not leave readable content in other windows.
+func (d *DriveService) waitViewerReturn(ctx context.Context, id uint, req *menuRequest) (bool, error) {
+	timer := time.NewTimer(viewerReturnWait)
+	defer timer.Stop()
+	select {
+	case accepted := <-req.done:
+		return accepted, nil
+	case <-d.appDone:
+		return false, context.Canceled
+	case <-ctx.Done():
+		if d.menu.cancelReturn(id, req) {
+			return false, ctx.Err()
+		}
+	case <-timer.C:
+		if d.menu.cancelReturn(id, req) {
+			return false, i18n.New("主窗口未确认接收，查看窗口已保留，请重试。")
+		}
+	}
+	return <-req.done, nil // acknowledgement won the race
+}
+
+// Revoke access immediately, even if a re-login beats the UI queue. Only
+// the native windows from the expired session travel to the UI thread.
 func (d *DriveService) closeUnavailableViewers() {
+	var closing []*application.WebviewWindow
 	d.viewerMu.Lock()
-	views := make([]viewerWindow, 0, len(d.viewerWindows))
-	for _, view := range d.viewerWindows {
-		views = append(views, view)
+	for id, view := range d.viewerWindows {
+		if view.expired() && !view.creating {
+			delete(d.viewerWindows, id)
+			closing = append(closing, view.window)
+		}
 	}
 	d.viewerMu.Unlock()
-	for _, view := range views {
-		s := d.byKey(view.account)
-		if s == nil {
-			view.window.Close()
-			continue
-		}
-		if _, err := s.api(); err != nil {
-			view.window.Close()
-		}
+	for _, window := range closing {
+		d.releaseViewer(window.ID())
+		d.queueViewerClose(window.Close)
 	}
+}
+
+// A LAN worker can be joined by shutdown on the UI thread. Never wait for
+// that thread, and leave the final window sweep to Wails once it is exiting.
+func (d *DriveService) queueViewerClose(closeWindow func()) {
+	if d.viewerDispatch == nil || d.shuttingDown() {
+		return
+	}
+	d.viewerDispatch(func() {
+		if !d.shuttingDown() {
+			closeWindow()
+		}
+	})
 }

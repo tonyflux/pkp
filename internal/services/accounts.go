@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -132,6 +133,10 @@ type accountsFile struct {
 type accountSession struct {
 	// key is rec.Key, which never changes: readable without the lock.
 	key string
+
+	// Advanced on expiry and removal, not on a switch or a live token refresh.
+	// Viewers can check it without nesting the session lock under viewerMu.
+	sessionEpoch atomic.Uint64
 
 	mu  sync.RWMutex
 	rec accountRecord
@@ -357,6 +362,7 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	s.mu.Lock()
 	uploads, downloads := s.uploads, s.downloads
 	s.client, s.uploads, s.downloads, s.plays, s.password = nil, nil, nil, nil, ""
+	s.sessionEpoch.Add(1)
 	s.mu.Unlock()
 	d.closeIndexLocked(s)
 	d.idxMu.Unlock()
@@ -943,7 +949,7 @@ func (d *DriveService) refreshProfile(s *accountSession) {
 
 func (d *DriveService) emitAccounts() {
 	d.closeUnavailableViewers()
-	if app := application.Get(); app != nil {
+	if app := application.Get(); app != nil && !d.shuttingDown() {
 		app.Event.Emit(EventAccounts)
 	}
 }

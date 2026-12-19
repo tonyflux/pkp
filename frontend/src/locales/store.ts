@@ -19,6 +19,7 @@ export default {
   设为壁纸: { tw: "設為桌布", en: "Set as wallpaper", ja: "壁紙に設定", ko: "배경 화면으로 설정" },
   设置壁纸: { tw: "設定桌布", en: "Set wallpaper", ja: "壁紙を設定", ko: "배경 화면 설정" },
   恢复默认背景: { tw: "恢復預設背景", en: "Restore default background", ja: "既定の背景に戻す", ko: "기본 배경 복원" },
+  "背景已更改，但无法保存设置，重启后可能不会保留。": { tw: "背景已變更，但無法儲存設定，重新啟動後可能不會保留。", en: "The background changed, but the setting couldn’t be saved. It may not persist after restart.", ja: "背景を変更しましたが、設定を保存できませんでした。再起動後は変更が失われる可能性があります。", ko: "배경을 변경했지만 설정을 저장하지 못했습니다. 다시 시작하면 변경 사항이 유지되지 않을 수 있습니다." },
   "无法复制{what}，请手动选中后复制": { tw: "無法複製{what}，請手動選取後複製", en: "Couldn't copy {what}. Select it and copy manually.", ja: "{what}をコピーできませんでした。手動で選択してコピーしてください", ko: "{what}을(를) 복사할 수 없습니다. 직접 선택해 복사하세요" },
   "{what}已复制到剪贴板": { tw: "{what}已複製到剪貼簿", en: "{what} copied to clipboard", ja: "{what}をクリップボードにコピーしました", ko: "{what}을(를) 클립보드에 복사했습니다" },
   "{label}：{error}": { tw: "{label}：{error}", en: "{label} failed: {error}", ja: "{label}に失敗しました：{error}", ko: "{label} 실패: {error}" },

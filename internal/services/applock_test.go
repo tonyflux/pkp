@@ -316,6 +316,11 @@ func TestLockGateHoldsThePagesCallsUntilUnlocked(t *testing.T) {
 	if !passes(0, panel["State"]) {
 		t.Fatal("MenuBarService.State held")
 	}
+	for _, method := range []string{"NextOpen", "OpenPending", "FinishOpen"} {
+		if id := panel[method]; id == 0 || l.freeIDs[uint32(id)] {
+			t.Fatalf("private navigation not protected by the lock: %s (%d)", method, id)
+		}
+	}
 	if !passes(3, 0) {
 		t.Fatal("an event emit held")
 	}

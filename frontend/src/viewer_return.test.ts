@@ -50,7 +50,8 @@ beforeEach(() => {
   backend.answers.set("ViewerList", () => ({ entries: request().state.siblings, total: 2, offset: 0, live: false, nextPageToken: "" }));
   backend.answers.set("Quota", () => ({ limit: 100, usage: 10, usageInTrash: 0, isUnlimited: false, breakdown: null }));
   backend.answers.set("PreviewFile", (id) => `http://preview/${id}`);
-  backend.answers.set("FinishViewerReturn", (id, accepted) => {
+  backend.answers.set("OpenPending", () => true);
+  backend.answers.set("FinishOpen", (id, accepted) => {
     backend.acknowledgements.push({ id, accepted, account: drive.status?.accountId ?? "", file: viewer.entry?.id ?? "", route: ui.route });
   });
 });
@@ -89,11 +90,11 @@ describe("detached document handoff", () => {
 
   it("returns the file selected in the detached window even after the main page changes", async () => {
     ui.route = "settings";
-    await restoreViewer(request());
+    await restoreViewer(request(), 101);
     expect(viewer.entry?.id).toBe("stepped");
     expect(viewer.source).toBe("original folder");
     expect(ui.route).toBe("viewer");
-    expect(backend.acknowledgements).toEqual([{ id: 21, accepted: true, account: "a", file: "stepped", route: "viewer" }]);
+    expect(backend.acknowledgements).toEqual([{ id: 101, accepted: true, account: "a", file: "stepped", route: "viewer" }]);
     closeViewer();
     expect(ui.route).toBe("settings");
   });
@@ -102,7 +103,7 @@ describe("detached document handoff", () => {
     backend.state.account = "b";
     drive.status = status("b");
     ui.route = "transfers";
-    await restoreViewer(request(22));
+    await restoreViewer(request(22), 22);
     expect(drive.status?.accountId).toBe("a");
     expect(viewer.entry?.id).toBe("stepped");
     expect(backend.acknowledgements).toEqual([{ id: 22, accepted: true, account: "a", file: "stepped", route: "viewer" }]);
@@ -112,7 +113,7 @@ describe("detached document handoff", () => {
     backend.state.account = "b";
     drive.status = status("b");
     cloudAdd.draft = "unsubmitted link";
-    const returning = restoreViewer(request(23));
+    const returning = restoreViewer(request(23), 23);
     await vi.waitFor(() => expect(accounts.dialog?.kind).toBe("leave"));
     const dialog = accounts.dialog;
     if (dialog?.kind !== "leave") throw new Error("account-switch question was not shown");
@@ -124,11 +125,20 @@ describe("detached document handoff", () => {
     expect(backend.acknowledgements).toEqual([{ id: 23, accepted: false, account: "b", file: "", route: "files" }]);
   });
 
+  it("does not reopen a withdrawn document after a late account switch", async () => {
+    backend.state.account = "b";
+    drive.status = status("b");
+    backend.answers.set("OpenPending", () => false);
+    await restoreViewer(request(), 25);
+    expect(viewer.entry).toBeNull();
+    expect(backend.acknowledgements).toMatchObject([{ id: 25, accepted: false }]);
+  });
+
   it("does not accept the file when switching to its account fails", async () => {
     backend.state.account = "b";
     drive.status = status("b");
     backend.answers.set("SwitchAccount", () => Promise.reject(new Error("account unavailable")));
-    await restoreViewer(request(24));
+    await restoreViewer(request(24), 24);
     expect(drive.status?.accountId).toBe("b");
     expect(viewer.entry).toBeNull();
     expect(backend.acknowledgements).toEqual([{ id: 24, accepted: false, account: "b", file: "", route: "files" }]);

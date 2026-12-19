@@ -4,7 +4,7 @@ import type { Account, DriveStatus, Entry, RecentPlay } from "../bindings/github
 
 const backend = vi.hoisted(() => ({ position: vi.fn(), local: vi.fn(), play: vi.fn(), resume: vi.fn(), speed: vi.fn(), stop: vi.fn(), toggle: vi.fn(), listeners: new Map<string, (event: { data: unknown }) => void>() }));
 vi.mock("@wailsio/runtime", () => ({
-  Events: { On: (name: string, handler: (event: { data: unknown }) => void) => { backend.listeners.set(name, handler); return () => {}; }, Emit: vi.fn() },
+  Events: { On: (name: string, handler: (event: { data: unknown }) => void) => { backend.listeners.set(name, handler); return () => {}; }, Emit: vi.fn(async () => false) },
   Window: { Get: () => ({}) }, Browser: {}, Clipboard: {}, Dialogs: {},
 }));
 vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {

@@ -5,6 +5,9 @@ package i18n
 
 func init() {
 	add(map[string]Msg{
+		"PKP 主窗口加载失败": {Hant: "PKP 主視窗載入失敗", En: "PKP couldn’t load the main window", Ja: "PKP のメインウィンドウを読み込めませんでした", Ko: "PKP 메인 창을 불러오지 못했습니다"},
+		"重新加载后主窗口仍未就绪。请退出 PKP 后重新打开。": {Hant: "重新載入後主視窗仍未就緒。請結束 PKP 後重新開啟。", En: "The main window didn’t respond after reloading. Quit PKP and open it again.", Ja: "再読み込み後もメインウィンドウが応答しません。PKP を終了してから開き直してください。", Ko: "다시 불러와도 메인 창이 응답하지 않습니다. PKP를 종료한 후 다시 열어 주세요."},
+		"主窗口未确认接收，查看窗口已保留，请重试。":       {Hant: "主視窗未確認接收，已保留檢視視窗，請重試。", En: "The main window didn’t confirm the transfer. The viewer is still open. Try again.", Ja: "メインウィンドウから応答がないため、表示ウィンドウは開いたままです。もう一度お試しください。", Ko: "메인 창에서 수신을 확인하지 않아 보기 창을 열어 두었습니다. 다시 시도하세요."},
 		"关于 PKP":  {Hant: "關於 PKP", En: "About PKP", Ja: "PKP について", Ko: "PKP에 관하여"},
 		"设置…":     {Hant: "設定…", En: "Settings…", Ja: "設定…", Ko: "설정…"},
 		"服务":      {Hant: "服務", En: "Services", Ja: "サービス", Ko: "서비스"},

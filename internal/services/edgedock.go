@@ -106,8 +106,9 @@ type EdgeDockService struct {
 	configDir string
 	log       *slog.Logger
 
-	app *application.App
-	win *application.WebviewWindow
+	app   *application.App
+	win   edgeDockWindow
+	ready atomic.Bool
 
 	dirty          chan struct{}
 	shown          atomic.Bool
@@ -279,7 +280,7 @@ func (e *EdgeDockService) Attach(app *application.App) {
 	w, h := e.width, e.height
 	e.mu.Unlock()
 
-	e.win = app.Window.NewWithOptions(application.WebviewWindowOptions{
+	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "edgedock",
 		Title:            "PKP Edge Dock",
 		URL:              edgeDockURL,
@@ -316,15 +317,16 @@ func (e *EdgeDockService) Attach(app *application.App) {
 		},
 	})
 
-	e.win.RegisterHook(events.Common.WindowClosing, func(ev *application.WindowEvent) {
+	e.win = wailsEdgeDock{win, app.Screen}
+	win.RegisterHook(events.Common.WindowClosing, func(ev *application.WindowEvent) {
 		if e.menu != nil && e.menu.quitting.Load() {
 			return
 		}
 		ev.Cancel()
-		e.hideWindow()
+		e.onWindowThread(e.hideWindow)
 	})
 
-	e.win.OnWindowEvent(events.Common.WindowFilesDropped, func(ev *application.WindowEvent) {
+	win.OnWindowEvent(events.Common.WindowFilesDropped, func(ev *application.WindowEvent) {
 		if e.lock != nil && e.lock.Locked() {
 			return
 		}
@@ -348,16 +350,16 @@ func (e *EdgeDockService) Attach(app *application.App) {
 		}()
 	})
 
-	e.win.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
-		e.syncVisibility()
-		e.mark()
+	// ApplicationStarted races Wails' window creation. The dock starts hidden;
+	// only its own runtime can tell us when it is safe to touch the window.
+	win.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+		e.windowReady()
 	})
-	e.win.OnWindowEvent(events.Common.WindowDPIChanged, func(*application.WindowEvent) {
+	win.OnWindowEvent(events.Common.WindowDPIChanged, func(*application.WindowEvent) {
 		e.syncVisibility()
 	})
 
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		e.syncVisibility()
 		go e.refreshBackground()
 	})
 	if runtime.GOOS == "darwin" {
@@ -457,7 +459,11 @@ func (e *EdgeDockService) activeAccount() string {
 	if e.drive == nil {
 		return ""
 	}
-	return e.drive.Status().AccountID
+	session, err := e.drive.active()
+	if err != nil {
+		return ""
+	}
+	return session.key
 }
 
 func edgeDockBounds(screen *application.Screen, width, height int, side string, yRatio float64) application.Rect {
@@ -475,88 +481,141 @@ func edgeDockBounds(screen *application.Screen, width, height int, side string, 
 	}
 }
 
-func (e *EdgeDockService) screenMetrics() (int, int) {
-	if e.win == nil {
-		return 0, 0
+// PageLoading suspends pending native operations until the new document is ready.
+//
+//wails:ignore
+func (e *EdgeDockService) PageLoading() { e.ready.Store(false) }
+
+func (e *EdgeDockService) windowReady() {
+	e.ready.Store(true)
+	e.syncVisibility()
+	e.mark()
+}
+
+func (e *EdgeDockService) canUseWindow() bool {
+	return e.ready.Load() && (e.menu == nil || !e.menu.quitting.Load())
+}
+
+// Serialize the decision and the native operation together. In particular, an
+// account or preference change can overtake a callback waiting for the UI thread.
+func (e *EdgeDockService) onWindowThread(fn func()) {
+	if !e.canUseWindow() {
+		return
 	}
+	e.win.invokeSync(func() {
+		if e.canUseWindow() {
+			fn()
+		}
+	})
+}
+
+func (e *EdgeDockService) applyNativeGeometry() {
+	// A resize can arrive during Show, or wait behind a Hide.
+	e.onWindowThread(func() {
+		if e.shown.Load() {
+			e.placeWindow()
+		}
+	})
+}
+
+func (e *EdgeDockService) placeWindow() bool {
+	e.mu.Lock()
+	w, h, side, yRatio := e.width, e.height, e.pref.Side, e.pref.YRatio
+	e.mu.Unlock()
+	return e.win.place(w, h, normalizeEdgeDockSide(side), clampEdgeDockYRatio(yRatio))
+}
+
+func (e *EdgeDockService) hideWindow() {
+	if e.shown.Swap(false) {
+		if e.menu != nil {
+			e.menu.crashes.Window("edgedock", "hide", false)
+		}
+		e.win.hide()
+	}
+}
+
+func (e *EdgeDockService) syncVisibility() {
+	e.onWindowThread(func() {
+		e.mu.Lock()
+		enabled := e.pref.Enabled
+		e.mu.Unlock()
+		if !enabled || e.activeAccount() == "" {
+			e.hideWindow()
+			return
+		}
+		// DPI and screen changes still need placement when already shown.
+		if e.placeWindow() && !e.shown.Load() {
+			if e.menu != nil {
+				e.menu.crashes.Window("edgedock", "show", false)
+			}
+			e.win.show()
+			e.shown.Store(true)
+		}
+	})
+}
+
+// edgeDockWindow keeps OS window operations on the UI thread.
+type edgeDockWindow interface {
+	invokeSync(func())
+	screenMetrics() (int, int)
+	place(width, height int, side string, yRatio float64) bool
+	show()
+	hide()
+}
+
+type wailsEdgeDock struct {
+	win     *application.WebviewWindow
+	screens *application.ScreenManager
+}
+
+func (w wailsEdgeDock) invokeSync(fn func()) { application.InvokeSync(fn) }
+func (w wailsEdgeDock) hide()                { w.win.Hide() }
+
+func (w wailsEdgeDock) show() {
+	if runtime.GOOS == "darwin" {
+		edgedock.ShowNoActivate(w.win.NativeWindow())
+	} else {
+		w.win.Show()
+	}
+}
+
+func (w wailsEdgeDock) screen() *application.Screen {
+	screen, _ := w.win.GetScreen()
+	if screen == nil {
+		screen = w.screens.GetPrimary()
+	}
+	return screen
+}
+
+func (w wailsEdgeDock) screenMetrics() (int, int) {
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-		if native := e.win.NativeWindow(); native != nil {
+		if native := w.win.NativeWindow(); native != nil {
 			if sw, wh := edgedock.ScreenMetrics(native); sw > 0 && wh > 0 {
 				return sw, wh
 			}
 		}
 	}
-	screen, _ := e.win.GetScreen()
-	if screen == nil && e.app != nil {
-		screen = e.app.Screen.GetPrimary()
+	if screen := w.screen(); screen != nil {
+		return screen.Bounds.Width, screen.WorkArea.Height
 	}
-	if screen == nil {
-		return 0, 0
-	}
-	return screen.Bounds.Width, screen.WorkArea.Height
+	return 0, 0
 }
 
-func (e *EdgeDockService) applyNativeGeometry() bool {
-	if e.win == nil {
-		return false
-	}
-	e.mu.Lock()
-	w, h := e.width, e.height
-	side := normalizeEdgeDockSide(e.pref.Side)
-	yRatio := clampEdgeDockYRatio(e.pref.YRatio)
-	e.mu.Unlock()
+func (w wailsEdgeDock) place(width, height int, side string, yRatio float64) bool {
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-		native := e.win.NativeWindow()
+		native := w.win.NativeWindow()
 		if native == nil {
 			return false
 		}
-		edgedock.PlaceEdge(native, w, h, max(w, edgeDockExpandedWidth), max(h, edgeDockIdleHeight), side == edgeDockSideLeft, yRatio)
+		edgedock.PlaceEdge(native, width, height, max(width, edgeDockExpandedWidth), max(height, edgeDockIdleHeight), side == edgeDockSideLeft, yRatio)
 		return true
 	}
-	screen, _ := e.win.GetScreen()
-	if screen == nil && e.app != nil {
-		screen = e.app.Screen.GetPrimary()
-	}
+	screen := w.screen()
 	if screen == nil {
 		return false
 	}
-	e.win.SetBounds(edgeDockBounds(screen, w, h, side, yRatio))
+	w.win.SetBounds(edgeDockBounds(screen, width, height, side, yRatio))
 	return true
-}
-
-func (e *EdgeDockService) hideWindow() {
-	if e.win == nil {
-		e.shown.Store(false)
-		return
-	}
-	e.win.Hide()
-	e.shown.Store(false)
-}
-
-func (e *EdgeDockService) syncVisibility() {
-	e.mu.Lock()
-	enabled := e.pref.Enabled
-	e.mu.Unlock()
-
-	if !enabled || e.activeAccount() == "" {
-		e.hideWindow()
-		return
-	}
-	if !e.applyNativeGeometry() {
-		return
-	}
-	if !e.shown.Load() {
-		if runtime.GOOS == "darwin" {
-			if native := e.win.NativeWindow(); native != nil {
-				edgedock.ShowNoActivate(native)
-			} else {
-				return
-			}
-		} else {
-			e.win.Show()
-		}
-		e.shown.Store(true)
-	}
 }
 
 func (e *EdgeDockService) refreshBackground() {
@@ -833,7 +892,8 @@ func (e *EdgeDockService) SetLockedPosition(locked bool) EdgeDockState {
 
 // BeginDrag snapshots the dock's starting edge, vertical ratio, and screen metrics for a drag gesture.
 func (e *EdgeDockService) BeginDrag() {
-	screenW, workH := e.screenMetrics()
+	var screenW, workH int
+	e.onWindowThread(func() { screenW, workH = e.win.screenMetrics() })
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.pref.LockedPosition {

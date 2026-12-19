@@ -20,6 +20,23 @@ func TestMain(m *testing.M) {
 		if err != nil {
 			panic(err)
 		}
+		r.Window("main", "created", false)
+		for range 14 {
+			r.Window("menubar", "visible", false)
+		}
+		r.Window("edgedock", "ready", false)
+		r.Window("player", "ready", false)
+		r.Window("main", "ready", false)
+		r.Window("app", "recovering", false)
+		r.Window("main", "loading", false)
+		r.Window("main", "loaded", false)
+		r.Window("main", "focus", false)
+		r.Window("main", "ready", false)
+		r.Window("viewer-private-file-name", "ready", false)
+		r.Window("edgedock", "hide", false)
+		r.Window("player", "closing", true)
+		r.Window("private-account", "hide", false)
+		r.Window("main", "private-url", false)
 		switch mode {
 		case "panic":
 			go func() { panic("crashlog test panic") }()
@@ -102,6 +119,11 @@ func TestCrashReports(t *testing.T) {
 				if !strings.Contains(text, want) {
 					t.Errorf("report missing %q: %s", want, text)
 				}
+			}
+			if strings.Count(text, windowPrefix) != 12 || strings.Contains(text, "private-") || strings.Contains(text, "main created") ||
+				!strings.Contains(text, "Window: main loading ready=false quitting=false\nWindow: main loaded ready=false quitting=false\nWindow: main focus ready=false quitting=false\nWindow: main ready ready=true quitting=false\n") ||
+				!strings.Contains(text, "Window: viewer ready ready=true quitting=false\nWindow: edgedock hide ready=true quitting=false\nWindow: player closing ready=true quitting=true\n") {
+				t.Fatalf("unexpected window history: %s", text)
 			}
 			if tc.mode == "panic" && !strings.Contains(text, "goroutine ") {
 				t.Errorf("panic report missing stack trace: %s", text)

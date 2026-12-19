@@ -27,6 +27,7 @@ import (
 
 	"github.com/tonyflux/pkp/internal/crashlog"
 	"github.com/tonyflux/pkp/internal/foldersync"
+	"github.com/tonyflux/pkp/internal/i18n"
 	"github.com/tonyflux/pkp/internal/services"
 	"github.com/tonyflux/pkp/internal/update"
 	"github.com/tonyflux/pkp/internal/winframe"
@@ -57,11 +58,9 @@ func init() {
 	application.RegisterEvent[services.PlayerSession](services.EventPlayerSession)
 	application.RegisterEvent[services.PlayerCommand](services.EventPlayerCommand)
 	application.RegisterEvent[application.Void](services.EventPlayerWindowClosed)
-	application.RegisterEvent[services.ViewerReturnRequest](services.EventViewerReturn)
-	application.RegisterEvent[uint](services.EventViewerReturnCancelled)
 	// The menu bar panel's state, the desktop edge dock's state, and the main window brought back from them.
 	application.RegisterEvent[services.MenuBarState](services.EventMenuBarState)
-	application.RegisterEvent[services.MenuBarOpen](services.EventMenuBarOpen)
+	application.RegisterEvent[application.Void](services.EventMenuBarOpen)
 	application.RegisterEvent[services.EdgeDockState](services.EventEdgeDockState)
 	// App Lock: locked, unlocked, switched on or off.
 	application.RegisterEvent[services.AppLockState](services.EventAppLockState)
@@ -169,6 +168,11 @@ func main() {
 		log.Printf("crash reporting unavailable: %v", crashErr)
 	}
 	defer crashes.Close()
+	if runtime.GOOS == "windows" && crashes != nil {
+		out := log.Writer()
+		log.SetOutput(webViewLog{out, crashes})
+		defer log.SetOutput(out)
+	}
 	player := services.NewPlayerService(services.PlayerOptions{})
 
 	library := services.NewDriveService(services.DriveOptions{
@@ -184,7 +188,7 @@ func main() {
 	appearance := services.NewAppearanceService(os.Getenv("PKP_CONFIG_DIR"))
 	// Closing the window keeps PKP in the menu bar; quitting asks first when
 	// local transfers or unsubmitted input would be lost.
-	menu := services.NewMenuBarService(library, player)
+	menu := services.NewMenuBarService(library, player, crashes)
 	// App Lock: with it on, PKP starts locked; while it holds, the
 	// pages' calls into Go wait at the gate below.
 	lock := services.NewAppLockService(library, player, menu)
@@ -209,14 +213,12 @@ func main() {
 	}
 	edgeDock := services.NewEdgeDockService(library, player, menu, lock, edgeDockDir)
 
+	var frame *winframe.Keeper
 	app := application.New(application.Options{
 		Name:        "pkp",
 		Description: "High-performance PikPak desktop client",
 		ErrorHandler: func(err error) {
-			var fatal *application.FatalError
-			if errors.As(err, &fatal) {
-				crashes.Record("Wails fatal error", err)
-			}
+			recordWindowError(crashes, err)
 			slog.Error("wails", "error", err)
 		},
 		Services: []application.Service{
@@ -235,7 +237,18 @@ func main() {
 			application.NewService(edgeDock),
 		},
 		Assets: application.AssetOptions{
-			Handler:    application.AssetFileServerFS(assets),
+			Handler: pageAssets(application.AssetFileServerFS(assets), func(name string) {
+				crashes.Window(name, "loading", false)
+				switch name {
+				case "main":
+					menu.PageLoading(name)
+					frame.PageLoading()
+				case "menubar":
+					menu.PageLoading(name)
+				case "edgedock":
+					edgeDock.PageLoading()
+				}
+			}),
 			Middleware: services.LockGate(lock),
 		},
 		ShouldQuit: menu.ShouldQuit,
@@ -261,7 +274,9 @@ func main() {
 		},
 	})
 
-	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
+	watchCrashWindows(app, crashes)
+	window := application.NewWindow(application.WebviewWindowOptions{
+		Name:  "main",
 		Title: "PKP",
 		// The frame is decided by winframe once the screens are known; the
 		// window stays hidden until then so it never jumps. This size is
@@ -283,6 +298,7 @@ func main() {
 		// arrive as WindowFilesDropped below.
 		EnableFileDrop: true,
 	})
+	app.Window.Add(window) // winframe starts it once the application loop is running.
 
 	// First, before the player's and the frame keeper's closing hooks: a
 	// close that only hides the window must not reach them.
@@ -303,7 +319,18 @@ func main() {
 	} else {
 		slog.Warn("window: frame will not be remembered", "error", configErr)
 	}
-	winframe.Attach(app, window, framePath, slog.Default())
+	frame = winframe.Attach(app, window, framePath, slog.Default(), menu.MainWindowPlaced, func() {
+		crashes.Record("startup", errors.New("main window did not become ready after reloading"))
+		dialog := app.Dialog.Error().SetTitle(i18n.T("PKP 主窗口加载失败")).SetMessage(i18n.T("重新加载后主窗口仍未就绪。请退出 PKP 后重新打开。"))
+		if runtime.GOOS == "windows" {
+			// The native error box has only a system OK button on Windows.
+			dialog.Show()
+			go app.Quit()
+			return
+		}
+		dialog.AddButton(i18n.T("退出 PKP")).SetAsDefault().SetAsCancel().OnClick(func() { go app.Quit() })
+		dialog.Show()
+	})
 
 	// A drop on the file list uploads into the folder the list shows, of the
 	// account it shows. The target element names them in data-upload-parent

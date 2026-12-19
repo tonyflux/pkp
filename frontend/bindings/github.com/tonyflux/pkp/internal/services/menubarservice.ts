@@ -24,10 +24,26 @@ export function Dismiss(): $CancellablePromise<void> {
 }
 
 /**
+ * FinishOpen commits only the current page's delivery. A rejected viewer
+ * handoff leaves the detached window open and available for another attempt.
+ */
+export function FinishOpen(id: number, restored: boolean): $CancellablePromise<void> {
+    return $Call.ByID(2452659694, id, restored);
+}
+
+/**
  * Fit makes the panel as tall as its page, height in points.
  */
 export function Fit(height: number): $CancellablePromise<void> {
     return $Call.ByID(1692305680, height);
+}
+
+/**
+ * NextOpen returns the pending destination without consuming it. The page
+ * pulls after bootstrap as well as on wake, so a missing listener loses nothing.
+ */
+export function NextOpen(): $CancellablePromise<$models.MenuBarOpen | null> {
+    return $Call.ByID(3229326060);
 }
 
 /**
@@ -39,6 +55,13 @@ export function Fit(height: number): $CancellablePromise<void> {
  */
 export function Open(target: string, source: string, key: string): $CancellablePromise<void> {
     return $Call.ByID(897509261, target, source, key);
+}
+
+/**
+ * OpenPending rechecks a delivery after waiting for the account switch prompt.
+ */
+export function OpenPending(id: number): $CancellablePromise<boolean> {
+    return $Call.ByID(1266961508, id);
 }
 
 /**

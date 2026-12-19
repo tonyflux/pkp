@@ -2,6 +2,7 @@
 package crashlog
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -11,6 +12,8 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,8 +22,10 @@ const monitorEnv = "PKP_INTERNAL_CRASH_MONITOR"
 
 // Recorder forwards fatal errors to a separate process, which survives a crash.
 type Recorder struct {
-	pipe *os.File
-	done chan error
+	pipe  *os.File
+	done  chan error
+	mu    sync.Mutex
+	ready map[string]bool
 }
 
 // RunMonitor handles the private helper invocation before the app is started.
@@ -73,6 +78,45 @@ func Start(version string) (*Recorder, error) {
 	return &Recorder{pipe: write, done: done}, nil
 }
 
+const windowPrefix = "Window: "
+
+// Window sends only fixed labels to the helper. It keeps the last few events in
+// memory so even a runtime panic that bypasses Record gets window context.
+func (r *Recorder) Window(name, event string, quitting bool) {
+	if r == nil {
+		return
+	}
+	label := name
+	switch name {
+	case "app", "main", "menubar", "edgedock", "player":
+	default:
+		if !strings.HasPrefix(name, "viewer-") {
+			return
+		}
+		label = "viewer"
+	}
+	// Keep the page's readiness with the recorder so explicit show/hide
+	// operations and native notifications use the same state, also on reload.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch event {
+	case "created", "loading":
+		delete(r.ready, name)
+	case "ready":
+		if r.ready == nil {
+			r.ready = make(map[string]bool)
+		}
+		r.ready[name] = true
+	case "loaded", "show", "focus", "hide", "visible", "hidden", "closing", "recovering", "shutdown":
+	default:
+		return
+	}
+	_, _ = fmt.Fprintf(r.pipe, windowPrefix+"%s %s ready=%t quitting=%t\n", label, event, r.ready[name] || event == "shutdown", quitting)
+	if event == "closing" && label == "viewer" {
+		delete(r.ready, name)
+	}
+}
+
 // Record adds an error that is about to terminate the process without panicking.
 func (r *Recorder) Record(stage string, err error) {
 	if r != nil {
@@ -91,20 +135,29 @@ func (r *Recorder) Close() {
 }
 
 func monitor(input io.Reader, version, pid string) {
-	buf := make([]byte, 32*1024)
-	var n int
-	var err error
-	for n == 0 && err == nil {
-		n, err = input.Read(buf)
-	}
-	if n == 0 {
-		return
+	in := bufio.NewReader(input)
+	var recent [12]string
+	next := 0
+	for {
+		prefix, _ := in.Peek(len(windowPrefix))
+		if len(prefix) == 0 {
+			return // EOF with only window events is a normal exit.
+		}
+		if !bytes.Equal(prefix, []byte(windowPrefix)) {
+			break
+		}
+		line, err := in.ReadString('\n')
+		if err != nil {
+			return
+		}
+		recent[next] = line
+		next = (next + 1) % len(recent)
 	}
 
 	file, err := createReport(time.Now())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "crash report: %v\n", err)
-		_, _ = io.Copy(io.Discard, input)
+		_, _ = io.Copy(io.Discard, in)
 		return
 	}
 	defer file.Close()
@@ -112,12 +165,17 @@ func monitor(input io.Reader, version, pid string) {
 		version = "unknown"
 	}
 	_, err = fmt.Fprintf(file, "PKP crash report\nTime: %s\nVersion: %s\nOS/arch: %s/%s\nGo: %s\nProcess: %s\n\n", time.Now().Format(time.RFC3339), version, runtime.GOOS, runtime.GOARCH, runtime.Version(), pid)
+	for i := range recent {
+		if line := recent[(next+i)%len(recent)]; err == nil && line != "" {
+			_, err = io.WriteString(file, line)
+		}
+	}
 	if err == nil {
-		_, err = io.Copy(file, io.MultiReader(bytes.NewReader(buf[:n]), input))
+		_, err = io.Copy(file, in)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "crash report: %v\n", err)
-		_, _ = io.Copy(io.Discard, input)
+		_, _ = io.Copy(io.Discard, in)
 	}
 }
 

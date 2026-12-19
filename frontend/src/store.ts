@@ -7,6 +7,7 @@
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { Browser, Clipboard, Dialogs, Events, Window } from "@wailsio/runtime";
 import { applyLanguage, i18n, isLocale, N_, t, type LanguagePref } from "./i18n";
+import { preferences } from "./preferences";
 import { pickLocalDirectory } from "./folderdialog";
 import { enqueueFileTask, fileTasks, settleFileTask, stopFileTask, taskCounts, taskFinished, type FileTask, type FileTaskItemState } from "./filetasks";
 import { playFinished } from "./plays";
@@ -211,8 +212,6 @@ const DownloadStateEvent = "download:state";
 const PlayerSessionEvent = "player:session";
 const PlayerCommandEvent = "player:command";
 const PlayerWindowClosedEvent = "player:window-closed";
-const ViewerReturnEvent = "viewer:return";
-const ViewerReturnCancelledEvent = "viewer:return-cancelled";
 const AccountsEvent = "drive:accounts";
 const OrganizeProgressEvent = "organize:progress";
 const RemoveProgressEvent = "drive:remove";
@@ -261,7 +260,7 @@ export const skins: { key: Skin; label: string }[] = [
   { key: "rose", get label() { return t("樱粉"); } },
   { key: "graphite", get label() { return t("石墨"); } },
 ];
-const savedSkin = localStorage.getItem("pkp.skin");
+const savedSkin = preferences.getItem("pkp.skin");
 
 /** The right column's views. */
 export type PanelTab = "overview" | "details" | "assistant";
@@ -306,10 +305,10 @@ const emptyPlayerState: PlayerState = {
 // (a first run) is Follow System.
 export type ThemeMode = "system" | "light" | "dark";
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
-const savedTheme = localStorage.getItem("pkp.theme");
+const savedTheme = preferences.getItem("pkp.theme");
 const themeMode: ThemeMode = savedTheme === "light" || savedTheme === "dark" ? savedTheme : "system";
 const DEFAULT_CONTENT_OPACITY = 80;
-const savedContentOpacity = localStorage.getItem("pkp.contentOpacity");
+const savedContentOpacity = preferences.getItem("pkp.contentOpacity");
 const parsedContentOpacity = savedContentOpacity === null || savedContentOpacity.trim() === "" ? NaN : Number(savedContentOpacity);
 const contentOpacity = Number.isInteger(parsedContentOpacity) && parsedContentOpacity >= 0 && parsedContentOpacity <= 100
   ? parsedContentOpacity
@@ -324,15 +323,15 @@ export const ui = reactive({
   // A skin from a newer or older build that this one does not know is cobalt.
   skin: skins.find((s) => s.key === savedSkin)?.key ?? "cobalt",
   // Empty means the theme's neutral background; a version identifies a custom image.
-  wallpaper: localStorage.getItem("pkp.wallpaper") ?? "",
+  wallpaper: preferences.getItem("pkp.wallpaper") ?? "",
   route: "files" as Route,
   view: "all" as LibraryView,
-  layout: (localStorage.getItem("pkp.layout") as "grid" | "list" | null) ?? "grid",
+  layout: (preferences.getItem("pkp.layout") as "grid" | "list" | null) ?? "grid",
   category: "all" as CategoryFilter,
   videoLayout: "files" as "files" | "works",
   // Only All Files has it; the folder (drive.trail) is kept while the drive is shown.
   scope: "folder" as FilesScope,
-  sortKey: (localStorage.getItem("pkp.sortKey") as SortKey | null) ?? "modified",
+  sortKey: (preferences.getItem("pkp.sortKey") as SortKey | null) ?? "modified",
   sortAsc: false,
   // The toolbar search is the page's own: files and folders (query), the
   // share list (shareQuery), the transfer list (transferQuery). One text
@@ -347,7 +346,7 @@ export const ui = reactive({
   // The file page's right column stays there
   // unless the user put it away, a choice kept across launches. Overview is the
   // account's storage, transfers and recent plays; Details is what is picked.
-  panelOpen: localStorage.getItem("pkp.panel") !== "0",
+  panelOpen: preferences.getItem("pkp.panel") !== "0",
   panelTab: "overview" as PanelTab,
   copilotOpen: false,
   // Under 960px there is no room for both: the files and the column become
@@ -364,11 +363,11 @@ export const ui = reactive({
   messageSerial: 0,
   // Glass turned into solid surfaces (Settings · General): the manual twin of the
   // system's reduced-transparency setting, and the cheap mode on weak GPUs.
-  reduceTransparency: localStorage.getItem("pkp.reduceTransparency") === "1",
+  reduceTransparency: preferences.getItem("pkp.reduceTransparency") === "1",
   contentOpacity,
   // The nav as an icon rail (Settings · General, ⌘\). Content narrower than 1080px
   // gets the rail whatever this says.
-  navCompact: localStorage.getItem("pkp.navCompact") === "1",
+  navCompact: preferences.getItem("pkp.navCompact") === "1",
   edgeDock: edgeDockPref.enabled,
   edgeDockCollapsed: edgeDockPref.collapsed,
   edgeDockSide: edgeDockPref.side,
@@ -570,7 +569,7 @@ export const player = reactive({
   state: { ...emptyPlayerState },
   playlist: [] as Entry[],
   index: -1,
-  mode: (localStorage.getItem("pkp.playMode") as PlayMode | null) ?? "sequential",
+  mode: (preferences.getItem("pkp.playMode") as PlayMode | null) ?? "sequential",
   presentation: "off" as Presentation,
   // The route the immersive player returns to.
   returnRoute: "files" as Route,
@@ -633,7 +632,7 @@ function applyTheme() {
 
 export function setThemeMode(mode: ThemeMode) {
   ui.themeMode = mode;
-  localStorage.setItem("pkp.theme", mode);
+  preferences.setItem("pkp.theme", mode);
   applyTheme();
 }
 
@@ -644,7 +643,7 @@ systemDark.addEventListener("change", () => {
 
 export function setSkin(skin: Skin) {
   ui.skin = skin;
-  localStorage.setItem("pkp.skin", skin);
+  preferences.setItem("pkp.skin", skin);
   document.documentElement.dataset.skin = skin;
 }
 
@@ -684,6 +683,12 @@ export async function setLanguage(pref: LanguagePref) {
 /** A custom wallpaper URL, or an empty string for the default background. */
 export const wallpaperSrc = computed(() => ui.wallpaper ? `/appearance/wallpaper?v=${ui.wallpaper}` : "");
 
+function reportWallpaperSave(saved: boolean) {
+  if (saved) return;
+  const message = t("背景已更改，但无法保存设置，重启后可能不会保留。");
+  if (ui.message !== message) notify(message, "error");
+}
+
 /** pickWallpaper asks for a picture and makes it the scene, on this computer. */
 export async function pickWallpaper() {
   const path = await Dialogs.OpenFile({
@@ -698,7 +703,7 @@ export async function pickWallpaper() {
   const version = await run(t("设置壁纸"), () => AppearanceService.SetWallpaper(path));
   if (!version) return;
   ui.wallpaper = version;
-  localStorage.setItem("pkp.wallpaper", version);
+  reportWallpaperSave(preferences.setItem("pkp.wallpaper", version));
 }
 
 export async function clearWallpaper() {
@@ -707,7 +712,7 @@ export async function clearWallpaper() {
     return true;
   });
   if (ok) {
-    forgetWallpaper();
+    reportWallpaperSave(forgetWallpaper());
     setContentOpacity(DEFAULT_CONTENT_OPACITY);
   }
 }
@@ -715,12 +720,12 @@ export async function clearWallpaper() {
 /** Forget a cleared or unreadable custom wallpaper. */
 export function forgetWallpaper() {
   ui.wallpaper = "";
-  localStorage.removeItem("pkp.wallpaper");
+  return preferences.removeItem("pkp.wallpaper");
 }
 
 export function setLayout(layout: "grid" | "list") {
   ui.layout = layout;
-  localStorage.setItem("pkp.layout", layout);
+  preferences.setItem("pkp.layout", layout);
 }
 
 export const videoWorksShown = computed(() => ui.view !== "trash" && ui.view !== "recent" && !(ui.view === "all" && ui.scope === "accounts") && ui.category === "video" && ui.videoLayout === "works" && !localSearchShown.value);
@@ -734,20 +739,20 @@ export function setVideoLayout(layout: "files" | "works"): void {
 
 export function setReduceTransparency(on: boolean) {
   ui.reduceTransparency = on;
-  localStorage.setItem("pkp.reduceTransparency", on ? "1" : "0");
+  preferences.setItem("pkp.reduceTransparency", on ? "1" : "0");
   applyTransparency();
 }
 
 export function setContentOpacity(value: number) {
   if (!Number.isFinite(value)) return;
   ui.contentOpacity = Math.min(100, Math.max(0, Math.round(value)));
-  localStorage.setItem("pkp.contentOpacity", String(ui.contentOpacity));
+  preferences.setItem("pkp.contentOpacity", String(ui.contentOpacity));
   applyTransparency();
 }
 
 export function setNavCompact(on: boolean) {
   ui.navCompact = on;
-  localStorage.setItem("pkp.navCompact", on ? "1" : "0");
+  preferences.setItem("pkp.navCompact", on ? "1" : "0");
 }
 
 function persistEdgeDockUiPref() {
@@ -3107,7 +3112,7 @@ watch([() => ui.category, () => ui.sortKey, () => ui.sortAsc], ([category], [pre
 // The sort is a preference (Settings · General), so it outlives the session.
 watch(
   () => ui.sortKey,
-  (key) => localStorage.setItem("pkp.sortKey", key),
+  (key) => preferences.setItem("pkp.sortKey", key),
 );
 
 // The list follows the words of the box; conditions alone do not refetch it
@@ -3858,7 +3863,7 @@ export function retryDetail() {
 /** setPanelOpen shows or puts away the right column; the choice is kept across launches. */
 export function setPanelOpen(open: boolean) {
   ui.panelOpen = open;
-  localStorage.setItem("pkp.panel", open ? "1" : "0");
+  preferences.setItem("pkp.panel", open ? "1" : "0");
 }
 
 
@@ -7006,13 +7011,19 @@ export async function undoRecordById(recordId: string) {
 }
 
 /** Saves a completed plan card as a reusable local organization rule. */
-export function saveCardAsOrgRule(card: PlanCard): SavedOrgRule {
-  const rule = saveOrgRule({
-    name: card.title || t("常用整理规则"),
-    sourcePath: card.scopePath,
-    targetPath: card.sample?.to.split(" / ").slice(0, -1).join("/") ?? "",
-    stripBoilerplate: true,
-  });
+export function saveCardAsOrgRule(card: PlanCard): SavedOrgRule | null {
+  let rule: SavedOrgRule;
+  try {
+    rule = saveOrgRule({
+      name: card.title || t("常用整理规则"),
+      sourcePath: card.scopePath,
+      targetPath: card.sample?.to.split(" / ").slice(0, -1).join("/") ?? "",
+      stripBoilerplate: true,
+    });
+  } catch {
+    notify(t("无法更新本机的整理规则，请检查存储权限和可用空间。"), "error");
+    return null;
+  }
   notify(t("已保存为整理规则：{name}", { name: rule.name }), "success");
   return rule;
 }
@@ -8899,13 +8910,13 @@ const DUP_PAGE = 50;
 export const REMOVE_LIMIT = 5000;
 
 function readDupMin(): number {
-  const saved = localStorage.getItem("pkp.dup.min");
+  const saved = preferences.getItem("pkp.dup.min");
   const value = Number(saved);
   return saved !== null && DUP_MIN_SIZES.some((c) => c.value === value) ? value : 1 << 20;
 }
 
 function readDupSort(): DupSort {
-  const saved = localStorage.getItem("pkp.dup.sort");
+  const saved = preferences.getItem("pkp.dup.sort");
   return DUP_SORTS.some((s) => s.key === saved) ? (saved as DupSort) : "waste";
 }
 
@@ -9078,14 +9089,14 @@ export function rescanCleanup(which: CleanupTab | "both" = cleanup.tab) {
 export function setDupMinSize(value: number) {
   if (cleanup.running || cleanup.dup.preparing || cleanup.confirming) return;
   cleanup.minSize = value;
-  localStorage.setItem("pkp.dup.min", String(value));
+  preferences.setItem("pkp.dup.min", String(value));
   void scanDuplicates();
 }
 
 export function setDupSort(sort: DupSort) {
   if (cleanup.running || cleanup.dup.preparing || cleanup.confirming) return;
   cleanup.sort = sort;
-  localStorage.setItem("pkp.dup.sort", sort);
+  preferences.setItem("pkp.dup.sort", sort);
   void scanDuplicates();
 }
 
@@ -9508,7 +9519,7 @@ export const viewer = reactive({
   asc: true,
   folderLoading: false,
   folderError: "",
-  navigation: localStorage.getItem("pkp.viewerNavigation") === "1",
+  navigation: preferences.getItem("pkp.viewerNavigation") === "1",
   // Pictures and PDFs, on the loopback proxy.
   url: "",
   // Keep loaded image nodes mounted; browser HTTP caching is not guaranteed.
@@ -9521,7 +9532,7 @@ export const viewer = reactive({
   // server gave none.
   natural: null as { w: number; h: number } | null,
   // Text: long lines wrap (kept across launches).
-  wrap: localStorage.getItem("pkp.textWrap") !== "0",
+  wrap: preferences.getItem("pkp.textWrap") !== "0",
   // The route the viewer was opened from, restored by closeViewer, and the
   // entry it opened on (stepping away from it reveals the new one on return).
   returnRoute: "files" as Route,
@@ -9642,7 +9653,7 @@ export async function loadViewerFolder() {
 
 export function toggleViewerNavigation() {
   viewer.navigation = !viewer.navigation;
-  localStorage.setItem("pkp.viewerNavigation", viewer.navigation ? "1" : "0");
+  preferences.setItem("pkp.viewerNavigation", viewer.navigation ? "1" : "0");
 }
 
 function viewerSnapshot(): ViewerWindowState {
@@ -9673,11 +9684,11 @@ export async function popOutViewer() {
 export async function returnViewerToMain() {
   if (!inViewerWindow || !viewer.entry || viewer.returning) return;
   viewer.returning = true;
-  const sent = await run(t("回到主窗口查看"), async () => {
-    await DriveService.ReturnViewerToMain(viewerSnapshot());
-    return true;
-  });
-  if (!sent) viewer.returning = false;
+  try {
+    await run(t("回到主窗口查看"), () => DriveService.ReturnViewerToMain(viewerSnapshot()));
+  } finally {
+    viewer.returning = false;
+  }
 }
 
 function applyViewerSnapshot(state: ViewerWindowState) {
@@ -9695,46 +9706,37 @@ function applyViewerSnapshot(state: ViewerWindowState) {
   void loadViewer(false);
 }
 
-let viewerReturnChain: Promise<unknown> = Promise.resolve();
-
 /** Receive a detached document on its owning account before closing its window. */
-export function restoreViewer(request: ViewerReturnRequest): Promise<unknown> {
-  if (inViewerWindow || inPlayerWindow || inMenuBarWindow || inEdgeDockWindow) return Promise.resolve();
-  viewerReturnChain = viewerReturnChain.then(() => run(t("回到主窗口查看"), async () => {
-    let restored = false;
-    try {
-      if (currentId.value !== request.account && !(await switchAccount(request.account))) return;
-      if (currentId.value !== request.account || accounts.switching || drive.status?.needsPassword) return;
-      if (player.presentation === "immersive") collapsePlayer();
-      if (viewer.entry) closeViewer();
-      captureRecentOverlayPlace();
-      viewer.returnRoute = ui.route;
-      viewer.openedId = request.state.entry.id;
-      ui.workspace = "files";
-      select(request.state.entry);
-      ui.panelTab = "details";
-      applyViewerSnapshot(request.state);
-      await nextTick();
-      restored = true;
-    } finally {
-      await DriveService.FinishViewerReturn(request.state.windowId, restored);
+export async function restoreViewer(request: ViewerReturnRequest, delivery: number): Promise<void> {
+  if (inViewerWindow || inPlayerWindow || inMenuBarWindow || inEdgeDockWindow) return;
+  let restored = false;
+  try {
+    if (currentId.value !== request.account) {
+      if (!(await switchAccount(request.account))) return;
+      // The user can leave the switch prompt open past the handoff deadline.
+      if (!(await MenuBarService.OpenPending(delivery))) return;
     }
-  }));
-  return viewerReturnChain;
+    if (currentId.value !== request.account || accounts.switching || drive.status?.needsPassword) return;
+    if (player.presentation === "immersive") collapsePlayer();
+    if (viewer.entry) closeViewer();
+    captureRecentOverlayPlace();
+    viewer.returnRoute = ui.route;
+    viewer.openedId = request.state.entry.id;
+    ui.workspace = "files";
+    select(request.state.entry);
+    ui.panelTab = "details";
+    applyViewerSnapshot(request.state);
+    await nextTick();
+    restored = true;
+  } finally {
+    await MenuBarService.FinishOpen(delivery, restored);
+  }
 }
-
-let viewerReturnListening = false;
 
 export async function bootstrapViewerWindow() {
   document.documentElement.dataset.theme = ui.theme;
   document.documentElement.dataset.skin = ui.skin;
   applyTransparency();
-  if (!viewerReturnListening) {
-    viewerReturnListening = true;
-    Events.On(ViewerReturnCancelledEvent, (event: { data: number }) => {
-      if (event.data === viewer.windowId) viewer.returning = false;
-    });
-  }
   applyViewerSnapshot(await DriveService.ViewerWindow());
 }
 
@@ -9836,7 +9838,7 @@ export function stepViewer(delta: number) {
 
 export function setTextWrap(wrap: boolean) {
   viewer.wrap = wrap;
-  localStorage.setItem("pkp.textWrap", wrap ? "1" : "0");
+  preferences.setItem("pkp.textWrap", wrap ? "1" : "0");
 }
 
 /* ---------------- shares ---------------- */
@@ -10265,6 +10267,43 @@ export function openTransfers(
   transferFocus.key = key;
   transferFocus.scope = scope;
   ui.route = "transfers";
+}
+
+// Wakes can arrive before bootstrap or while another destination is being
+// handled. A new document always pulls once, even if it missed every event.
+let menuPageReady = false;
+let openingMenu = false;
+let menuWake = false;
+
+async function drainMenuOpens() {
+  if (!menuPageReady || appLocked.value || accounts.switching) return;
+  menuWake = true;
+  if (openingMenu) return;
+  openingMenu = true;
+  try {
+    while (menuPageReady && !appLocked.value && !accounts.switching) {
+      menuWake = false;
+      const open = await MenuBarService.NextOpen();
+      if (!open) {
+        if (!menuWake) break;
+        continue;
+      }
+      if (!menuPageReady || appLocked.value || accounts.switching) break;
+      if (open.viewer) {
+        await restoreViewer(open.viewer, open.id);
+      } else {
+        await openFromMenuBar(open);
+        await MenuBarService.FinishOpen(open.id, true);
+      }
+    }
+  } catch (err) {
+    // A closing/reloading page cannot acknowledge a replacement delivery.
+    // Unconfirmed work remains in Go for the next wake or bootstrap.
+    console.warn("menubar: navigation", err);
+  } finally {
+    openingMenu = false;
+    if (menuWake) void drainMenuOpens();
+  }
 }
 
 /**
@@ -11475,7 +11514,7 @@ let volumeApplied = false;
 async function applyRememberedVolume() {
   if (volumeApplied) return;
   volumeApplied = true;
-  const saved = Number(localStorage.getItem("pkp.volume"));
+  const saved = Number(preferences.getItem("pkp.volume"));
   if (Number.isFinite(saved) && saved > 0) {
     // Earlier builds allowed up to 130; anything above 100 is now 100.
     await PlayerService.SetVolume(Math.min(100, saved)).catch(() => undefined);
@@ -11595,7 +11634,7 @@ watch(appLocked, (locked) => {
 export function setPlayMode(mode: PlayMode) {
   if (inPlayerWindow) return sendPlayerCommand({ name: "mode", index: 0, mode });
   player.mode = mode;
-  localStorage.setItem("pkp.playMode", mode);
+  preferences.setItem("pkp.playMode", mode);
 }
 
 // cancelNextOnce dismisses the "up next" notice for this file only, without
@@ -11623,7 +11662,7 @@ export const playerCommands = {
   seek: (delta: number) => run(delta < 0 ? t("后退") : t("快进"), () => PlayerService.Seek(delta)),
   seekTo: (pos: number) => run(t("跳转"), () => PlayerService.SeekTo(pos)),
   volume: (v: number) => {
-    localStorage.setItem("pkp.volume", String(v));
+    preferences.setItem("pkp.volume", String(v));
     return run(t("音量"), () => PlayerService.SetVolume(v));
   },
   mute: (on: boolean) => run(t("静音"), () => PlayerService.SetMuted(on)),
@@ -11777,7 +11816,6 @@ export async function bootstrap() {
     // keeping it told what the session is while it shows the picture.
     Events.On(PlayerCommandEvent, (event: { data: PlayerCommand }) => onPlayerCommand(event.data));
     Events.On(PlayerWindowClosedEvent, () => playerWindowClosed());
-    Events.On(ViewerReturnEvent, (event: { data: ViewerReturnRequest }) => void restoreViewer(event.data));
     // An account signed in, switched, renamed, removed or its session ended.
     Events.On(AccountsEvent, () => void loadAccounts());
     // A Film and TV Organization run or its Undo as its changes finish, for the run's account only.
@@ -11814,7 +11852,10 @@ export async function bootstrap() {
       () => publishSession(),
     );
     // The window came back from the menu bar, desktop edge dock (or the Dock), maybe with something to show.
-    Events.On(MenuBarOpenEvent, (event: { data: MenuBarOpen }) => void openFromMenuBar(event.data));
+    Events.On(MenuBarOpenEvent, () => void drainMenuOpens());
+    window.addEventListener("pagehide", () => { menuPageReady = false; });
+    window.addEventListener("focus", () => void drainMenuOpens());
+    watch([appLocked, () => accounts.switching], () => void drainMenuOpens());
     // Sync desktop edge dock preference toggled or dragged from the floating window.
     const applyEdgeDockPref = (
       state: Pick<EdgeDockState, "enabled" | "collapsed" | "side" | "yRatio" | "lockedPosition"> | null | undefined,
@@ -11876,6 +11917,8 @@ export async function bootstrap() {
   ]);
   accounts.list = list ?? [];
   if (local) accounts.keepPlaying = local.keepPlayingOnSwitch;
+  menuPageReady = true;
+  void drainMenuOpens();
   // Every account's uploads and downloads: All Accounts lists them, and they keep running.
   void loadUploads();
   void loadDownloads();

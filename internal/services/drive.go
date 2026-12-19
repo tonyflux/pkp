@@ -270,10 +270,17 @@ type DriveService struct {
 	webviewMu sync.Mutex
 	webview   *application.WebviewWindow
 
-	viewerMu      sync.Mutex
-	viewerWindows map[uint]viewerWindow
-	previewOwners map[uint]bool
-	shareImports  shareImportState
+	// Wails cancels the app context before stopping LAN and the other
+	// services. Direct callers can also shut this service down on its own.
+	appDone  <-chan struct{}
+	stopping atomic.Bool
+
+	menu           *MenuBarService
+	viewerMu       sync.Mutex
+	viewerWindows  map[uint]viewerWindow
+	viewerDispatch func(func())
+	previewOwners  map[uint]bool
+	shareImports   shareImportState
 
 	// mu guards accounts and current. A session's own fields are under its
 	// own lock, taken after this one.
@@ -410,8 +417,10 @@ func (d *DriveService) ServiceName() string { return "DriveService" }
 
 // ServiceStartup restores every stored session.
 func (d *DriveService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	d.appDone = ctx.Done()
 	// Library users have no application event loop; explicit tests remain available.
 	if application.Get() != nil {
+		d.viewerDispatch = application.InvokeAsync
 		d.watchConnectivity(ctx)
 	}
 	if err := d.restore(); err != nil && !errors.Is(err, drive.ErrNoCredentials) {
@@ -463,10 +472,20 @@ func (d *DriveService) Status() DriveStatus {
 	return status
 }
 
+func (d *DriveService) shuttingDown() bool {
+	select {
+	case <-d.appDone:
+		return true
+	default:
+		return d.stopping.Load()
+	}
+}
+
 // ServiceShutdown writes where playback was left and stops every account's
 // transfers and index loop. It runs before PlayerService's shutdown, whose
 // position it records.
 func (d *DriveService) ServiceShutdown() error {
+	d.stopping.Store(true)
 	d.closeMCP()
 	d.CancelSignIn()
 	// LAN preparation shares the account queues; revoke readers and settle it
@@ -1567,15 +1586,14 @@ func sessionEnded(err error) bool {
 // renew: its client and index go, its transfers stop and stay listed, and the
 // token manager stays so the account can be signed back in. Other accounts
 // carry on. Only the client that failed is dropped; a sign-in that replaced
-// it in the meantime stands. idxMu is held throughout so such a sign-in
-// cannot open its index before this one is closed.
+// it in the meantime stands. Only invalidation and closing the old index
+// need to exclude another index swap, never callbacks or UI dispatch.
 func (d *DriveService) expire(s *accountSession, client *drive.Client) {
 	d.idxMu.Lock()
-	defer d.idxMu.Unlock()
-
 	s.mu.Lock()
 	if client == nil || s.client != client {
 		s.mu.Unlock()
+		d.idxMu.Unlock()
 		return
 	}
 	uploads, downloads := s.uploads, s.downloads
@@ -1583,7 +1601,10 @@ func (d *DriveService) expire(s *accountSession, client *drive.Client) {
 	// It was turned down, or there was none: the next sign-in brings one.
 	s.password = ""
 	s.needsPassword = true
+	epoch := s.sessionEpoch.Add(1)
 	s.mu.Unlock()
+	d.closeIndexLocked(s)
+	d.idxMu.Unlock()
 
 	d.log.Warn("drive: session expired, sign-in required", "account", s.key)
 	if uploads != nil {
@@ -1593,15 +1614,10 @@ func (d *DriveService) expire(s *accountSession, client *drive.Client) {
 	if downloads != nil {
 		downloads.Close()
 	}
-	d.closeIndexLocked(s)
 	d.emitAccounts()
-	name := ""
-	for _, a := range d.Accounts() {
-		if a.ID == s.key {
-			name = accountName(a)
-		}
+	if a := s.view(false); a.NeedsPassword && s.sessionEpoch.Load() == epoch && !d.shuttingDown() {
+		d.announce(notice{Kind: noticeSession, Account: s.key, Name: accountName(a), Failed: true})
 	}
-	d.announce(notice{Kind: noticeSession, Account: s.key, Name: name, Failed: true})
 }
 
 // mediaHeaders are replayed by the loopback proxy on every upstream range
@@ -1632,8 +1648,15 @@ func (d *DriveService) replaceIndex(s *accountSession, client *drive.Client) {
 	d.idxMu.Lock()
 	defer d.idxMu.Unlock()
 
-	d.closeIndexLocked(s)
+	// The client is published before installSession gets here. A late swap
+	// must neither reopen an expired client nor close its successor's index.
 	if client != nil {
+		if current, _ := s.api(); current != client {
+			return
+		}
+	}
+	d.closeIndexLocked(s)
+	if client != nil && !d.shuttingDown() {
 		d.openIndex(s, client)
 	}
 }

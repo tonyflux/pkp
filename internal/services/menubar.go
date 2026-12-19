@@ -16,6 +16,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"github.com/tonyflux/pkp/internal/crashlog"
 	"github.com/tonyflux/pkp/internal/download"
 	"github.com/tonyflux/pkp/internal/drive"
 	"github.com/tonyflux/pkp/internal/i18n"
@@ -34,8 +35,8 @@ import (
 // EventMenuBarState carries MenuBarState to the panel whenever it changes.
 const EventMenuBarState = "menubar:state"
 
-// EventMenuBarOpen tells the main window's page it was brought back and,
-// from the panel, what to show.
+// EventMenuBarOpen only wakes the main page. Destinations and file snapshots
+// stay behind the lock gate until that page asks for them.
 const EventMenuBarOpen = "menubar:open"
 
 const (
@@ -103,14 +104,19 @@ type MenuBarItem struct {
 	Blocked bool `json:"blocked"`
 }
 
-// MenuBarOpen is the payload of EventMenuBarOpen. Target is "app" (just the
-// window), "files", "transfers", "cloudAdd" or "assistant"; for transfers,
-// Source and Key name the list and the task whose details open; for the
-// assistant, Key is the arrival to organize.
+// MenuBarOpen is one main-page destination. ID identifies a delivery, not a
+// window: after a reload a late reply must not acknowledge its replacement.
 type MenuBarOpen struct {
-	Target string `json:"target"`
-	Source string `json:"source"`
-	Key    string `json:"key"`
+	ID     uint                 `json:"id"`
+	Target string               `json:"target"`
+	Source string               `json:"source"`
+	Key    string               `json:"key"`
+	Viewer *ViewerReturnRequest `json:"viewer,omitempty"`
+}
+
+type menuRequest struct {
+	MenuBarOpen
+	done chan bool // viewer handoffs only; never wait on the UI thread
 }
 
 // cloudRead is the last read of every signed-in account's moving cloud
@@ -126,25 +132,29 @@ type cloudRead struct {
 // quitting mean. Create it before the app (ShouldQuit goes into the app's
 // options), then Attach it to the app and its main window.
 type MenuBarService struct {
-	drive  *DriveService
-	player *PlayerService
-	log    *slog.Logger
+	drive   *DriveService
+	player  *PlayerService
+	log     *slog.Logger
+	crashes *crashlog.Recorder
 	// lock is App Lock, nil without one: closing the window locks, and the
 	// panel's state is redacted while it holds.
 	lock *AppLockService
 
 	app   *application.App
-	main  *application.WebviewWindow
-	panel *application.WebviewWindow
-	tray  *application.SystemTray
+	main  application.Window
+	panel application.Window
+	tray  interface {
+		PositionWindow(application.Window, int) error
+	}
+	dispatch func(func())
 
 	dirty chan struct{}
 
-	// hidden: the main window is closed to the menu bar. exitFull: it was
-	// closed in full screen and hides once full screen has ended.
-	hidden   atomic.Bool
-	exitFull atomic.Bool
-	trayHost atomic.Bool
+	// mainShown and exitFull belong to the UI thread. hidden is the requested
+	// state: a full-screen window stays visible until its transition ends.
+	mainShown, exitFull bool
+	hidden              atomic.Bool
+	trayHost            atomic.Bool
 	// shown: the panel is up.
 	shown atomic.Bool
 	// reading: a cloud read is under way.
@@ -154,6 +164,13 @@ type MenuBarService struct {
 	asking   atomic.Bool
 
 	mu sync.Mutex
+	// A second instance can arrive even before Attach. Native readiness and
+	// the main page's ability to navigate are separate milestones.
+	mainReady, panelReady, loading bool
+	focusMain, wantPanel           bool
+	panelHeight                    int
+	delivery                       uint
+	pendingOpen                    []*menuRequest
 	// unsaved is what the main window's page has typed and not submitted,
 	// in its words; "" for nothing.
 	unsaved string
@@ -176,12 +193,14 @@ type MenuBarService struct {
 
 // NewMenuBarService prepares the service; Attach wires it once the app and
 // its main window exist.
-func NewMenuBarService(drive *DriveService, player *PlayerService) *MenuBarService {
+func NewMenuBarService(drive *DriveService, player *PlayerService, crashes *crashlog.Recorder) *MenuBarService {
 	return &MenuBarService{
-		drive:  drive,
-		player: player,
-		log:    slog.Default(),
-		dirty:  make(chan struct{}, 1),
+		crashes:  crashes,
+		drive:    drive,
+		player:   player,
+		log:      slog.Default(),
+		dirty:    make(chan struct{}, 1),
+		dispatch: application.InvokeAsync,
 	}
 }
 
@@ -194,6 +213,9 @@ func NewMenuBarService(drive *DriveService, player *PlayerService) *MenuBarServi
 func (m *MenuBarService) Attach(app *application.App, main *application.WebviewWindow) {
 	m.app = app
 	m.main = main
+	m.drive.menu = m
+	app.OnShutdown(func() { m.quitting.Store(true) })
+	main.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) { m.mainRuntimeReady() })
 
 	main.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if m.quitting.Load() {
@@ -203,8 +225,8 @@ func (m *MenuBarService) Attach(app *application.App, main *application.WebviewW
 		m.closeMain()
 	})
 	hideAfterFullscreen := func(*application.WindowEvent) {
-		if m.exitFull.Swap(false) && m.hidden.Load() {
-			m.main.Hide()
+		if m.hidden.Load() {
+			m.syncWindows()
 		}
 	}
 	main.OnWindowEvent(events.Mac.WindowDidExitFullScreen, hideAfterFullscreen)
@@ -264,7 +286,13 @@ func (m *MenuBarService) Attach(app *application.App, main *application.WebviewW
 			DisableMenu:                       true,
 		},
 	})
+	m.panel.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+		m.panelWindowReady()
+	})
 	m.panel.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if m.quitting.Load() {
+			return
+		}
 		e.Cancel()
 		m.hidePanel(false)
 	})
@@ -274,16 +302,17 @@ func (m *MenuBarService) Attach(app *application.App, main *application.WebviewW
 		m.hidePanel(true)
 	})
 
-	m.tray = app.SystemTray.New()
+	tray := app.SystemTray.New()
+	m.tray = tray
 	if runtime.GOOS == "darwin" {
-		m.tray.SetTemplateIcon(menubar.Icon)
+		tray.SetTemplateIcon(menubar.Icon)
 	} else {
 		// No template tinting here: a black glyph on a dark taskbar is all
 		// but invisible. Wails swaps the two when the taskbar's theme flips.
-		m.tray.SetIcon(menubar.Icon).SetDarkModeIcon(menubar.IconOnDark)
+		tray.SetIcon(menubar.Icon).SetDarkModeIcon(menubar.IconOnDark)
 	}
-	m.tray.OnClick(m.toggle)
-	m.tray.OnRightClick(m.toggle)
+	tray.OnClick(m.toggle)
+	tray.OnRightClick(m.toggle)
 
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		menubar.WatchClicks(func() {
@@ -466,20 +495,143 @@ func (m *MenuBarService) readInbox() {
 	m.mark()
 }
 
-/* ---------------- the panel ---------------- */
+/* ---------------- window lifecycle ---------------- */
 
-func (m *MenuBarService) toggle() {
-	if m.panel == nil {
-		return
+// MainWindowPlaced completes the first frame restore, after WindowRuntimeReady.
+//
+//wails:ignore
+func (m *MenuBarService) MainWindowPlaced() {
+	if m.lock != nil && m.lock.Locked() {
+		m.lock.shieldAll(true)
 	}
-	if m.shown.Load() {
-		m.hidePanel(false)
+	m.mu.Lock()
+	m.mainReady = true
+	m.mu.Unlock()
+	m.syncWindows()
+}
+
+// PageLoading is called before serving a new document, including automatic
+// WebView2 recovery. Native placement survives a reload, delivery IDs do not.
+//
+//wails:ignore
+func (m *MenuBarService) PageLoading(name string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch name {
+	case "main":
+		m.loading = true
+		if len(m.pendingOpen) != 0 {
+			m.pendingOpen[0].ID = 0
+		}
+	case "menubar":
+		m.panelReady = false
+	}
+}
+
+func (m *MenuBarService) mainRuntimeReady() {
+	m.mu.Lock()
+	m.loading = false
+	m.mu.Unlock()
+	m.syncWindows()
+}
+
+func (m *MenuBarService) panelWindowReady() {
+	m.mu.Lock()
+	m.panelReady = true
+	m.mu.Unlock()
+	m.syncWindows()
+}
+
+func (m *MenuBarService) syncWindows() {
+	m.mu.Lock()
+	started := m.mainReady || m.panelReady
+	m.mu.Unlock()
+	if started && !m.quitting.Load() {
+		m.dispatch(m.applyWindows)
+	}
+}
+
+// Read the latest intent on the UI thread, not when scheduling the callback.
+// Never hold mu across a native call: it can dispatch another window event.
+func (m *MenuBarService) applyWindows() {
+	if m.quitting.Load() || (m.app != nil && m.app.Context().Err() != nil) {
 		return
 	}
 	m.mu.Lock()
-	reclick := time.Since(m.autoHidden) < menuBarReclick
+	panelReady, wantPanel, height := m.panelReady, m.wantPanel, m.panelHeight
+	if panelReady {
+		m.panelHeight = 0
+	}
+	ready, hidden, focus := m.mainReady && !m.loading, m.hidden.Load(), m.focusMain
+	wake := len(m.pendingOpen) != 0
+	if ready {
+		m.focusMain = false
+	}
 	m.mu.Unlock()
-	if reclick {
+
+	if panelReady {
+		if height > 0 {
+			m.fitPanel(height)
+		}
+		if wantPanel != m.shown.Load() {
+			m.setPanelVisible(wantPanel)
+		}
+	}
+	if !ready {
+		return
+	}
+	if hidden {
+		if m.mainShown {
+			if !m.main.IsFullscreen() {
+				m.mainShown, m.exitFull = false, false
+				m.crashes.Window("main", "hide", false)
+				m.main.Hide()
+			} else if !m.exitFull {
+				m.exitFull = true
+				m.main.UnFullscreen()
+			}
+		}
+		return
+	}
+	m.exitFull = false
+	if !m.mainShown || focus {
+		m.mainShown = true
+		if focus && m.main.IsMinimised() {
+			m.main.UnMinimise()
+		}
+		m.crashes.Window("main", "show", false)
+		m.main.Show()
+		if focus {
+			m.crashes.Window("main", "focus", false)
+			m.main.Focus()
+		}
+	}
+	if wake {
+		m.main.EmitEvent(EventMenuBarOpen)
+	}
+}
+
+func (m *MenuBarService) toggle() {
+	m.mu.Lock()
+	if !m.wantPanel && time.Since(m.autoHidden) < menuBarReclick {
+		m.mu.Unlock()
+		return
+	}
+	m.wantPanel = !m.wantPanel
+	m.mu.Unlock()
+	m.syncWindows()
+}
+
+func (m *MenuBarService) setPanelVisible(show bool) {
+	m.shown.Store(show)
+	if !show {
+		m.crashes.Window("menubar", "hide", false)
+		m.panel.Hide()
+		m.mu.Lock()
+		m.cloudGen++
+		m.cloud = cloudRead{}
+		m.mu.Unlock()
+		m.mark()
 		return
 	}
 	if runtime.GOOS == "windows" {
@@ -488,8 +640,9 @@ func (m *MenuBarService) toggle() {
 	if err := m.tray.PositionWindow(m.panel, menuBarGap); err != nil {
 		m.log.Warn("menubar: panel not placed", "error", err)
 	}
-	m.shown.Store(true)
+	m.crashes.Window("menubar", "show", false)
 	m.panel.Show()
+	m.crashes.Window("menubar", "focus", false)
 	m.panel.Focus()
 	go m.readCloud()
 	m.mark()
@@ -498,20 +651,17 @@ func (m *MenuBarService) toggle() {
 // hidePanel puts the panel away; auto when it went by itself (focus left,
 // a click elsewhere) rather than by the item or Esc.
 func (m *MenuBarService) hidePanel(auto bool) {
-	if m.panel == nil || !m.shown.Swap(false) {
+	m.mu.Lock()
+	if !m.wantPanel || (auto && !m.shown.Load()) {
+		m.mu.Unlock()
 		return
 	}
-	m.panel.Hide()
-	m.mu.Lock()
+	m.wantPanel = false
 	if auto {
 		m.autoHidden = time.Now()
 	}
-	// The next opening reads the cloud afresh; until then nothing claims
-	// what an old read said.
-	m.cloudGen++
-	m.cloud = cloudRead{}
 	m.mu.Unlock()
-	m.mark()
+	m.syncWindows()
 }
 
 // Dismiss closes the panel (Esc).
@@ -521,9 +671,13 @@ func (m *MenuBarService) Dismiss() {
 
 // Fit makes the panel as tall as its page, height in points.
 func (m *MenuBarService) Fit(height int) {
-	if m.panel == nil {
-		return
-	}
+	m.mu.Lock()
+	m.panelHeight = height
+	m.mu.Unlock()
+	m.syncWindows()
+}
+
+func (m *MenuBarService) fitPanel(height int) {
 	if runtime.GOOS == "darwin" {
 		menubar.Fit(m.panel.NativeWindow(), height, menuBarMargin)
 		return
@@ -551,27 +705,104 @@ func (m *MenuBarService) Fit(height int) {
 // list and the task to open), "cloudAdd" or "assistant" (key is the arrival
 // to organize).
 func (m *MenuBarService) Open(target, source, key string) {
-	m.hidePanel(false)
-	if m.main == nil {
-		return
+	if m.enqueue(&menuRequest{MenuBarOpen: MenuBarOpen{Target: target, Source: source, Key: key}}) {
+		m.syncWindows()
+		m.mark()
 	}
+}
+
+func (m *MenuBarService) enqueue(req *menuRequest) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.quitting.Load() {
+		return false
+	}
+	m.wantPanel, m.focusMain = false, true
 	m.hidden.Store(false)
-	m.exitFull.Store(false)
-	if m.main.IsMinimised() {
-		m.main.UnMinimise()
+	// Repeated launches only need one raise. Preserve explicit destinations.
+	if req.Target != "app" || len(m.pendingOpen) == 0 {
+		m.pendingOpen = append(m.pendingOpen, req)
 	}
-	m.main.Show()
-	m.main.Focus()
-	m.mark()
-	if m.app != nil {
-		m.app.Event.Emit(EventMenuBarOpen, MenuBarOpen{Target: target, Source: source, Key: key})
+	return true
+}
+
+func (m *MenuBarService) mainCaller(ctx context.Context) bool {
+	caller := callerWindow(ctx)
+	return caller != nil && m.main != nil && caller.ID() == m.main.ID() && !m.quitting.Load()
+}
+
+// NextOpen returns the pending destination without consuming it. The page
+// pulls after bootstrap as well as on wake, so a missing listener loses nothing.
+func (m *MenuBarService) NextOpen(ctx context.Context) *MenuBarOpen {
+	if !m.mainCaller(ctx) {
+		return nil
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.mainReady || m.loading || m.hidden.Load() || len(m.pendingOpen) == 0 {
+		return nil
+	}
+	req := m.pendingOpen[0]
+	if req.ID == 0 {
+		m.delivery++
+		req.ID = m.delivery
+	}
+	open := req.MenuBarOpen
+	return &open
+}
+
+// OpenPending rechecks a delivery after waiting for the account switch prompt.
+func (m *MenuBarService) OpenPending(ctx context.Context, id uint) bool {
+	if !m.mainCaller(ctx) || id == 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.pendingOpen) != 0 && m.pendingOpen[0].ID == id
+}
+
+// FinishOpen commits only the current page's delivery. A rejected viewer
+// handoff leaves the detached window open and available for another attempt.
+func (m *MenuBarService) FinishOpen(ctx context.Context, id uint, restored bool) error {
+	if !m.mainCaller(ctx) || id == 0 {
+		return context.Canceled
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.pendingOpen) == 0 || m.pendingOpen[0].ID != id {
+		return context.Canceled
+	}
+	req := m.pendingOpen[0]
+	m.pendingOpen = slices.Delete(m.pendingOpen, 0, 1)
+	if req.done != nil {
+		req.done <- restored
+	}
+	return nil
+}
+
+// Remove a closed or timed-out viewer wherever it is in the queue. A timeout
+// competes with FinishOpen under the same lock, never with a subsequent retry.
+func (m *MenuBarService) cancelReturn(id uint, pending *menuRequest) bool {
+	m.mu.Lock()
+	for i, req := range m.pendingOpen {
+		if req.Viewer != nil && req.Viewer.State.WindowID == id && (pending == nil || pending == req) {
+			m.pendingOpen = slices.Delete(m.pendingOpen, i, i+1)
+			req.done <- false
+			m.mu.Unlock()
+			if i == 0 {
+				m.syncWindows()
+			}
+			return true
+		}
+	}
+	m.mu.Unlock()
+	return false
 }
 
 // Quit is the panel's Quit PKP: the same quit as ⌘Q, question included.
 func (m *MenuBarService) Quit() {
 	m.hidePanel(false)
-	if m.app != nil {
+	if m.app != nil && !m.quitting.Load() && m.app.Context().Err() == nil {
 		m.app.Quit()
 	}
 }
@@ -641,13 +872,17 @@ func (m *MenuBarService) closeMain() {
 	if m.lock != nil {
 		go m.lock.lockIfEnabled()
 	}
+	m.mu.Lock()
 	m.hidden.Store(true)
-	if m.main.IsFullscreen() {
-		m.exitFull.Store(true)
-		m.main.UnFullscreen()
-	} else {
-		m.main.Hide()
+	m.focusMain = false
+	for _, req := range m.pendingOpen {
+		if req.done != nil {
+			req.done <- false
+		}
 	}
+	m.pendingOpen = nil
+	m.mu.Unlock()
+	m.syncWindows()
 	go m.quiet()
 	m.mark()
 }
@@ -706,11 +941,16 @@ func (m *MenuBarService) ShouldQuit() bool {
 func (m *MenuBarService) ask(question string) {
 	menubar.Activate()
 	dialog := m.app.Dialog.Question().SetTitle(i18n.T("退出 PKP？")).SetMessage(question)
-	stay := dialog.AddButton(i18n.T("继续运行")).OnClick(func() {
+	stayLabel, quitLabel := i18n.T("继续运行"), i18n.T("退出 PKP")
+	if runtime.GOOS == "windows" {
+		// Wails maps MessageBox's localized Yes/No result back to these keys.
+		stayLabel, quitLabel = "No", "Yes"
+	}
+	stay := dialog.AddButton(stayLabel).OnClick(func() {
 		m.asking.Store(false)
 		m.cancelUpdateInstall()
 	})
-	dialog.AddButton(i18n.T("退出 PKP")).OnClick(func() {
+	dialog.AddButton(quitLabel).OnClick(func() {
 		m.asking.Store(false)
 		if m.approveQuit() {
 			go m.app.Quit()

@@ -13,7 +13,7 @@ const backend = vi.hoisted(() => ({
 }));
 
 vi.mock("@wailsio/runtime", () => ({
-  Events: { On: (name: string, handler: (event: { data: unknown }) => void) => { backend.listeners.set(name, handler); return () => {}; } },
+  Events: { On: (name: string, handler: (event: { data: unknown }) => void) => { backend.listeners.set(name, handler); return () => {}; }, Emit: async () => false },
   Window: { Get: () => ({}) }, Browser: {}, Clipboard: {}, Dialogs: {},
 }));
 vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {

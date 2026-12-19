@@ -2153,15 +2153,15 @@ export interface MenuBarItem {
 }
 
 /**
- * MenuBarOpen is the payload of EventMenuBarOpen. Target is "app" (just the
- * window), "files", "transfers", "cloudAdd" or "assistant"; for transfers,
- * Source and Key name the list and the task whose details open; for the
- * assistant, Key is the arrival to organize.
+ * MenuBarOpen is one main-page destination. ID identifies a delivery, not a
+ * window: after a reload a late reply must not acknowledge its replacement.
  */
 export interface MenuBarOpen {
+    "id": number;
     "target": string;
     "source": string;
     "key": string;
+    "viewer"?: ViewerReturnRequest | null;
 }
 
 /**

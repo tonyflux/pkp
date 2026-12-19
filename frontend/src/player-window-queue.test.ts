@@ -14,6 +14,8 @@ it("sends a queue selection to the main player window without calling the drive"
   const emit = vi.spyOn(events, "Emit");
   // The store reads location at module load, so simulate a separate window before importing it.
   const { player, playAt, playNextTrack, playPreviousTrack, resumePrompt, answerResumePrompt } = await import("./store");
+  // Preference sync runs at window startup, before the first queue command.
+  emit.mockClear();
   player.playlist = [{ id: "second", name: "second.mp4", category: "video" } as Entry];
   player.index = 0;
   await playAt(0);

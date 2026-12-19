@@ -4,9 +4,10 @@ import Icon from "./Icon.vue";
 import { updates, remindUpdateLater, ignoreUpdate } from "../updatestore";
 import { openSettings } from "../store";
 import { t } from "../i18n";
-const introduced = ref(localStorage.getItem("pkp.updateNotice") === "1");
+import { preferences } from "../preferences";
+const introduced = ref(preferences.getItem("pkp.updateNotice") === "1");
 const busy = computed(() => updates.pending || ["checking", "downloading", "preparing", "confirming", "installing"].includes(updates.state?.phase ?? ""));
-function dismissIntro() { introduced.value = true; localStorage.setItem("pkp.updateNotice", "1"); }
+function dismissIntro() { introduced.value = true; preferences.setItem("pkp.updateNotice", "1"); }
 function open() { dismissIntro(); openSettings("updates"); }
 </script>
 <template>

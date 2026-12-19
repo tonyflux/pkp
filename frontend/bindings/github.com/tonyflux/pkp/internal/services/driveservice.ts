@@ -528,13 +528,6 @@ export function FindFolders(account: string, path: string): $CancellablePromise<
 }
 
 /**
- * FinishViewerReturn closes the detached window only after the main page receives it.
- */
-export function FinishViewerReturn(windowID: number, restored: boolean): $CancellablePromise<void> {
-    return $Call.ByID(2857869054, windowID, restored);
-}
-
-/**
  * FolderCovers reads the covers of folderIDs from account's index. Before
  * the index has completed a walk it refuses (errIndexNotReady): a cover
  * from part of the drive would show folders as emptier than they are.

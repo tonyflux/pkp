@@ -1,4 +1,5 @@
 import { computed, ref } from "vue";
+import { preferences, sharePlaybackPreference } from "./preferences";
 
 export type ResumePolicy = "ask" | "auto" | "start";
 
@@ -20,27 +21,28 @@ function speedPreferenceFrom(value: string | null): { remember: boolean; speed: 
   }
 }
 
-export const resumePolicy = ref<ResumePolicy>(policyFrom(localStorage.getItem(RESUME_KEY)));
-const speedPreference = ref(speedPreferenceFrom(localStorage.getItem(SPEED_KEY)));
+export const resumePolicy = ref<ResumePolicy>(policyFrom(preferences.getItem(RESUME_KEY)));
+const speedPreference = ref(speedPreferenceFrom(preferences.getItem(SPEED_KEY)));
 export const rememberSpeed = computed(() => speedPreference.value.remember);
 export const savedSpeed = computed(() => speedPreference.value.speed);
 
+const savePolicy = sharePlaybackPreference(RESUME_KEY, resumePolicy, (value) => value === policyFrom(value));
+const saveSpeed = sharePlaybackPreference(
+  SPEED_KEY, speedPreference,
+  (value) => typeof value?.remember === "boolean" && (value.remember ? SPEEDS.includes(value.speed) : value.speed === 1),
+  JSON.stringify,
+);
+
 export function setResumePolicy(policy: ResumePolicy): void {
-  resumePolicy.value = policyFrom(policy);
-  localStorage.setItem(RESUME_KEY, resumePolicy.value);
+  savePolicy(policyFrom(policy));
 }
 
 export function setRememberSpeed(on: boolean, currentSpeed: number): void {
-  const preference = { remember: on, speed: on && SPEEDS.includes(currentSpeed) ? currentSpeed : 1 };
-  localStorage.setItem(SPEED_KEY, JSON.stringify(preference));
-  speedPreference.value = preference;
+  saveSpeed({ remember: on, speed: on && SPEEDS.includes(currentSpeed) ? currentSpeed : 1 });
 }
 
 export function recordSpeed(speed: number): void {
-  if (!rememberSpeed.value || !SPEEDS.includes(speed)) return;
-  const preference = { remember: true, speed };
-  localStorage.setItem(SPEED_KEY, JSON.stringify(preference));
-  speedPreference.value = preference;
+  if (rememberSpeed.value && SPEEDS.includes(speed)) saveSpeed({ remember: true, speed });
 }
 
 window.addEventListener("storage", (event) => {

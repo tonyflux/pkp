@@ -7,12 +7,165 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"testing/synctest"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/tonyflux/pkp/internal/drive"
 )
+
+type dockWindowRecorder struct {
+	queue       chan func()
+	calls       []string
+	size        [2]int
+	unavailable bool
+}
+
+func (w *dockWindowRecorder) invokeSync(fn func()) {
+	if w.queue == nil {
+		fn()
+		return
+	}
+	done := make(chan struct{})
+	w.queue <- func() { defer close(done); fn() }
+	<-done
+}
+
+func (w *dockWindowRecorder) screenMetrics() (int, int) {
+	w.calls = append(w.calls, "metrics")
+	return 1920, 1080
+}
+
+func (w *dockWindowRecorder) place(width, height int, _ string, _ float64) bool {
+	w.calls = append(w.calls, "place")
+	w.size = [2]int{width, height}
+	return !w.unavailable
+}
+
+func (w *dockWindowRecorder) show() { w.calls = append(w.calls, "show") }
+func (w *dockWindowRecorder) hide() { w.calls = append(w.calls, "hide") }
+
+func (w *dockWindowRecorder) expect(t *testing.T, want ...string) {
+	t.Helper()
+	if !slices.Equal(w.calls, want) {
+		t.Fatalf("native calls = %v, want %v", w.calls, want)
+	}
+	w.calls = nil
+}
+
+func TestEdgeDockWaitsForRuntime(t *testing.T) {
+	d := &DriveService{current: &accountSession{key: "one"}, configErr: errConfigDir}
+	e := NewEdgeDockService(d, nil, nil, nil, "")
+	w := &dockWindowRecorder{}
+	e.win = w
+	e.syncVisibility()
+	e.Resize(200, 300)
+	e.BeginDrag()
+	e.EndDrag(0, 0)
+	w.expect(t)
+
+	e.windowReady()
+	w.expect(t, "place", "show")
+	if w.size != [2]int{200, 300} {
+		t.Errorf("first show lost early resize: %v", w.size)
+	}
+	e.PageLoading()
+	e.syncVisibility()
+	e.onWindowThread(e.hideWindow)
+	w.expect(t)
+	e.windowReady()    // page reload
+	e.syncVisibility() // DPI change
+	w.expect(t, "place", "place")
+	e.onWindowThread(e.hideWindow)
+	e.onWindowThread(e.hideWindow)
+	w.expect(t, "hide")
+	e.syncVisibility()
+	w.expect(t, "place", "show")
+	d.current = nil
+	e.syncVisibility()
+	e.syncVisibility()
+	w.expect(t, "hide")
+}
+
+func TestEdgeDockHiddenStartup(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		d := &DriveService{}
+		e := NewEdgeDockService(d, nil, nil, &AppLockService{locked: true}, "")
+		w := &dockWindowRecorder{}
+		e.win = w
+		if disabled {
+			d.current = &accountSession{key: "one"}
+			e.SetEnabled(false)
+		}
+		e.syncVisibility()
+		e.windowReady()
+		e.Resize(180, 300)
+		e.onWindowThread(e.hideWindow)
+		w.expect(t)
+
+		w.unavailable = true
+		if disabled {
+			e.SetEnabled(true)
+		} else {
+			d.current = &accountSession{key: "one"}
+			e.syncVisibility()
+		}
+		w.expect(t, "place")
+		w.unavailable = false
+		e.syncVisibility()
+		e.SetEnabled(false)
+		e.SetEnabled(false)
+		w.expect(t, "place", "show", "hide")
+	}
+}
+
+func TestEdgeDockQueuedVisibilityUsesLatestState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &DriveService{current: &accountSession{key: "one"}}
+		menu := &MenuBarService{}
+		e := NewEdgeDockService(d, nil, menu, &AppLockService{locked: true}, "")
+		w := &dockWindowRecorder{queue: make(chan func())}
+		e.win = w
+
+		// The initial show is queued, but a disable reaches the UI thread first.
+		go e.windowReady()
+		initial := <-w.queue
+		go e.SetEnabled(false)
+		(<-w.queue)()
+		initial()
+		synctest.Wait()
+		w.expect(t)
+
+		go e.SetEnabled(true)
+		(<-w.queue)()
+		synctest.Wait()
+		w.expect(t, "place", "show")
+
+		// A resize queued before sign-out must not touch the hidden window.
+		go e.Resize(276, 348)
+		resize := <-w.queue
+		d.mu.Lock()
+		d.current = nil
+		d.mu.Unlock()
+		go e.syncVisibility()
+		(<-w.queue)()
+		resize()
+		synctest.Wait()
+		w.expect(t, "hide")
+
+		d.mu.Lock()
+		d.current = &accountSession{key: "two"}
+		d.mu.Unlock()
+		go e.syncVisibility()
+		pending := <-w.queue
+		menu.quitting.Store(true)
+		pending()
+		synctest.Wait()
+		w.expect(t)
+	})
+}
 
 func TestEdgeDockPrefPersistence(t *testing.T) {
 	dir := t.TempDir()

@@ -15,6 +15,7 @@
 // its notifications and errors match; every window follows `language:state`
 // (store.ts watchLanguage). localStorage keeps the last one for first paint.
 import { reactive } from "vue";
+import { preferences } from "./preferences";
 import catalog from "./locales";
 import type { Entry, Params, Text } from "./locales/types";
 
@@ -69,10 +70,10 @@ export function resolveLocale(tags: readonly string[]): Locale {
 }
 
 function initial(): { pref: LanguagePref; locale: Locale } {
-  const saved = localStorage.getItem(PREF_KEY);
+  const saved = preferences.getItem(PREF_KEY);
   const pref: LanguagePref = saved === "system" || isLocale(saved) ? saved : "system";
   if (pref !== "system") return { pref, locale: pref };
-  const last = localStorage.getItem(LOCALE_KEY);
+  const last = preferences.getItem(LOCALE_KEY);
   return { pref, locale: isLocale(last) ? last : resolveLocale(navigator.languages ?? [navigator.language]) };
 }
 
@@ -83,8 +84,8 @@ document.documentElement.lang = TAG[i18n.locale];
 export function applyLanguage(pref: LanguagePref, locale: Locale) {
   i18n.pref = pref;
   i18n.locale = locale;
-  localStorage.setItem(PREF_KEY, pref);
-  localStorage.setItem(LOCALE_KEY, locale);
+  preferences.setItem(PREF_KEY, pref);
+  preferences.setItem(LOCALE_KEY, locale);
   document.documentElement.lang = TAG[locale];
 }
 

@@ -902,6 +902,7 @@ export default {
   "已撤销本次整理": { tw: "已復原本次整理", en: "Organize undone", ja: "今回の整理を取り消しました", ko: "이번 정리를 실행 취소했습니다" },
   "常用整理规则": { tw: "常用整理規則", en: "Saved organize rule", ja: "よく使う整理ルール", ko: "자주 쓰는 정리 규칙" },
   "已保存为整理规则：{name}": { tw: "已儲存為整理規則：{name}", en: "Saved as rule: {name}", ja: "ルールを保存：{name}", ko: "규칙으로 저장됨: {name}" },
+  "无法更新本机的整理规则，请检查存储权限和可用空间。": { tw: "無法更新本機的整理規則，請檢查儲存權限和可用空間。", en: "Couldn't update the rules on this device. Check storage permissions and available space.", ja: "この端末の整理ルールを更新できませんでした。ストレージの権限と空き容量を確認してください。", ko: "이 기기의 정리 규칙을 업데이트하지 못했습니다. 저장소 권한과 여유 공간을 확인하세요." },
   "正在仅本机检索…": { tw: "正在僅本機檢索…", en: "Searching locally…", ja: "ローカルのみ検索中…", ko: "로컬에서만 검색 중…" },
   "当前处于「仅本地」模式，未向外部模型发送任何内容。": { tw: "目前處於「僅本機」模式，未向外部模型傳送任何內容。", en: "Local-only mode: nothing was sent to any external model.", ja: "ローカル専用モードのため、外部モデルへ一切送信していません。", ko: "로컬 전용 모드이므로 외부 모델로 아무것도 전송하지 않았습니다." },
   "已按本地规则生成整理方案": { tw: "已依本機規則產生整理方案", en: "Generated organize plan via local rules", ja: "ローカルルールで整理プランを作成しました", ko: "로컬 규칙으로 정리 계획을 생성했습니다" },

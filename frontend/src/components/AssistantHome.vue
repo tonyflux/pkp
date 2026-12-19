@@ -28,6 +28,7 @@ import {
   indexReady,
   indexText,
   loadAssistantInsights,
+  notify,
   openArrival,
   openArrivals,
   openAssistantRecord,
@@ -164,8 +165,11 @@ const rules = ref<SavedOrgRule[]>([]);
 const ledgerTab = ref<"ledger" | "talks">("ledger");
 
 function removeRule(id: string) {
-  deleteOrgRule(id);
-  rules.value = loadOrgRules();
+  try {
+    rules.value = deleteOrgRule(id);
+  } catch {
+    notify(t("无法更新本机的整理规则，请检查存储权限和可用空间。"), "error");
+  }
 }
 
 function runRulePrompt(rule: SavedOrgRule) {

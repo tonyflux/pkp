@@ -15,6 +15,7 @@ import type { FolderChoice } from "../../bindings/github.com/tonyflux/pkp/intern
 import { accounts, accountLabel, appLocked, notify, openNav, trailPath } from "../store";
 import { bytes } from "../format";
 import { i18n, t } from "../i18n";
+import { preferences } from "../preferences";
 import { lan, LANService, changeLAN, refreshLAN, refreshLANTasks, loadLANInterfaces, lanError, lanTaskState, type LANSpace } from "../lanstore";
 import { loadSync, sync, syncStateName, type SyncPair } from "../syncstore";
 
@@ -168,7 +169,7 @@ function open(kind: Exclude<typeof modal.value, "">, id = "") {
   if (lan.busy || picking.value) return;
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   targetID.value = id || selected.value; acknowledged.value = false; modalError.value = ""; password.value = ""; repeat.value = "";
-  needsAcknowledgement.value = (kind !== "password" || !!lan.status?.hasPassword) && localStorage.getItem(`pkp.lan.confirmed.${kind}`) !== "1";
+  needsAcknowledgement.value = (kind !== "password" || !!lan.status?.hasPassword) && preferences.getItem(`pkp.lan.confirmed.${kind}`) !== "1";
   if (!needsAcknowledgement.value && kind !== "create" && kind !== "password") { void perform(kind); return; }
   modal.value = kind;
   showPassword.value = false;
@@ -343,7 +344,7 @@ async function perform(kind: Exclude<typeof modal.value, "">) {
     }
   });
   if (ok) {
-    if (needsAcknowledgement.value) localStorage.setItem(`pkp.lan.confirmed.${kind}`, "1");
+    if (needsAcknowledgement.value) preferences.setItem(`pkp.lan.confirmed.${kind}`, "1");
     close();
   } else modalError.value = lan.error;
 }

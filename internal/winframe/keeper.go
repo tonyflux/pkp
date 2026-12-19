@@ -1,6 +1,7 @@
 package winframe
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"time"
@@ -12,15 +13,14 @@ import (
 const (
 	// saveDelay coalesces a drag or a live resize into one write.
 	saveDelay = 500 * time.Millisecond
-	// readyWait bounds how long placement waits for Wails to know the
-	// screens and to have created the native window. Both happen on their
-	// own goroutines around ApplicationStarted; past this the window is
-	// shown wherever it is rather than not at all.
+	// The screen cache can lag behind the window's own ready event.
 	readyWait = 3 * time.Second
+	// The page is local. Account and network calls, including App Lock, need
+	// not finish before Vue mounts the splash or the lock screen.
+	pageWait = 15 * time.Second
 )
 
-// Keeper places a window created Hidden once the app has started, shows it,
-// and from then on remembers its last normal frame at path.
+// Keeper places a hidden window once its runtime is ready and remembers its normal frame.
 type Keeper struct {
 	window *application.WebviewWindow
 	// path is "" when there is no config directory: the window is still
@@ -35,17 +35,49 @@ type Keeper struct {
 	last   Rect
 	dirty  bool
 	timer  *time.Timer
+	page   pageWatch
 }
 
-// Attach wires a Keeper to window, which must have been created Hidden.
-// Call it before app.Run.
-func Attach(app *application.App, window *application.WebviewWindow, path string, log *slog.Logger) *Keeper {
+// Attach starts a hidden window registered with Window.Add, not NewWithOptions.
+// Only Run returning proves the native creation pump has unwound.
+func Attach(app *application.App, window *application.WebviewWindow, path string, log *slog.Logger, placed, failed func()) *Keeper {
 	k := &Keeper{window: window, path: path, log: log}
-	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		k.place(app)
+	k.page = pageWatch{
+		ctx: app.Context(), invoke: application.InvokeAsync, failed: failed,
+		place: func() { go k.place(app, placed) },
+		reload: func() {
+			log.Warn("window: main page not ready, reloading once")
+			// ForceReload is a no-op on Windows. A fresh navigation also
+			// works if JavaScript on the first page never ran.
+			window.SetURL("/")
+		},
+	}
+	window.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) { k.page.observe(runtimeUp) })
+	app.Event.On("main:mounted", func(ev *application.CustomEvent) {
+		if ev.Sender == window.Name() {
+			k.page.observe(pageMounted)
+		}
 	})
-	window.OnWindowEvent(events.Common.WindowDidMove, func(*application.WindowEvent) { k.changed() })
-	window.OnWindowEvent(events.Common.WindowDidResize, func(*application.WindowEvent) { k.changed() })
+	start := sync.OnceFunc(func() {
+		if app.Context().Err() == nil {
+			window.Run()
+			k.page.observe(nativeUp)
+		}
+	})
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { start() })
+	app.OnShutdown(k.page.stop)
+	changed := func(*application.WindowEvent) {
+		if app.Context().Err() != nil {
+			return
+		}
+		application.InvokeAsync(func() {
+			if app.Context().Err() == nil {
+				k.changed()
+			}
+		})
+	}
+	window.OnWindowEvent(events.Common.WindowDidMove, changed)
+	window.OnWindowEvent(events.Common.WindowDidResize, changed)
 	// A hook runs before the window goes; it only writes what changed()
 	// already read, so it never touches a closing window.
 	window.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) { k.flush() })
@@ -53,9 +85,104 @@ func Attach(app *application.App, window *application.WebviewWindow, path string
 	return k
 }
 
+// PageLoading starts a fresh handshake, including on renderer recovery.
+func (k *Keeper) PageLoading() { k.page.observe(loading) }
+
+type pageSignal uint8
+
+const (
+	loading     pageSignal = 0
+	nativeUp    pageSignal = 1
+	runtimeUp   pageSignal = 2
+	pageMounted pageSignal = 4
+)
+
+// The timeout covers document startup, not native creation, sign-in or API
+// latency. A retry's own navigation must not replenish its retry budget.
+type pageWatch struct {
+	ctx                   context.Context
+	invoke                func(func())
+	place, reload, failed func()
+	mu                    sync.Mutex
+	seen                  pageSignal
+	retried               bool
+	timer                 *time.Timer
+}
+
+func (p *pageWatch) observe(signal pageSignal) {
+	p.mu.Lock()
+	if signal == loading {
+		p.seen &= nativeUp
+	} else {
+		p.seen |= signal
+	}
+	if p.seen&nativeUp == 0 || p.ctx.Err() != nil {
+		p.mu.Unlock()
+		return
+	}
+	if p.seen != nativeUp|runtimeUp|pageMounted {
+		if p.timer == nil {
+			p.arm()
+		}
+		p.mu.Unlock()
+		return
+	}
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
+	p.retried = false
+	place := p.place
+	p.place = nil
+	p.mu.Unlock()
+	if place != nil {
+		place()
+	}
+}
+
+func (p *pageWatch) stop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
+}
+
+// Caller holds mu. Check the exact deadline on the UI thread, not only
+// when the timer fires: a newer page may have already finished loading.
+func (p *pageWatch) arm() {
+	var timer *time.Timer
+	timer = time.AfterFunc(pageWait, func() {
+		if p.ctx.Err() != nil {
+			return
+		}
+		p.invoke(func() {
+			p.mu.Lock()
+			if p.ctx.Err() != nil || p.timer != timer {
+				p.mu.Unlock()
+				return
+			}
+			if p.retried {
+				p.seen = 0
+				p.timer = nil
+				p.mu.Unlock()
+				p.failed()
+				return
+			}
+			p.retried = true
+			p.seen = nativeUp
+			p.arm()
+			p.mu.Unlock()
+			p.reload()
+		})
+	})
+	p.timer = timer
+}
+
 // place gives the window its frame — the saved one fitted to the screens
-// attached now, or the first-launch default — and shows it.
-func (k *Keeper) place(app *application.App) {
+// attached now, or the first-launch default. The tray owns visibility.
+func (k *Keeper) place(app *application.App, placed func()) {
 	var saved *Rect
 	if k.path != "" {
 		var err error
@@ -65,28 +192,34 @@ func (k *Keeper) place(app *application.App) {
 		}
 	}
 	screens := k.awaitScreens(app)
-	if frame, floor, ok := Place(saved, screens); ok {
-		k.window.SetMinSize(floor.Width, floor.Height)
-		// Size before position: Cocoa keeps a window's bottom edge when its
-		// height changes, so the top-left is set against the final size.
-		k.window.SetSize(frame.Width, frame.Height)
-		k.window.SetPosition(frame.X, frame.Y)
-	} else {
-		k.log.Warn("window: no screens known, showing the window unplaced")
+	if app.Context().Err() != nil {
+		return
 	}
-	k.mu.Lock()
-	k.placed = true
-	k.mu.Unlock()
-	k.window.Show()
+	application.InvokeAsync(func() {
+		if app.Context().Err() != nil {
+			return
+		}
+		if frame, floor, ok := Place(saved, screens); ok {
+			k.window.SetMinSize(floor.Width, floor.Height)
+			// Size before position: Cocoa keeps the bottom edge when resizing.
+			k.window.SetSize(frame.Width, frame.Height)
+			k.window.SetPosition(frame.X, frame.Y)
+		} else {
+			k.log.Warn("window: no screens known, showing the window unplaced")
+		}
+		k.mu.Lock()
+		k.placed = true
+		k.mu.Unlock()
+		placed()
+	})
 }
 
-// awaitScreens waits until the screens are cached and the native window
-// exists (its bounds are zero before), up to readyWait.
+// awaitScreens waits for the screen cache, never for a window by polling its handle.
 func (k *Keeper) awaitScreens(app *application.App) []Screen {
 	deadline := time.Now().Add(readyWait)
 	for {
 		all := app.Screen.GetAll()
-		if (len(all) > 0 && k.window.Bounds().Width > 0) || time.Now().After(deadline) {
+		if len(all) > 0 || time.Now().After(deadline) || app.Context().Err() != nil {
 			screens := make([]Screen, 0, len(all))
 			for _, s := range all {
 				wa := s.WorkArea

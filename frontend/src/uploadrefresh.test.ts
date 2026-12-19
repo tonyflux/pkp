@@ -4,6 +4,8 @@ import type { DriveStatus, Entry, IndexProgress, UploadTask, ViewerReturnRequest
 
 const backend = vi.hoisted(() => ({
   listeners: new Map<string, (event: { data: unknown }) => void>(),
+  destinations: [] as { id: number; target: string; source: string; key: string }[],
+  finished: [] as number[],
   rows: [] as unknown[],
   ready: true,
   unread: new Map<string, number[]>(),
@@ -35,13 +37,19 @@ const media = vi.hoisted(() => {
 });
 
 vi.mock("@wailsio/runtime", () => ({
-  Events: { On: (name: string, handler: (event: { data: unknown }) => void) => backend.listeners.set(name, handler) },
+  Events: { On: (name: string, handler: (event: { data: unknown }) => void) => backend.listeners.set(name, handler), Emit: async () => false },
   Window: { Get: () => ({}) },
   Browser: {}, Clipboard: {}, Dialogs: {},
 }));
 vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
   const service = new Proxy({}, { get: (_target, name) => async (...args: unknown[]) => {
     if (name === "Status") return { configured: false };
+    if (name === "NextOpen") return backend.destinations[0] ?? null;
+    if (name === "FinishOpen") {
+      if (backend.destinations[0]?.id === args[0]) backend.destinations.shift();
+      backend.finished.push(Number(args[0]));
+      return null;
+    }
     if (name === "IndexProgress") return { account: "a", ready: backend.ready, phase: "idle" };
     if (name === "RecentUnread") {
       if (backend.unreadError) throw new Error("offline");
@@ -150,9 +158,21 @@ afterEach(() => { backend.waitList = null; backend.waitUnread = null; backend.wa
 describe("desktop status navigation", () => {
   it("opens transfers for an account that needs to sign in again", async () => {
     drive.status = { accountId: "a", configured: false, needsPassword: true } as DriveStatus;
-    emit("menubar:open", { target: "transfers", source: "edgedock", key: "" });
+    backend.destinations.push({ id: 41, target: "transfers", source: "edgedock", key: "" });
+    emit("menubar:open", null);
+    emit("menubar:open", null);
     await settle();
     expect(ui.route).toBe("transfers");
+    expect(backend.finished).toEqual([41]);
+    backend.finished = [];
+  });
+
+  it("recovers missed navigation in order after the page boots without a wake", async () => {
+    backend.destinations.push({ id: 42, target: "app", source: "", key: "" }, { id: 43, target: "files", source: "", key: "" });
+    await bootstrap();
+    await settle();
+    expect(backend.finished).toEqual([42, 43]);
+    backend.finished = [];
   });
 });
 
@@ -797,7 +817,7 @@ describe("recently added refresh and unread badge", () => {
     filesPlace.restore = restored;
     try {
       const request = { account: "a", state: { windowId: 10, entry: images[10], siblings: [images[10]], source: "", sort: "name", asc: true, comic: false } } as ViewerReturnRequest;
-      await restoreViewer(request);
+      await restoreViewer(request, request.state.windowId);
       backend.rows.unshift(...Array.from({ length: 200 }, (_, i) => ({ ...entry(`new-${i}`), category: "image" } as Entry)));
       backend.offsets = [];
       emit("upload:state", task("done", "a", "detached-anchor"));
@@ -832,7 +852,7 @@ describe("recently added refresh and unread badge", () => {
       closeViewer();
       obscured = true;
       const request = { account: "a", state: { windowId: 11, entry: image, siblings: [image], source: "", sort: "name", asc: true, comic: false } } as ViewerReturnRequest;
-      await restoreViewer(request);
+      await restoreViewer(request, request.state.windowId);
       emit("upload:state", task("done", "a", "modal-anchor"));
       progress("incremental"); progress("idle");
       await settle();

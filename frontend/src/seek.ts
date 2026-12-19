@@ -1,19 +1,24 @@
 import { ref } from "vue";
+import { preferences, sharePlaybackPreference } from "./preferences";
 
 const KEY = "pkp.seekInterval";
 const DEFAULT = 15;
 
-function stored(value: string | null): number {
-  const seconds = value === null || value.trim() === "" ? NaN : Number(value);
-  return Number.isInteger(seconds) && seconds >= 1 && seconds <= 999 ? seconds : DEFAULT;
+function valid(seconds: number): boolean {
+  return Number.isInteger(seconds) && seconds >= 1 && seconds <= 999;
 }
 
-export const seekInterval = ref(stored(localStorage.getItem(KEY)));
+function stored(value: string | null): number {
+  const seconds = Number(value);
+  return valid(seconds) ? seconds : DEFAULT;
+}
+
+export const seekInterval = ref(stored(preferences.getItem(KEY)));
+const saveInterval = sharePlaybackPreference(KEY, seekInterval, valid);
 
 export function setSeekInterval(seconds: number): boolean {
-  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 999) return false;
-  localStorage.setItem(KEY, String(seconds));
-  seekInterval.value = seconds;
+  if (!valid(seconds)) return false;
+  saveInterval(seconds);
   return true;
 }
 

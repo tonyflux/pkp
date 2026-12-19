@@ -28,7 +28,7 @@ declare module "@wailsio/runtime" {
             "inbox:suggestions": services$0.InboxChanged;
             "language:state": services$0.LanguageState;
             "menu:command": string;
-            "menubar:open": services$0.MenuBarOpen;
+            "menubar:open": void;
             "menubar:state": services$0.MenuBarState;
             "organize:progress": services$0.OrganizeProgress;
             "player:command": services$0.PlayerCommand;
@@ -38,8 +38,6 @@ declare module "@wailsio/runtime" {
             "sync:state": foldersync$0.Pair[] | null;
             "update:state": services$0.UpdateState;
             "upload:state": services$0.UploadTask;
-            "viewer:return": services$0.ViewerReturnRequest;
-            "viewer:return-cancelled": number;
         }
     }
 }

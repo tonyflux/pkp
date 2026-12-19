@@ -114,6 +114,32 @@ describe("assistantux", () => {
     expect(formatStamp(-5)).toBe("00:00");
   });
 
+  it("rejects the entire malformed document on both save and delete, preserving its original bytes", () => {
+    const rule = { id: "a", name: "Videos", sourcePath: "", targetPath: "", stripBoilerplate: true, createdAt: "2026-01-01T00:00:00.000Z" };
+    const next = { name: "Photos", sourcePath: "inbox", targetPath: "", stripBoilerplate: false };
+    const documents = [
+      "", "{", "null", "{}", "false", JSON.stringify([rule, null]), JSON.stringify([rule, { id: "b" }]),
+      JSON.stringify([rule, { ...rule, id: "b", stripBoilerplate: "false" }]),
+      JSON.stringify([rule, { ...rule, id: "b", createdAt: "yesterday" }]),
+      JSON.stringify([rule, { ...rule, name: "duplicate id" }]),
+      JSON.stringify([{ ...rule, unknownField: true }]),
+      JSON.stringify(Array.from({ length: 21 }, (_, i) => ({ ...rule, id: String(i) }))),
+    ];
+    for (const raw of documents) {
+      localStorage.setItem("pkp.ai.rules", raw);
+      expect(loadOrgRules()).toEqual([]);
+      expect(() => saveOrgRule(next)).toThrow();
+      expect(localStorage.getItem("pkp.ai.rules")).toBe(raw);
+      expect(() => deleteOrgRule(rule.id)).toThrow();
+      expect(localStorage.getItem("pkp.ai.rules")).toBe(raw);
+    }
+    localStorage.setItem("pkp.ai.rules", JSON.stringify([rule]));
+    const saved = saveOrgRule(next);
+    expect(loadOrgRules()).toEqual([saved, rule]);
+    expect(deleteOrgRule(saved.id)).toEqual([rule]);
+    expect(loadOrgRules()).toEqual([rule]);
+  });
+
   it("persists autonomy mode and SavedOrgRule CRUD + matching", () => {
     expect(loadAutonomyMode()).toBe("careful");
     saveAutonomyMode("smooth");

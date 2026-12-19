@@ -11,6 +11,7 @@ export type RiskTier = "low" | "medium" | "high";
 
 const AUTONOMY_KEY = "pkp.ai.autonomy";
 const RULES_KEY = "pkp.ai.rules";
+const MAX_RULES = 20;
 
 export function loadAutonomyMode(): AutonomyMode {
   try {
@@ -135,36 +136,37 @@ export interface SavedOrgRule {
 
 export function loadOrgRules(): SavedOrgRule[] {
   try {
-    const raw = localStorage.getItem(RULES_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (r): r is SavedOrgRule =>
-        typeof r === "object" &&
-        r !== null &&
-        typeof (r as SavedOrgRule).id === "string" &&
-        typeof (r as SavedOrgRule).name === "string" &&
-        typeof (r as SavedOrgRule).sourcePath === "string" &&
-        typeof (r as SavedOrgRule).targetPath === "string" &&
-        typeof (r as SavedOrgRule).stripBoilerplate === "boolean" &&
-        typeof (r as SavedOrgRule).createdAt === "string",
-    );
+    return readOrgRules();
   } catch {
     return [];
   }
 }
 
-function writeOrgRules(rules: readonly SavedOrgRule[]): void {
-  try {
-    localStorage.setItem(RULES_KEY, JSON.stringify(rules));
-  } catch {
-    // Ignore storage failures.
+// Never drop damaged entries or treat a damaged document as a new rule list.
+function validateOrgRules(rules: unknown): asserts rules is SavedOrgRule[] {
+  if (!Array.isArray(rules) || rules.length > MAX_RULES) throw new TypeError("Invalid rule list");
+  const ids = new Set<string>();
+  for (const rule of rules) {
+    if (!rule || typeof rule !== "object" || Array.isArray(rule) || Object.keys(rule).length !== 6 ||
+        typeof rule.id !== "string" || !rule.id.trim() || ids.has(rule.id) ||
+        typeof rule.name !== "string" || !rule.name.trim() ||
+        typeof rule.sourcePath !== "string" || typeof rule.targetPath !== "string" ||
+        typeof rule.stripBoilerplate !== "boolean" || typeof rule.createdAt !== "string" ||
+        !Number.isFinite(Date.parse(rule.createdAt))) throw new TypeError("Invalid organization rule");
+    ids.add(rule.id);
   }
 }
 
+function readOrgRules(): SavedOrgRule[] {
+  const raw = localStorage.getItem(RULES_KEY);
+  if (raw === null) return [];
+  const rules: unknown = JSON.parse(raw);
+  validateOrgRules(rules);
+  return rules;
+}
+
 export function saveOrgRule(rule: Omit<SavedOrgRule, "id" | "createdAt">): SavedOrgRule {
-  const existing = loadOrgRules();
+  const existing = readOrgRules();
   const next: SavedOrgRule = {
     ...rule,
     id: `rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -173,12 +175,16 @@ export function saveOrgRule(rule: Omit<SavedOrgRule, "id" | "createdAt">): Saved
   const deduped = existing.filter(
     (r) => !(r.sourcePath === next.sourcePath && r.targetPath === next.targetPath && r.stripBoilerplate === next.stripBoilerplate),
   );
-  writeOrgRules([next, ...deduped].slice(0, 20));
+  const rules = [next, ...deduped].slice(0, MAX_RULES);
+  validateOrgRules(rules);
+  localStorage.setItem(RULES_KEY, JSON.stringify(rules));
   return next;
 }
 
-export function deleteOrgRule(id: string): void {
-  writeOrgRules(loadOrgRules().filter((r) => r.id !== id));
+export function deleteOrgRule(id: string): SavedOrgRule[] {
+  const remaining = readOrgRules().filter((r) => r.id !== id);
+  localStorage.setItem(RULES_KEY, JSON.stringify(remaining));
+  return remaining;
 }
 
 export function matchOrgRule(folderPath: string): SavedOrgRule | null {
