@@ -95,7 +95,11 @@ func atomicJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	return atomicBytes(path, b)
+}
+
+func atomicBytes(path string, b []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".sync-store-")
@@ -137,24 +141,90 @@ func readJSON(path string, v any) error {
 	return nil
 }
 
+// Only a failed removal intent or detach has a known, replayable manifest.
+// Keep the exact attempted bytes: DurableReplace can fail after rename.
+type removalWrite struct {
+	pair  *runtimePair
+	data  []byte
+	final bool
+	proof string
+}
+
+// An in-flight operation can still update its evidence after a failed
+// write. Only scan status/progress can change without invalidating the retry.
+func (m *Manager) removalProofLocked() string {
+	type evidence struct {
+		Record   pairRecord
+		Baseline map[string]baseline
+	}
+	records := make(map[string]evidence, len(m.pairs))
+	for id, r := range m.pairs {
+		v := r.record
+		v.Pair.State, v.Pair.Error, v.Pair.Phase, v.Pair.Progress = "", "", "", Progress{}
+		records[id] = evidence{v, v.Baseline}
+	}
+	return digest(records)
+}
+
 func (m *Manager) saveLocked() error {
+	return m.writeManifestLocked(nil, false)
+}
+
+func (m *Manager) writeManifestLocked(removing *runtimePair, final bool) error {
 	if m.storeErr != nil {
 		return m.storeErr
 	}
 	v := manifest{Version: 1, Pairs: make([]pairRecord, 0, len(m.pairs))}
 	for _, r := range m.pairs {
-		v.Pairs = append(v.Pairs, r.record)
+		if !final || r != removing {
+			v.Pairs = append(v.Pairs, r.record)
+		}
 	}
-	if err := atomicJSON(filepath.Join(m.opts.Dir, "pairs.json"), v); err != nil {
-		m.storeErr = err
+	data, err := json.Marshal(v)
+	if err == nil {
+		err = atomicBytes(filepath.Join(m.opts.Dir, "pairs.json"), data)
+		if err != nil && removing != nil {
+			m.retry = &removalWrite{pair: removing, data: data, final: final, proof: m.removalProofLocked()}
+		}
+	}
+	m.storeErr = err
+	if err == nil {
+		m.manifestHash = sha256.Sum256(data)
+	}
+	return err
+}
+
+// Never overwrite an unfamiliar journal, nor infer durability from seeing
+// the new contents. The identical write must complete, including directory sync.
+func (m *Manager) retryRemovalLocked(w *removalWrite) error {
+	if m.retry != w || m.pairs[w.pair.record.Pair.ID] != w.pair || w.proof != m.removalProofLocked() {
+		return ErrRepair
+	}
+	path := filepath.Join(m.opts.Dir, "pairs.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
 		return err
 	}
+	current := sha256.Sum256(data)
+	attempt := sha256.Sum256(w.data)
+	if current != m.manifestHash && current != attempt {
+		return ErrRepair
+	}
+	if err = atomicBytes(path, w.data); err != nil {
+		return err
+	}
+	m.manifestHash = attempt
+	m.retry, m.storeErr = nil, nil
 	return nil
 }
 
 // Baseline generations are immutable: a crash before the manifest commit leaves
 // the previous complete generation usable, rather than half-committing evidence.
 func (m *Manager) saveBaselineLocked(r *runtimePair) error {
+	if m.storeErr != nil {
+		r.broken = true
+		return m.storeErr
+	}
 	if r.broken {
 		return ErrRepair
 	}

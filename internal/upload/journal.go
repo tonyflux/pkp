@@ -1,6 +1,7 @@
 package upload
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,7 +139,23 @@ func (q *Queue) snapshot() ([]record, int) {
 	defer q.mu.Unlock()
 	out := make([]record, 0, len(q.jobs))
 	for _, j := range q.jobs {
-		out = append(out, record{Task: q.view(j), Resume: j.resume})
+		r := record{Task: q.view(j), Resume: j.resume}
+		// The backend can outlast Close's grace period. Record the stop
+		// without giving up the worker's ownership of the actual slot.
+		if j.Active() {
+			switch context.Cause(j.ctx) {
+			case errCancelled:
+				r.State, r.Resume = StateCancelled, nil
+			case errClosed:
+				r.State = StateInterrupted
+				if j.keepSlot {
+					r.Resumable = q.resumableSlot(j)
+				} else {
+					r.Resume = nil
+				}
+			}
+		}
+		out = append(out, r)
 	}
 	sort.Slice(out, func(a, b int) bool { return seqOf(out[a].ID) < seqOf(out[b].ID) })
 	return out, q.seq

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/tonyflux/pkp/internal/syncfs"
 )
@@ -21,8 +22,8 @@ type memoryCloud struct {
 }
 
 func (b *memoryCloud) AccountID() string { return "server-owner" }
-func (b *memoryCloud) Root(context.Context, string) (Node, error) {
-	return Node{ID: "root", Name: "root", Path: "root", Directory: true}, nil
+func (b *memoryCloud) Root(_ context.Context, id string) (Node, error) {
+	return Node{ID: id, Name: id, Path: id, Directory: true}, nil
 }
 func (b *memoryCloud) List(_ context.Context, id string) ([]Node, error) {
 	if b.failList != nil {
@@ -298,6 +299,465 @@ func TestCompletedDownloadStageRecoversWithoutSecondTransfer(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(root, "x")); err != nil || string(data) != "x" {
 		t.Fatal("staged content not installed")
+	}
+}
+
+// Hold an active scan until each removal has selected the same relationship.
+func queueRemovals(t *testing.T, m *Manager, pair Pair) (<-chan error, func()) {
+	t.Helper()
+	r := m.pairs[pair.ID]
+	r.runMu.Lock()
+	done := make(chan error, 3)
+	cancelled := make(chan struct{}, cap(done))
+	r.cancel = func() { cancelled <- struct{}{} }
+	go func() { done <- m.Remove(t.Context(), pair.ID) }()
+	go func() { done <- m.RemoveAccount(t.Context(), pair.Account) }()
+	go func() { done <- m.Remove(t.Context(), pair.ID) }()
+	for range cap(done) {
+		select {
+		case <-cancelled:
+		case err := <-done:
+			t.Fatalf("removal returned while scan was still running: %v", err)
+		}
+	}
+	m.mu.Lock()
+	r.cancel = nil
+	m.mu.Unlock()
+	return done, r.runMu.Unlock
+}
+
+func TestConcurrentRemoveAndRemoveAccountKeepReplacement(t *testing.T) {
+	original, cloud, pair, node, local := completedFixture(t)
+	// Hold the first successful removal inside its notification, before it
+	// releases runMu, so the waiting removers encounter a reused ID.
+	removed, resume := make(chan struct{}), make(chan struct{})
+	opts := original.opts
+	opts.OnChange = func(pairs []Pair) {
+		if len(pairs) == 0 {
+			close(removed)
+			select {
+			case <-resume:
+			case <-t.Context().Done():
+			}
+		}
+	}
+	m, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, release := queueRemovals(t, m, pair)
+	release()
+	select {
+	case <-removed:
+	case err := <-done:
+		t.Fatalf("removal returned before detaching the relationship: %v", err)
+	}
+	replacement := pair.Config
+	if p, err := m.Preview(t.Context(), replacement); !errors.Is(err, ErrAuth) || p.ID != "" {
+		t.Fatalf("same-account replacement admitted during withdrawal: %+v %v", p, err)
+	}
+	replacement.Account = "other"
+	pairFromPreview(t, m, replacement)
+	stage, err := syncfs.EnsureStage(m.pairs[pair.ID].record.Identity, pair.ID)
+	close(resume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range cap(done) {
+		if err = <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if pairs := m.List(); len(pairs) != 1 || pairs[0].Account != replacement.Account || pairs[0].Paused {
+		t.Fatalf("replacement changed by stale removal: %+v", pairs)
+	}
+	if _, err = os.Stat(stage); err != nil {
+		t.Fatalf("replacement staging directory removed: %v", err)
+	}
+	if body, err := os.ReadFile(local); err != nil || string(body) != "verified sync original" || string(cloud.bytes[node.ID]) != string(body) || cloud.writes != 0 {
+		t.Fatalf("removal changed completed files: %q %v", body, err)
+	}
+}
+
+func TestConcurrentRemovePropagatesManifestFailure(t *testing.T) {
+	m, _, pair, _, _ := completedFixture(t)
+	done, release := queueRemovals(t, m, pair)
+	// Only the final manifest update fails, after the removal intent was saved.
+	path := filepath.Join(m.opts.Dir, "pairs.json")
+	err := os.Rename(path, path+".saved")
+	if err == nil {
+		err = os.Mkdir(path, 0700)
+	}
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range cap(done) {
+		if err = <-done; err == nil {
+			t.Error("undurable removal reported success")
+		}
+	}
+	if len(m.List()) != 1 {
+		t.Fatal("failed removal released root ownership")
+	}
+	if err = m.RemoveAccount(t.Context(), pair.Account); err == nil || len(m.List()) != 1 {
+		t.Fatalf("persistent failure released the pair: %v", err)
+	}
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.RemoveAccount(t.Context(), pair.Account); err != nil || len(m.List()) != 0 {
+		t.Fatalf("retry after manifest repair: %v", err)
+	}
+	reloaded, err := New(m.opts)
+	if err != nil || len(reloaded.List()) != 0 {
+		t.Fatalf("removal was not durable: %v", err)
+	}
+}
+
+// Block replacement without relying on chmod, which can be ignored by root.
+func blockManifest(t *testing.T, m *Manager) func() {
+	t.Helper()
+	path := filepath.Join(m.opts.Dir, "pairs.json")
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".saved", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRemovalRetryAfterReplaceRequiresRecognizedManifest(t *testing.T) {
+	for _, phase := range []string{"intent", "detach"} {
+		t.Run(phase, func(t *testing.T) {
+			m, b, pair, _, path := completedFixture(t)
+			r := m.pairs[pair.ID]
+			if phase == "detach" {
+				r.record.Removing, r.record.Pair.Paused = true, true
+				if err := m.saveLocked(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			manifestPath := filepath.Join(m.opts.Dir, "pairs.json")
+			restore := blockManifest(t, m)
+			remove := func() error { return m.Remove(t.Context(), pair.ID) }
+			if err := remove(); err == nil || len(m.List()) != 1 {
+				t.Fatalf("failed %s released the relationship: %v", phase, err)
+			}
+			restore()
+			foreign := []byte(`{"version":1,"pairs":[{"pair":{"id":"other"}}]}`)
+			if err := os.WriteFile(manifestPath, foreign, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := remove(); !errors.Is(err, ErrRepair) || len(m.List()) != 1 {
+				t.Fatalf("accepted another manager's journal: %v", err)
+			}
+			if data, err := os.ReadFile(manifestPath); err != nil || string(data) != string(foreign) {
+				t.Fatalf("overwrote unrelated evidence: %v", err)
+			}
+			// Simulate a successful replacement followed by a failed directory sync.
+			attempt := manifest{Version: 1, Pairs: []pairRecord{}}
+			if phase == "intent" {
+				attempt.Pairs = append(attempt.Pairs, r.record)
+			}
+			if err := atomicJSON(manifestPath, attempt); err != nil {
+				t.Fatal(err)
+			}
+			// A skipped write would retain this timestamp.
+			stamp := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+			if err := os.Chtimes(manifestPath, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Pause(t.Context(), pair.ID, false); err == nil || !m.List()[0].Paused {
+				t.Fatal("ordinary writes resumed without an explicit retry")
+			}
+			root, moved := filepath.Dir(path), filepath.Join(t.TempDir(), "moved")
+			if err := os.Rename(root, moved); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := remove(); !errors.Is(err, syncfs.ErrRootChanged) || len(m.List()) != 1 {
+				t.Fatalf("retry accepted a replacement root: %v", err)
+			}
+			if err := os.Remove(root); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(moved, root); err != nil {
+				t.Fatal(err)
+			}
+			if err := remove(); err != nil || len(m.List()) != 0 {
+				t.Fatalf("retry after replacement: %v", err)
+			}
+			if phase == "detach" {
+				if committed, err := os.Stat(manifestPath); err != nil || committed.ModTime().Equal(stamp) {
+					t.Fatalf("uncertain final write did not get a fresh durable replacement: %v", err)
+				}
+			}
+			if body, err := os.ReadFile(path); err != nil || string(body) != "verified sync original" || b.writes != 0 {
+				t.Fatalf("retry modified user files: %q %v", body, err)
+			}
+			reloaded, err := New(m.opts)
+			if err != nil || len(reloaded.List()) != 0 {
+				t.Fatalf("retry not committed: %v", err)
+			}
+		})
+	}
+}
+
+func TestRemovalIntentRetryKeepsUnknownWrite(t *testing.T) {
+	m, b, root := newTestManager(t)
+	b.loseUpload = true
+	if err := os.WriteFile(filepath.Join(root, "x"), []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pair := pairFromPreview(t, m, previewConfig(root))
+	m.reconcile(m.pairs[pair.ID])
+	writes := b.writes
+	restore := blockManifest(t, m)
+	if err := m.RemoveAccount(t.Context(), pair.Account); err == nil || len(m.List()) != 1 {
+		t.Fatalf("failed intent dropped the relationship: %v", err)
+	}
+	restore()
+	if err := m.Remove(t.Context(), pair.ID); !errors.Is(err, ErrUnknown) || b.writes != writes {
+		t.Fatalf("retry lost or replayed an unknown upload: %v, writes %d -> %d", err, writes, b.writes)
+	}
+	loaded, err := New(m.opts)
+	if err != nil || len(loaded.List()) != 1 || !loaded.List()[0].Paused || len(loaded.pairs[pair.ID].record.Operations) != 1 {
+		t.Fatalf("retry lost durable pending evidence: %v", err)
+	}
+}
+
+func TestRemovalRetryRefusesDirtyOperationEvidence(t *testing.T) {
+	m, b, pair, _, _ := completedFixture(t)
+	r := m.pairs[pair.ID]
+	r.record.Operations = []*operation{{ID: "running", Action: "download", Path: "film.bin", Stage: "local-install-intent"}}
+	if err := m.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(m.opts.Dir, "pairs.json")
+	restore := blockManifest(t, m)
+	if err := m.Remove(t.Context(), pair.ID); err == nil {
+		t.Fatal("undurable intent accepted")
+	}
+	restore()
+	// An already dispatched operation reported completion after the failed write.
+	err := m.journal(r, r.record.Operations[0], "done")
+	if err == nil {
+		t.Fatal("ordinary save bypassed the write failure")
+	}
+	if err = m.RemoveAccount(t.Context(), pair.Account); !errors.Is(err, ErrRepair) || len(m.List()) != 1 || b.writes != 0 {
+		t.Fatalf("dirty operation was dropped or replayed: %v", err)
+	}
+	var saved manifest
+	if err = readJSON(path, &saved); err != nil || len(saved.Pairs) != 1 || saved.Pairs[0].Removing || len(saved.Pairs[0].Operations) != 1 || saved.Pairs[0].Operations[0].Stage != "local-install-intent" {
+		t.Fatalf("dirty recovery rewrote the last committed manifest: %v", err)
+	}
+}
+
+func TestAccountRetryRecoversPendingRemovalFirst(t *testing.T) {
+	m, _, root := newTestManager(t)
+	create := func(id, account, local string) {
+		t.Helper()
+		c := previewConfig(local)
+		c.ID, c.CloudID, c.Account = id, id, account
+		preview, err := m.Preview(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pair, _, err := m.Start(t.Context(), preview.ID); err != nil || pair.ID != id {
+			t.Fatalf("start %s: %v", id, err)
+		}
+	}
+	create("first", "one", root)
+	create("second", "one", t.TempDir())
+	create("third", "two", t.TempDir())
+	restore := blockManifest(t, m)
+	if err := m.Remove(t.Context(), "second"); err == nil {
+		t.Fatal("undurable removal accepted")
+	}
+	restore()
+	if err := m.RemoveAccount(t.Context(), "one"); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := New(m.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.List(); len(got) != 1 || got[0].ID != "third" || got[0].Paused || got[0].State == "repair" {
+		t.Fatalf("unrelated committed relationship changed: %+v", got)
+	}
+}
+
+func TestRemovalCannotRecoverUnrelatedManifestFailure(t *testing.T) {
+	m, _, pair, _, _ := completedFixture(t)
+	restore := blockManifest(t, m)
+	if err := m.Pause(t.Context(), pair.ID, true); err == nil {
+		t.Fatal("pause did not report the storage failure")
+	}
+	restore()
+	if err := m.Remove(t.Context(), pair.ID); err == nil || len(m.List()) != 1 {
+		t.Fatalf("removal bypassed an unrelated failed write: %v", err)
+	}
+	reloaded, err := New(m.opts)
+	if err != nil || len(reloaded.List()) != 1 || reloaded.List()[0].Paused {
+		t.Fatalf("removal flushed uncommitted changes: %v", err)
+	}
+}
+
+// Only the tested scan uses this backend until it is released.
+func holdScan(t *testing.T, m *Manager, cloud *memoryCloud) (<-chan struct{}, chan<- struct{}) {
+	t.Helper()
+	entered, resume := make(chan struct{}), make(chan struct{})
+	m.opts.Backend = func(string) (Backend, error) {
+		select {
+		case <-entered:
+			return cloud, nil
+		default:
+			close(entered)
+		}
+		select {
+		case <-resume:
+			return cloud, nil
+		case <-t.Context().Done():
+			return nil, context.Canceled
+		}
+	}
+	return entered, resume
+}
+
+func TestWithdrawalCancelsInFlightReplacement(t *testing.T) {
+	m, cloud, pair, _, _ := completedFixture(t)
+	cfg := pair.Config
+	cfg.LocalPath = t.TempDir()
+	replacement, err := m.Preview(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Stop Start inside its scan while it owns the original pair's runMu.
+	entered, resume := holdScan(t, m, cloud)
+	published := make(chan bool, 1)
+	go func() {
+		p, fresh, err := m.Start(t.Context(), replacement.ID)
+		published <- err == nil || p.ID != "" || fresh != nil
+	}()
+	select {
+	case <-entered:
+	case <-published:
+		t.Fatal("replacement did not reach its scan")
+	}
+	withdrawn := make(chan struct{})
+	m.mu.Lock()
+	m.pairs[pair.ID].cancel = func() { close(withdrawn) }
+	m.mu.Unlock()
+	removed := make(chan error, 1)
+	go func() { removed <- m.RemoveAccount(t.Context(), pair.Account) }()
+	select {
+	case <-withdrawn:
+	case err := <-removed:
+		t.Fatalf("withdrawal did not wait for replacement: %v", err)
+	}
+	close(resume)
+	if <-published {
+		t.Error("in-flight edit replaced a withdrawing pair")
+	}
+	if err := <-removed; err != nil || len(m.List()) != 0 {
+		t.Fatalf("withdrawal left a replacement: %v", err)
+	}
+}
+
+func TestWithdrawalInvalidatesInFlightPublication(t *testing.T) {
+	for _, action := range []string{"preview", "start", "changed-plan"} {
+		t.Run(action, func(t *testing.T) {
+			m, cloud, root := newTestManager(t)
+			c := previewConfig(root)
+			c.ID = "same-id"
+			issued, err := m.Preview(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action == "changed-plan" {
+				if err = os.WriteFile(filepath.Join(root, "x"), []byte("changed"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entered, release := holdScan(t, m, cloud)
+			published := make(chan bool, 1)
+			go func() {
+				if action == "preview" {
+					p, err := m.Preview(t.Context(), c)
+					published <- err == nil || p.ID != ""
+					return
+				}
+				pair, p, err := m.Start(t.Context(), issued.ID)
+				published <- err == nil || pair.ID != "" || p != nil
+			}()
+			select {
+			case <-entered:
+			case <-published:
+				t.Fatal("scan ended before reaching the account backend")
+			}
+			if err = m.RemoveAccount(t.Context(), c.Account); err != nil {
+				t.Fatal(err)
+			}
+			if p, err := m.Preview(t.Context(), c); !errors.Is(err, ErrAuth) || p.ID != "" {
+				t.Fatalf("admitted a removed account: %+v %v", p, err)
+			}
+			m.AccountAvailable(c.Account)
+			close(release)
+			if <-published || len(m.List()) != 0 || len(m.previews) != 0 {
+				t.Fatal("previous account generation published a pair or preview")
+			}
+			fresh, err := m.Preview(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err = m.Start(t.Context(), issued.ID); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("old token was revived on re-add: %v", err)
+			}
+			if p, _, err := m.Start(t.Context(), fresh.ID); err != nil || p.ID != c.ID {
+				t.Fatalf("fresh relationship refused after re-add: %+v %v", p, err)
+			}
+		})
+	}
+}
+
+func TestRemoveAccountPropagatesMissingBackendFileAndAllowsRetry(t *testing.T) {
+	m, cloud, pair, node, _ := completedFixture(t)
+	r := m.pairs[pair.ID]
+	r.record.Operations = []*operation{{ID: uid(), Action: "download", Direction: "download", Path: node.Name, Stage: "done"}}
+	cloud.failList = ErrNotFound
+	if err := m.RemoveAccount(t.Context(), pair.Account); !errors.Is(err, ErrNotFound) || len(m.List()) != 1 {
+		t.Fatalf("lost pending write after backend failure: %v", err)
+	}
+	cloud.failList = nil
+	cfg := previewConfig(t.TempDir())
+	cfg.CloudID = "sibling"
+	preview, err := m.Preview(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("failed account removal did not restore admission: %v", err)
+	}
+	if err := m.RemoveAccount(t.Context(), pair.Account); err != nil || len(m.List()) != 0 {
+		t.Fatalf("retry failed: %v", err)
+	}
+	if _, _, err = m.Start(t.Context(), preview.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("preview survived the account removal: %v", err)
+	}
+	if err := m.Remove(t.Context(), pair.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("initially missing relationship: %v", err)
 	}
 }
 

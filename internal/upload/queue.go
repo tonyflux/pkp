@@ -64,6 +64,13 @@ const (
 	expirySkew = 30 * time.Second
 )
 
+// The first stop request owns the attempt, even if Close follows it.
+var (
+	errCancelled = errors.New("upload: cancelled")
+	errRemoved   = errors.New("upload: removed")
+	errClosed    = errors.New("upload: the app is closing")
+)
+
 // Task is one file's place in the queue, as the UI sees it.
 type Task struct {
 	ID       string `json:"id"`
@@ -120,7 +127,9 @@ type Backend interface {
 
 type job struct {
 	Task
-	cancel context.CancelFunc
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
+	keepSlot bool // resumable setting when this attempt started
 	// resume is the slot the job sends into: kept between attempts when
 	// the queue resumes, nil when it has none.
 	resume *resumeState
@@ -177,9 +186,10 @@ type Queue struct {
 	jobs   map[string]*job
 	direct map[*job]struct{}
 	seq    int
-	// closing is set by Close: jobs cancelled from then on were interrupted
-	// by the app going away, not by the user.
-	closing bool
+	// closing gates new work before Close starts waiting. After a timed-out
+	// handoff the next session may be using the same checkpoint paths.
+	closing   bool
+	handedOff bool
 	// running counts job goroutines, so Close can let them wind down.
 	running       sync.WaitGroup
 	directRunning sync.WaitGroup
@@ -314,9 +324,23 @@ func (q *Queue) checkpointDir(id string) string {
 // view is the job as the webview sees it; mu must be held.
 func (q *Queue) view(j *job) Task {
 	t := j.Task
-	t.Resumable = q.canResume() && j.resume != nil && j.resume.fresh(time.Now()) &&
-		(t.State == StateFailed || t.State == StateInterrupted)
+	t.Resumable = (t.State == StateFailed || t.State == StateInterrupted) && q.resumableSlot(j)
 	return t
+}
+
+func (q *Queue) resumableSlot(j *job) bool {
+	return q.canResume() && j.resume != nil && j.resume.fresh(time.Now())
+}
+
+// lockForWork returns with mu held on success. Register work with the wait
+// groups before unlocking: once Close sets closing it can start waiting.
+func (q *Queue) lockForWork() error {
+	q.mu.Lock()
+	if q.closing {
+		q.mu.Unlock()
+		return context.Canceled
+	}
+	return nil
 }
 
 // Add queues one regular file for to. It fails for anything that cannot be
@@ -327,7 +351,9 @@ func (q *Queue) Add(path string, to Target) (Task, error) {
 		return Task{}, err
 	}
 
-	q.mu.Lock()
+	if err := q.lockForWork(); err != nil {
+		return Task{}, err
+	}
 	q.seq++
 	j := &job{Task: Task{
 		ID:        "u" + strconv.Itoa(q.seq),
@@ -342,9 +368,7 @@ func (q *Queue) Add(path string, to Target) (Task, error) {
 	}}
 	q.jobs[j.ID] = j
 	queued := j.Task
-	q.mu.Unlock()
-
-	q.start(j)
+	q.startAndUnlock(j)
 	return queued, nil
 }
 
@@ -387,7 +411,7 @@ func (q *Queue) Cancel(id string) error {
 	q.mu.Lock()
 	j, ok := q.jobs[id]
 	if ok && j.Active() && j.cancel != nil {
-		j.cancel()
+		j.cancel(errCancelled)
 	}
 	q.mu.Unlock()
 	if !ok {
@@ -415,29 +439,35 @@ func (q *Queue) Retry(id string) error {
 		return err
 	}
 
-	q.mu.Lock()
+	if err := q.lockForWork(); err != nil {
+		return err
+	}
+	if q.jobs[id] != j { // Removed while checking the file.
+		q.mu.Unlock()
+		return i18n.New("上传列表里没有这一项")
+	}
 	if j.State != StateFailed && j.State != StateCancelled && j.State != StateInterrupted {
 		q.mu.Unlock()
 		return i18n.New("这一项还没有结束")
 	}
 	j.State, j.Done, j.Speed, j.Error, j.FileID, j.UpdatedAt = StateQueued, 0, 0, "", "", stamp()
 	j.Size = info.Size()
-	q.mu.Unlock()
-
-	q.start(j)
+	q.startAndUnlock(j)
 	return nil
 }
 
 // Remove forgets a job, cancelling it first if it is still running. A slot
 // it kept goes with it: the placeholder to the trash, the checkpoint away.
 func (q *Queue) Remove(id string) error {
-	q.mu.Lock()
+	if err := q.lockForWork(); err != nil {
+		return err
+	}
 	j, ok := q.jobs[id]
 	kept := false
 	if ok {
 		if j.Active() && j.cancel != nil {
-			// The run settles the slot as for any cancel.
-			j.cancel()
+			// The run still owns the slot until OSS returns.
+			j.cancel(errRemoved)
 		} else if j.resume != nil {
 			kept = true
 			q.running.Add(1)
@@ -458,19 +488,18 @@ func (q *Queue) Remove(id string) error {
 	return nil
 }
 
-// Close stops the queue for good. Running and queued jobs are cancelled and
-// recorded as interrupted; each gets a moment to trash its half-made file on
-// the drive; then the journal is written one last time.
+// Close stops the queue for good. Attempts stopped by Close are interrupted;
+// earlier user cancellations still discard their slots.
 func (q *Queue) Close() {
 	q.mu.Lock()
 	q.closing = true
 	for _, j := range q.jobs {
 		if j.Active() && j.cancel != nil {
-			j.cancel()
+			j.cancel(errClosed)
 		}
 	}
 	for j := range q.direct {
-		j.cancel()
+		j.cancel(errClosed)
 	}
 	q.mu.Unlock()
 	q.directRunning.Wait()
@@ -480,52 +509,65 @@ func (q *Queue) Close() {
 		q.running.Wait()
 		close(settled)
 	}()
+	timedOut := false
 	select {
 	case <-settled:
 	case <-time.After(closeGrace):
+		timedOut = true
 	}
 
 	q.jmu.Lock()
 	defer q.jmu.Unlock()
+	if timedOut {
+		q.endCheckpointOwnership()
+	}
 	q.writeJournalLocked()
 	if q.journal != nil {
 		q.journal.closed = true
 	}
 }
 
-func (q *Queue) start(j *job) {
-	ctx, cancel := context.WithCancel(context.Background())
+// A cancelled job that outlasts Close may be retried under the same ID by
+// the next queue. Clear its checkpoint now, never from a late worker. Hold jmu.
+func (q *Queue) endCheckpointOwnership() {
 	q.mu.Lock()
-	if q.closing {
+	if q.handedOff {
 		q.mu.Unlock()
-		cancel()
-		q.finish(j, "", context.Canceled)
 		return
 	}
-	j.cancel = cancel
-	q.waiting = append(q.waiting, j)
-	q.running.Add(1)
+	q.handedOff = true
+	var stale []string
+	for _, j := range q.jobs {
+		if j.Active() && (!j.keepSlot || context.Cause(j.ctx) == errCancelled) {
+			if dir := q.checkpointDir(j.ID); dir != "" {
+				stale = append(stale, dir)
+			}
+		}
+	}
 	q.mu.Unlock()
-	q.emit(j, true)
-	go q.run(ctx, j)
+	for _, dir := range stale {
+		_ = os.RemoveAll(dir)
+	}
 }
 
-func (q *Queue) run(ctx context.Context, j *job) {
-	defer q.running.Done()
-	q.mu.Lock()
-	resumable := q.canResume()
-	q.mu.Unlock()
-	if err := q.acquire(ctx, j); err != nil {
-		q.settle(j, resumable, err)
-		q.finish(j, "", err)
-		return
-	}
-	defer q.release()
+// startAndUnlock makes the queued job cancellable before exposing it to Close.
+func (q *Queue) startAndUnlock(j *job) {
+	j.ctx, j.cancel = context.WithCancelCause(context.Background())
+	j.keepSlot = q.canResume()
+	q.waiting = append(q.waiting, j)
+	q.running.Add(1)
+	q.emitAndUnlock(j, true)
+	go q.run(j)
+}
 
-	q.setState(j, StateUploading)
-	fileID, err := q.upload(ctx, j, resumable)
-	if err != nil {
-		q.settle(j, resumable, err)
+func (q *Queue) run(j *job) {
+	defer q.running.Done()
+	var fileID string
+	err := q.acquire(j.ctx, j)
+	if err == nil {
+		defer q.release()
+		q.setState(j, StateUploading)
+		fileID, err = q.upload(j.ctx, j, j.keepSlot)
 	}
 	q.finish(j, fileID, err)
 }
@@ -535,6 +577,9 @@ func (q *Queue) run(ctx context.Context, j *job) {
 // runs out mid-transfer is replaced once and the file starts over, since a
 // new grant comes with a new object and nothing sent to the old one counts.
 func (q *Queue) upload(ctx context.Context, j *job, resumable bool) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	parent, err := q.folderFor(ctx, j.ParentID, j.Dir)
 	if err != nil {
 		return "", err
@@ -545,8 +590,14 @@ func (q *Queue) upload(ctx context.Context, j *job, resumable bool) (string, err
 	}
 	renewed := false
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		slot, err := q.slot(ctx, j, parent, info, resumable)
 		if err != nil {
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		err = q.transfer(ctx, j, slot, resumable)
@@ -577,6 +628,9 @@ func (q *Queue) slot(ctx context.Context, j *job, parent string, info os.FileInf
 	if kept != nil {
 		q.discard(j)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	made, err := q.backend.CreateUpload(ctx, drive.UploadParams{ParentID: parent, Name: j.Name, Size: info.Size()})
 	if err != nil {
 		return nil, err
@@ -587,6 +641,11 @@ func (q *Queue) slot(ctx context.Context, j *job, parent string, info os.FileInf
 	slot := &resumeState{FileID: made.File.ID, Grant: *made.OSS, Size: info.Size(), ModTime: info.ModTime()}
 	q.mu.Lock()
 	j.resume, j.Size = slot, info.Size()
+	// A grant arriving after the final journal snapshot cannot be resumed.
+	// No bytes have been sent, so the worker still owns this placeholder.
+	if q.handedOff {
+		j.keepSlot = false
+	}
 	q.mu.Unlock()
 	// Recorded straight away, so even a crash leaves the placeholder
 	// accounted for.
@@ -594,30 +653,10 @@ func (q *Queue) slot(ctx context.Context, j *job, parent string, info os.FileInf
 	return slot, nil
 }
 
-// settle decides what a stopped job keeps of its slot. Resuming, a failure
-// or a quit keeps the placeholder and the parts sent; a cancel, or any stop
-// without resumable transfer, throws them away.
-func (q *Queue) settle(j *job, resumable bool, err error) {
-	q.mu.Lock()
-	cancelled := errors.Is(err, context.Canceled) && !q.closing
-	q.mu.Unlock()
-	if resumable && !cancelled {
-		return
-	}
-	q.discard(j)
-}
-
 // discard throws the job's slot away: the checkpoint, and the placeholder on
 // the drive — best effort, the job already has the error that matters.
 func (q *Queue) discard(j *job) {
-	q.mu.Lock()
-	kept := j.resume
-	j.resume = nil
-	dir := q.checkpointDir(j.ID)
-	q.mu.Unlock()
-	if dir != "" {
-		_ = os.RemoveAll(dir)
-	}
+	kept := q.forget(j)
 	if kept == nil {
 		return
 	}
@@ -629,16 +668,24 @@ func (q *Queue) discard(j *job) {
 	q.touchJournal()
 }
 
-// forget drops a finished job's slot: the file is complete, and only the
-// checkpoint directory is left to clear.
-func (q *Queue) forget(j *job) {
+// forget drops the local checkpoint. Only the owner of an unfinished slot
+// may also trash the returned placeholder.
+func (q *Queue) forget(j *job) *resumeState {
+	// Serialize deletion with the final journal write, not with List or Cancel.
+	q.jmu.Lock()
+	defer q.jmu.Unlock()
 	q.mu.Lock()
+	kept := j.resume
 	j.resume = nil
 	dir := q.checkpointDir(j.ID)
+	if q.handedOff && q.jobs[j.ID] == j {
+		dir = ""
+	}
 	q.mu.Unlock()
 	if dir != "" {
 		_ = os.RemoveAll(dir)
 	}
+	return kept
 }
 
 // folderFor returns the server folder for dir under parentID, creating the
@@ -708,8 +755,7 @@ func (q *Queue) setState(j *job, state string) {
 	q.mu.Lock()
 	j.State, j.Done, j.Speed, j.UpdatedAt = state, 0, 0, stamp()
 	j.lastDone, j.lastAt = 0, time.Now()
-	q.mu.Unlock()
-	q.emit(j, true)
+	q.emitAndUnlock(j, true)
 }
 
 func (q *Queue) progress(j *job, done int64) {
@@ -721,25 +767,37 @@ func (q *Queue) progress(j *job, done int64) {
 			j.lastDone, j.lastAt = done, time.Now()
 		}
 	}
-	q.mu.Unlock()
-	q.emit(j, false)
+	q.emitAndUnlock(j, false)
 }
 
 func (q *Queue) finish(j *job, fileID string, err error) {
 	q.mu.Lock()
+	cause := context.Cause(j.ctx)
+	// Keeping a slot and publishing the stopped state must be one decision
+	// under mu: otherwise a Remove in between leaves nobody to discard it.
+	if j.direct == nil {
+		if err != nil && (!j.keepSlot || cause == errCancelled || cause == errRemoved) {
+			// Stay active until cleanup finishes, so Retry cannot reuse the checkpoint.
+			q.mu.Unlock()
+			q.discard(j)
+			q.mu.Lock()
+			cause = context.Cause(j.ctx)
+		}
+		j.ctx, j.cancel = nil, nil
+	}
 	j.Speed, j.UpdatedAt = 0, stamp()
 	switch {
 	case err == nil:
 		j.State, j.FileID = StateDone, fileID
-	case errors.Is(err, context.Canceled) && q.closing:
+	case cause == errClosed:
 		j.State = StateInterrupted
-	case errors.Is(err, context.Canceled):
+	case cause == errCancelled || cause == errRemoved,
+		j.direct != nil && (j.ctx.Err() == context.Canceled || errors.Is(err, context.Canceled)):
 		j.State = StateCancelled
 	default:
 		j.State, j.Error = StateFailed, err.Error()
 	}
-	q.mu.Unlock()
-	q.emit(j, true)
+	q.emitAndUnlock(j, true)
 }
 
 // stamp is the time every state change records, in the form the UI parses.
@@ -747,13 +805,12 @@ func stamp() string {
 	return time.Now().UTC().Format(time.RFC3339)
 }
 
-// emit publishes the job. Progress-only changes are dropped while the last
+// emitAndUnlock publishes the job. Progress-only changes are dropped while the last
 // event is younger than emitInterval; forced ones — state changes — always
 // go out, and are the ones the journal records.
-func (q *Queue) emit(j *job, force bool) {
-	q.mu.Lock()
+func (q *Queue) emitAndUnlock(j *job, force bool) {
 	now := time.Now()
-	if !force && now.Sub(j.lastEmit) < emitInterval {
+	if (j.direct == nil && q.jobs[j.ID] != j) || (!force && now.Sub(j.lastEmit) < emitInterval) {
 		q.mu.Unlock()
 		return
 	}

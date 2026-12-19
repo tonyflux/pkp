@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tonyflux/pkp/internal/drive"
@@ -73,6 +74,404 @@ func TestQueueCreatesFolderTreeOnce(t *testing.T) {
 	if strings.Join(backend.folders, ",") != "root/photos,dir-photos/2024" {
 		t.Fatalf("folders created = %v", backend.folders)
 	}
+}
+
+func TestQueueRejectsWorkDuringAndAfterClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "source")
+		if err := os.WriteFile(path, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		journal := filepath.Join(dir, "uploads.json")
+		kept := Task{ID: "u1", Path: path, Name: "source", Size: 4, Done: 2, State: StateInterrupted, Resumable: true}
+		if err := writeJournal(journal, 1, []record{{Task: kept, Resume: &resumeState{FileID: "placeholder", Size: kept.Size}}}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Hold the last job's final event so Close is waiting on running.
+		release := make(chan struct{})
+		q := New(restartBackend{}, 1, func(task Task) {
+			if task.State == StateInterrupted && task.ParentID == "busy" {
+				<-release
+			}
+		})
+		q.Open(journal, quietLog)
+		q.SetResumable(true)
+		checkpoint := filepath.Join(q.checkpoints, kept.ID)
+		if err := os.MkdirAll(checkpoint, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		active, err := q.Add(path, Target{ParentID: "busy"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		closed := make(chan struct{})
+		go func() {
+			q.Close()
+			close(closed)
+		}()
+		synctest.Wait()
+		select {
+		case <-closed:
+			t.Error("Close returned before the interrupted upload settled")
+		default:
+		}
+
+		req := DirectRequest{
+			ID: "sync", Path: path, Name: "fail.bin", Checkpoint: filepath.Join(dir, "sync"),
+			SaveSlot: func(*drive.UploadSlot) error { return nil },
+		}
+		checkRejected := func() {
+			t.Helper()
+			if _, err := q.Add(path, Target{}); !errors.Is(err, context.Canceled) {
+				t.Errorf("add = %v", err)
+			}
+			if err := q.Retry(kept.ID); !errors.Is(err, context.Canceled) {
+				t.Errorf("retry = %v", err)
+			}
+			if err := q.Remove(kept.ID); !errors.Is(err, context.Canceled) {
+				t.Errorf("remove = %v", err)
+			}
+			if _, err := q.Send(t.Context(), req, nil); !errors.Is(err, context.Canceled) {
+				t.Errorf("direct send = %v", err)
+			}
+			if got := q.List(); len(got) != 2 || got[0] != kept || got[1].ID != active.ID || got[1].State != StateInterrupted {
+				t.Errorf("interrupted uploads changed: %+v", got)
+			}
+		}
+		checkRejected()
+		close(release)
+		<-closed
+		checkRejected()
+
+		rs, _, err := readJournal(journal)
+		if err != nil || len(rs) != 2 || rs[0].Task != kept || rs[0].Resume == nil || rs[0].Resume.FileID != "placeholder" {
+			t.Errorf("lost resumable upload in journal: %v", err)
+		}
+		if _, err := os.Stat(checkpoint); err != nil {
+			t.Errorf("lost checkpoint: %v", err)
+		}
+	})
+}
+
+// A retry already owns a slot when it starts resolving its destination. Let
+// that call return an ordinary backend error only after the queue has stopped.
+type lateFolderBackend struct {
+	slotBackend
+	release chan struct{}
+	trash   chan struct{}
+}
+
+func (b *lateFolderBackend) EnsureFolder(context.Context, string, string) (*drive.File, error) {
+	<-b.release
+	return nil, errors.New("folder service unavailable")
+}
+
+func (b *lateFolderBackend) Trash(ctx context.Context, ids []string) error {
+	if b.trash != nil {
+		<-b.trash
+	}
+	return b.slotBackend.Trash(ctx, ids)
+}
+
+func TestQueueStopCauseOnClose(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stop   func(*Queue, string) error
+		queued bool
+		late   bool
+		want   string // empty for a removed job
+	}{
+		{"cancel", (*Queue).Cancel, false, false, StateCancelled},
+		{"remove", (*Queue).Remove, false, false, ""},
+		{"remove during cancel cleanup", (*Queue).Cancel, false, false, ""},
+		{"close", nil, false, false, StateInterrupted},
+		{"queued cancel", (*Queue).Cancel, true, false, StateCancelled},
+		{"queued remove", (*Queue).Remove, true, false, ""},
+		{"queued close", nil, true, false, StateInterrupted},
+		{"cancel past close grace", (*Queue).Cancel, false, true, StateCancelled},
+		{"remove past close grace", (*Queue).Remove, false, true, ""},
+		{"close past grace", nil, false, true, StateInterrupted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dir := t.TempDir()
+				journal := filepath.Join(dir, "uploads.json")
+				path := filepath.Join(dir, "source")
+				if err := os.WriteFile(path, []byte("data"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				kept := Task{ID: "u1", Path: path, Name: "source", Dir: "folder", Size: 4, State: StateInterrupted}
+				if err := writeJournal(journal, 1, []record{{Task: kept, Resume: &resumeState{FileID: "placeholder", Size: 4}}}); err != nil {
+					t.Fatal(err)
+				}
+				backend := &lateFolderBackend{release: make(chan struct{})}
+				if tc.name == "remove during cancel cleanup" {
+					backend.trash = make(chan struct{})
+				}
+				var events []string
+				q := New(backend, 1, func(task Task) {
+					events = append(events, task.State)
+					if tc.queued && task.State == StateQueued {
+						<-backend.release // before the worker can acquire a slot
+					}
+				})
+				q.Open(journal, quietLog)
+				q.SetResumable(true)
+				checkpoint := filepath.Join(q.checkpoints, kept.ID)
+				if err := os.MkdirAll(checkpoint, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				retried := make(chan error, 1)
+				go func() { retried <- q.Retry(kept.ID) }()
+				synctest.Wait()
+				if tc.stop != nil {
+					if err := tc.stop(q, kept.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				release := backend.release
+				if backend.trash != nil {
+					close(release)
+					synctest.Wait()
+					if err := q.Retry(kept.ID); err == nil {
+						t.Fatal("retried while the prior attempt was still cleaning up")
+					}
+					if err := q.Remove(kept.ID); err != nil {
+						t.Fatal(err)
+					}
+					release = backend.trash
+				}
+				closed := make(chan struct{})
+				go func() { q.Close(); close(closed) }()
+				synctest.Wait()
+				if tc.stop == nil {
+					// A late Cancel cannot reclassify an earlier shutdown.
+					if err := q.Cancel(kept.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				replaced := tc.late && tc.want == StateCancelled
+				if tc.late {
+					<-closed // the final journal write precedes the backend's reply
+					if replaced {
+						// Another session has retried the cancelled job under the same ID.
+						if err := os.Mkdir(checkpoint, 0o700); err != nil {
+							t.Fatalf("old checkpoint survived handoff: %v", err)
+						}
+					}
+				}
+				close(release)
+				<-closed
+				if err := <-retried; err != nil {
+					t.Fatal(err)
+				}
+				q.running.Wait()
+
+				wantEvents := []string{StateQueued}
+				if !tc.queued {
+					wantEvents = append(wantEvents, StateUploading)
+				}
+				if tc.want != "" {
+					wantEvents = append(wantEvents, tc.want)
+				}
+				if !slices.Equal(events, wantEvents) {
+					t.Errorf("events = %v, want %v", events, wantEvents)
+				}
+				created, trashed := backend.state()
+				_, statErr := os.Stat(checkpoint)
+				keep := tc.want == StateInterrupted
+				wantTrash := []string{"placeholder"}
+				if keep {
+					wantTrash = nil
+				}
+				if created != 0 || !slices.Equal(trashed, wantTrash) {
+					t.Errorf("created=%d trash=%v, want no new slots and trash=%v", created, trashed, wantTrash)
+				}
+				if keep || replaced {
+					if statErr != nil {
+						t.Errorf("lost checkpoint: %v", statErr)
+					}
+				} else if !os.IsNotExist(statErr) {
+					t.Errorf("checkpoint not removed: %v", statErr)
+				}
+				rs, seq, err := readJournal(journal)
+				if err != nil || seq != 1 {
+					t.Fatalf("journal: seq=%d err=%v", seq, err)
+				}
+				jobs := q.List()
+				if tc.want == "" {
+					if len(rs) != 0 || len(jobs) != 0 {
+						t.Errorf("removed upload reappeared: records=%d jobs=%v", len(rs), jobs)
+					}
+					return
+				}
+				if len(jobs) != 1 || jobs[0].State != tc.want || jobs[0].Resumable != keep || jobs[0].Error != "" {
+					t.Errorf("stopped jobs: %+v", jobs)
+				}
+				if len(rs) != 1 || rs[0].State != tc.want || rs[0].Resumable != keep || (rs[0].Resume != nil) != keep || (keep && rs[0].Resume.FileID != "placeholder") {
+					t.Errorf("journal did not preserve %s with slot kept=%v", tc.want, keep)
+				}
+			})
+		})
+	}
+}
+
+type lateSlotBackend struct {
+	*slotBackend
+	release chan struct{}
+}
+
+func (b *lateSlotBackend) CreateUpload(ctx context.Context, p drive.UploadParams) (*drive.UploadSlot, error) {
+	<-b.release
+	return b.slotBackend.CreateUpload(ctx, p)
+}
+
+func TestQueueLateSlotAndCompletionOnClose(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		stop     func(*Queue, string) error
+		complete bool
+		late     bool
+		want     string
+	}{
+		{"grant after cancel", (*Queue).Cancel, false, false, StateCancelled},
+		{"grant after remove", (*Queue).Remove, false, false, ""},
+		{"grant during close", nil, false, false, StateInterrupted},
+		{"grant past close grace", nil, false, true, StateInterrupted},
+		{"success after cancel", (*Queue).Cancel, true, false, StateDone},
+		{"success after remove", (*Queue).Remove, true, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, "source")
+				if err := os.WriteFile(path, []byte("data"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				release := make(chan struct{})
+				slots := &slotBackend{endpoint: "http://127.0.0.1", lifetime: time.Hour}
+				var backend Backend = slots
+				if !tc.complete {
+					backend = &lateSlotBackend{slotBackend: slots, release: release}
+				}
+				journal := filepath.Join(dir, "uploads.json")
+				q := New(backend, 1, nil)
+				q.oss.Transport = pendingSuccess(release)
+				q.Open(journal, quietLog)
+				q.SetResumable(true)
+				task, err := q.Add(path, Target{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if tc.stop != nil {
+					if err := tc.stop(q, task.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				closed := make(chan struct{})
+				go func() { q.Close(); close(closed) }()
+				synctest.Wait()
+				if tc.late {
+					<-closed
+				}
+				close(release)
+				<-closed
+				q.running.Wait()
+				created, trash := slots.state()
+				keep := tc.stop == nil && !tc.late
+				var wantTrash []string
+				if !keep && !tc.complete {
+					wantTrash = []string{"p-1"}
+				}
+				if created != 1 || !slices.Equal(trash, wantTrash) {
+					t.Errorf("created=%d trash=%v, want one slot and trash=%v", created, trash, wantTrash)
+				}
+				if _, err := os.Stat(filepath.Join(q.checkpoints, task.ID)); !os.IsNotExist(err) {
+					t.Errorf("unexpected checkpoint: %v", err)
+				}
+				rs, seq, err := readJournal(journal)
+				if err != nil || seq != 1 {
+					t.Fatalf("journal: seq=%d err=%v", seq, err)
+				}
+				if tc.want == "" {
+					if len(rs) != 0 || len(q.List()) != 0 {
+						t.Error("late response restored a removed upload")
+					}
+					return
+				}
+				got := listed(q, task.ID)
+				if len(rs) != 1 || rs[0].State != tc.want || got.State != tc.want || (rs[0].Resume != nil) != keep || got.Resumable != keep {
+					t.Fatalf("expected %s with slot kept=%v, got %+v", tc.want, keep, got)
+				}
+				if tc.complete && rs[0].FileID != "p-1" {
+					t.Error("completed upload lost its cloud ID")
+				}
+			})
+		})
+	}
+}
+
+// OSS accepted all the bytes but hasn't reported success to the queue yet.
+type pendingSuccess chan struct{}
+
+func (release pendingSuccess) RoundTrip(r *http.Request) (*http.Response, error) {
+	defer r.Body.Close()
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		return nil, err
+	}
+	<-release
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Etag": {`"stored"`}}, Body: http.NoBody, Request: r}, nil
+}
+
+func TestQueueCloseLeavesDirectSlotWithCaller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "source")
+		if err := os.WriteFile(path, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		backend := &slotBackend{lifetime: time.Hour}
+		journal := filepath.Join(dir, "uploads.json")
+		q := New(backend, 1, func(task Task) { t.Errorf("direct job escaped: %+v", task) })
+		q.Open(journal, quietLog)
+		release := make(chan struct{})
+		saveErr := errors.New("owner journal failed")
+		req := DirectRequest{
+			ID: "sync", Path: path, Name: "direct", Checkpoint: filepath.Join(dir, "sync"),
+			SaveSlot: func(*drive.UploadSlot) error { <-release; return saveErr },
+		}
+		var states []string
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			id, err := q.Send(t.Context(), req, func(task Task) { states = append(states, task.State) })
+			if id != "p-1" || !errors.Is(err, saveErr) {
+				t.Errorf("direct result = %q, %v", id, err)
+			}
+		}()
+		synctest.Wait()
+		closed := make(chan struct{})
+		go func() { q.Close(); close(closed) }()
+		synctest.Wait()
+		close(release)
+		<-closed
+		<-done
+		if !slices.Equal(states, []string{StateQueued, StateUploading, StateInterrupted}) {
+			t.Errorf("direct events = %v", states)
+		}
+		if _, trash := backend.state(); len(trash) != 0 {
+			t.Errorf("trashed caller's slot: %v", trash)
+		}
+		if _, err := os.Stat(filepath.Join(req.Checkpoint, "direct.json")); err != nil {
+			t.Errorf("lost caller's checkpoint: %v", err)
+		}
+		if rs, _, err := readJournal(journal); err != nil || len(rs) != 0 || len(q.List()) != 0 {
+			t.Errorf("direct transfer leaked into manual queue: %v", err)
+		}
+	})
 }
 
 func TestQueueRejectsMissingGrant(t *testing.T) {

@@ -32,6 +32,8 @@ func (m *Manager) journal(r *runtimePair, o *operation, stage string) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Retain a late completion even when persistence is blocked: a removal
+	// retry must see that the operation evidence has changed.
 	o.Stage = stage
 	return m.saveLocked()
 }
@@ -163,6 +165,12 @@ func (m *Manager) stagePath(r *runtimePair, o *operation) (string, error) {
 	return filepath.Join(stage, o.ID+".part"), nil
 }
 func (m *Manager) execute(ctx context.Context, r *runtimePair, b Backend, o *operation) error {
+	m.mu.Lock()
+	storeErr := m.storeErr
+	m.mu.Unlock()
+	if storeErr != nil {
+		return storeErr
+	}
 	if _, _, err := m.roots(ctx, r.record.Pair.Config, r.record.Identity, r.record.Owner, new(r.record.Root)); err != nil {
 		return err
 	}
@@ -1014,6 +1022,10 @@ func (m *Manager) KeepBoth(ctx context.Context, pairID, issueID string) error {
 		m.mu.Unlock()
 		return ErrNotFound
 	}
+	if err := m.editableLocked(r); err != nil {
+		m.mu.Unlock()
+		return err
+	}
 	var issue *Issue
 	for _, i := range r.record.Pair.Issues {
 		if i.ID == issueID {
@@ -1038,6 +1050,10 @@ func (m *Manager) KeepBoth(ctx context.Context, pairID, issueID string) error {
 		return err
 	}
 	m.mu.Lock()
+	if err = m.editableLocked(r); err != nil {
+		m.mu.Unlock()
+		return err
+	}
 	for _, existing := range r.record.Operations {
 		if existing.ID == o.ID {
 			m.mu.Unlock()

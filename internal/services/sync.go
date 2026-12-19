@@ -72,6 +72,11 @@ func (d *DriveService) SyncPreview(requestID string, config foldersync.Config) (
 	if requestID == "" || config.Account == "" {
 		return foldersync.Preview{}, i18n.New("请选择同步所属账号并重新扫描")
 	}
+	// Registration can outlive the session, even when its key is reused.
+	session := d.byKey(config.Account)
+	if session == nil {
+		return foldersync.Preview{}, errors.Join(foldersync.ErrAuth, errNoSuchAccount)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	d.syncPreviewMu.Lock()
@@ -90,11 +95,11 @@ func (d *DriveService) SyncPreview(requestID string, config foldersync.Config) (
 		d.syncPreviewMu.Unlock()
 	}()
 	preview, err := manager.Preview(ctx, config)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || d.byKey(config.Account) != session {
 		if preview.ID != "" {
 			manager.CancelPreview(preview.ID)
 		}
-		return foldersync.Preview{}, ctx.Err()
+		return foldersync.Preview{}, context.Canceled
 	}
 	return preview, err
 }

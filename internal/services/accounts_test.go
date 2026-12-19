@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/tonyflux/pkp/internal/drive"
+	"github.com/tonyflux/pkp/internal/foldersync"
 )
 
 // accountsAPI stands in for PikPak with several accounts. Each login has a
@@ -385,6 +386,101 @@ func TestSignInFailuresAreNamed(t *testing.T) {
 	res, err = svc.SignIn(SignInRequest{Login: "main@example.com", Password: "pw-main"})
 	if err != nil || res.Failure != "network" {
 		t.Errorf("server unreachable: %+v %v, want a network failure", res, err)
+	}
+}
+
+type heldCredentialClear struct {
+	drive.Store
+	entered chan struct{}
+	release chan struct{}
+	err     error
+}
+
+func (s *heldCredentialClear) Clear() error {
+	close(s.entered)
+	<-s.release
+	if s.err != nil {
+		return s.err
+	}
+	return s.Store.Clear()
+}
+
+func TestSyncAdmissionTracksCredentialWithdrawal(t *testing.T) {
+	api := newAccountsAPI(t)
+	api.add("one@example.com", "pw", "user-one")
+	api.add("two@example.com", "pw", "user-two")
+	svc := startAccounts(t, t.TempDir(), api, &memoryVault{})
+	login := SignInRequest{Login: "one@example.com", Password: "pw"}
+	id := signIn(t, svc, login).Account.ID
+	other := signIn(t, svc, SignInRequest{Login: "two@example.com", Password: "pw"}).Account.ID
+	c := foldersync.Config{ID: "same", Account: id, LocalPath: t.TempDir(), Mode: foldersync.Download}
+	old, err := svc.SyncPreview("original", c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := svc.byKey(id)
+	s.mu.RLock()
+	tokens := s.tokens
+	s.mu.RUnlock()
+	failure := errors.New("could not forget credentials")
+	store := &heldCredentialClear{Store: svc.credentialsStore(id), entered: make(chan struct{}), release: make(chan struct{}), err: failure}
+	if err = tokens.Persist(store, nil); err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { close(store.release) })
+	defer release()
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.RemoveAccount(id)
+		done <- err
+	}()
+	select {
+	case <-store.entered:
+	case err := <-done:
+		t.Fatalf("withdrawal ended before clearing credentials: %v", err)
+	}
+	if result, err := svc.SyncStart(old.ID); !errors.Is(err, foldersync.ErrNotFound) || result.Pair != nil || result.Preview != nil {
+		t.Fatalf("submitted withdrawn preview: %+v %v", result, err)
+	}
+	if p, err := svc.SyncPreview("withdrawing", c); !errors.Is(err, foldersync.ErrAuth) || p.ID != "" {
+		t.Fatalf("admitted withdrawing account: %+v %v", p, err)
+	}
+	otherConfig := foldersync.Config{Account: other, LocalPath: t.TempDir(), Mode: foldersync.Download}
+	p, err := svc.SyncPreview("other", otherConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := svc.SyncStart(p.ID); err != nil || result.Pair == nil || result.Pair.Account != other {
+		t.Fatalf("other account blocked: %+v %v", result, err)
+	}
+	release()
+	if err = <-done; !errors.Is(err, failure) || svc.byKey(id) != s {
+		t.Fatalf("failed credential withdrawal did not retain the account: %v", err)
+	}
+	if _, err = svc.SyncPreview("retained", c); err != nil {
+		t.Fatalf("failed withdrawal left admission closed: %v", err)
+	}
+	if err = tokens.Persist(svc.credentialsStore(id), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.RemoveAccount(id); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := svc.SyncPreview("absent", c); !errors.Is(err, foldersync.ErrAuth) || p.ID != "" {
+		t.Fatalf("admitted missing account: %+v %v", p, err)
+	}
+	if key := signIn(t, svc, login).Account.ID; key != id {
+		t.Fatalf("re-added account key changed: %s", key)
+	}
+	fresh, err := svc.SyncPreview("readded", c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.SyncStart(old.ID); !errors.Is(err, foldersync.ErrNotFound) {
+		t.Fatalf("old token applied to the new session: %v", err)
+	}
+	if result, err := svc.SyncStart(fresh.ID); err != nil || result.Pair == nil || result.Pair.Account != id {
+		t.Fatalf("fresh re-added account blocked: %+v %v", result, err)
 	}
 }
 

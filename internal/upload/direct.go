@@ -59,14 +59,12 @@ func (q *Queue) Send(ctx context.Context, req DirectRequest, onProgress func(Tas
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	j := &job{Task: Task{ID: req.ID, Path: req.Path, ParentID: req.ParentID, Name: req.Name, Size: info.Size(), State: StateQueued, UpdatedAt: stamp()}, cancel: cancel,
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	j := &job{Task: Task{ID: req.ID, Path: req.Path, ParentID: req.ParentID, Name: req.Name, Size: info.Size(), State: StateQueued, UpdatedAt: stamp()}, ctx: ctx, cancel: cancel,
 		direct: &directJob{checkpoint: filepath.Clean(req.Checkpoint), progress: onProgress}}
-	q.mu.Lock()
-	if q.closing {
-		q.mu.Unlock()
-		return "", context.Canceled
+	if err := q.lockForWork(); err != nil {
+		return "", err
 	}
 	for other := range q.direct {
 		if other.ID == req.ID || other.direct.checkpoint == j.direct.checkpoint {
@@ -78,7 +76,6 @@ func (q *Queue) Send(ctx context.Context, req DirectRequest, onProgress func(Tas
 	q.waiting = append(q.waiting, j)
 	q.running.Add(1)
 	q.directRunning.Add(1)
-	q.mu.Unlock()
 	defer func() {
 		q.mu.Lock()
 		delete(q.direct, j)
@@ -86,7 +83,7 @@ func (q *Queue) Send(ctx context.Context, req DirectRequest, onProgress func(Tas
 		q.running.Done()
 		q.directRunning.Done()
 	}()
-	q.emit(j, true)
+	q.emitAndUnlock(j, true)
 	if err := q.acquire(ctx, j); err != nil {
 		q.finish(j, "", err)
 		return "", err

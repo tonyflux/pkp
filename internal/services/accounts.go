@@ -336,9 +336,11 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	}
 	// Resolve accepted sync writes while this account's queues and credentials
 	// are still available. Removing a relation never deletes completed files.
-	if manager, err := d.syncManager(); err != nil {
+	manager, err := d.syncManager()
+	if err != nil {
 		return d.Status(), err
-	} else if err := manager.RemoveAccount(context.Background(), id); err != nil {
+	}
+	if err := manager.RemoveAccount(context.Background(), id); err != nil {
 		return d.Status(), err
 	}
 	s.mu.RLock()
@@ -346,6 +348,7 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	s.mu.RUnlock()
 	if tokens != nil {
 		if err := tokens.Forget(); err != nil {
+			manager.AccountAvailable(id)
 			return d.Status(), i18n.Errorf("无法清除该账号的登录信息，账号已保留：%w", err)
 		}
 	}
@@ -839,6 +842,9 @@ func (d *DriveService) installSession(s *accountSession, tokens *drive.TokenMana
 	s.mu.Unlock()
 
 	d.replaceIndex(s, client)
+	if manager, err := d.syncManager(); err == nil {
+		manager.AccountAvailable(s.key)
+	}
 }
 
 // parkQueues lists an account's transfer records while it cannot run them:

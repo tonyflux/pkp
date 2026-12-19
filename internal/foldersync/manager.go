@@ -2,6 +2,8 @@ package foldersync
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -37,15 +39,19 @@ type pendingPreview struct {
 }
 
 type Manager struct {
-	mu       sync.Mutex
-	opts     Options
-	pairs    map[string]*runtimePair
-	previews map[string]*pendingPreview
-	ctx      context.Context
-	storeErr error
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	closed   bool
+	mu           sync.Mutex
+	opts         Options
+	pairs        map[string]*runtimePair
+	previews     map[string]*pendingPreview
+	ctx          context.Context
+	storeErr     error
+	manifestHash [sha256.Size]byte
+	retry        *removalWrite
+	// Odd epochs reject publication until removal fails or the account returns.
+	withdrawals map[string]uint64
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
+	closed      bool
 }
 
 func New(opts Options) (*Manager, error) {
@@ -55,9 +61,13 @@ func New(opts Options) (*Manager, error) {
 	if err := os.MkdirAll(opts.Dir, 0700); err != nil {
 		return nil, err
 	}
-	m := &Manager{opts: opts, pairs: map[string]*runtimePair{}, previews: map[string]*pendingPreview{}}
+	m := &Manager{opts: opts, pairs: map[string]*runtimePair{}, previews: map[string]*pendingPreview{}, withdrawals: map[string]uint64{}}
 	var saved manifest
-	err := readJSON(filepath.Join(opts.Dir, "pairs.json"), &saved)
+	data, err := os.ReadFile(filepath.Join(opts.Dir, "pairs.json"))
+	if err == nil {
+		m.manifestHash = sha256.Sum256(data)
+		err = json.Unmarshal(data, &saved)
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, errors.Join(ErrRepair, err)
 	}
@@ -247,6 +257,26 @@ func resetBaseline(a, b Config) bool {
 }
 func configProof(c Config) string { c.CloudPath = ""; c.Name = ""; return digest(c) }
 
+// Called under mu, both before starting a scan and before publishing its
+// result. A removed relationship can be replaced even while runMu is held.
+func (m *Manager) editableLocked(r *runtimePair) error {
+	if m.closed {
+		return context.Canceled
+	}
+	if m.storeErr != nil {
+		return m.storeErr
+	}
+	if r != nil {
+		if m.pairs[r.record.Pair.ID] != r || r.record.Removing {
+			return ErrChanged
+		}
+		if m.withdrawals[r.record.Pair.Account]%2 != 0 {
+			return ErrAuth
+		}
+	}
+	return nil
+}
+
 func (m *Manager) BeginEdit(ctx context.Context, id string) error {
 	m.mu.Lock()
 	r := m.pairs[id]
@@ -254,6 +284,11 @@ func (m *Manager) BeginEdit(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return ErrNotFound
 	}
+	if err := m.editableLocked(r); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	epoch := m.withdrawals[r.record.Pair.Account]
 	prior := r.editing
 	r.editing = true
 	if r.cancel != nil {
@@ -262,7 +297,9 @@ func (m *Manager) BeginEdit(ctx context.Context, id string) error {
 	m.mu.Unlock()
 	if err := waitPair(ctx, r); err != nil {
 		m.mu.Lock()
-		r.editing = prior
+		if epoch == m.withdrawals[r.record.Pair.Account] {
+			r.editing = prior
+		}
 		m.mu.Unlock()
 		if !prior {
 			m.signal(r)
@@ -270,7 +307,19 @@ func (m *Manager) BeginEdit(ctx context.Context, id string) error {
 		return err
 	}
 	r.runMu.Lock()
-	err := m.settleRemoval(ctx, r)
+	m.mu.Lock()
+	err := m.editableLocked(r)
+	if epoch != m.withdrawals[r.record.Pair.Account] {
+		err = context.Canceled
+	} else if err != nil {
+		r.editing = prior
+	}
+	m.mu.Unlock()
+	if err != nil {
+		r.runMu.Unlock()
+		return err
+	}
+	err = m.settleRemoval(ctx, r)
 	r.runMu.Unlock()
 	if err != nil {
 		m.mu.Lock()
@@ -291,11 +340,20 @@ func (m *Manager) Preview(ctx context.Context, c Config) (Preview, error) {
 		return Preview{}, err
 	}
 	m.mu.Lock()
-	if m.closed {
+	epoch := m.withdrawals[c.Account]
+	if epoch%2 != 0 {
 		m.mu.Unlock()
-		return Preview{}, context.Canceled
+		return Preview{}, ErrAuth
 	}
 	old := m.pairs[c.ID]
+	if err := m.editableLocked(old); err != nil {
+		m.mu.Unlock()
+		return Preview{}, err
+	}
+	if old != nil && old.record.Pair.Account != c.Account {
+		m.mu.Unlock()
+		return Preview{}, ErrRepair
+	}
 	priorEdit := old != nil && old.editing
 	if old != nil {
 		old.editing = true
@@ -308,7 +366,9 @@ func (m *Manager) Preview(ctx context.Context, c Config) (Preview, error) {
 	defer func() {
 		if old != nil && !keepEdit {
 			m.mu.Lock()
-			old.editing = priorEdit
+			if m.withdrawals[c.Account] == epoch {
+				old.editing = priorEdit
+			}
 			m.mu.Unlock()
 			if !priorEdit {
 				m.signal(old)
@@ -350,9 +410,6 @@ func (m *Manager) Preview(ctx context.Context, c Config) (Preview, error) {
 			oldRoot = new(r.Root)
 		}
 		m.mu.Unlock()
-		if r.Pair.Account != c.Account {
-			return Preview{}, ErrRepair
-		}
 	}
 	s, b, err := m.collect(ctx, c, id, owner, oldRoot, previous)
 	if err != nil {
@@ -364,14 +421,19 @@ func (m *Manager) Preview(ctx context.Context, c Config) (Preview, error) {
 	p := makePlan(c, id, s, base)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
+	if epoch != m.withdrawals[c.Account] || m.pairs[c.ID] != old {
 		return Preview{}, context.Canceled
 	}
+	if err := m.editableLocked(old); err != nil {
+		return Preview{}, err
+	}
 	for token, prior := range m.previews {
-		if prior.plan.preview.Config.ID == c.ID {
+		if config := prior.plan.preview.Config; config.ID == c.ID && config.Account == c.Account {
 			delete(m.previews, token)
 		}
 	}
+	// A content fingerprint may repeat after the same account is re-added.
+	p.preview.ID = uid()
 	m.previews[p.preview.ID] = &pendingPreview{plan: p, identity: id, owner: b.AccountID(), old: old}
 	keepEdit = true
 	return clone(p.preview), nil
@@ -403,6 +465,10 @@ func (m *Manager) Start(ctx context.Context, previewID string) (Pair, *Preview, 
 		m.mu.Unlock()
 		return Pair{}, nil, ErrNotFound
 	}
+	if err := m.editableLocked(pending.old); err != nil {
+		m.mu.Unlock()
+		return Pair{}, nil, err
+	}
 	if pending.starting {
 		m.mu.Unlock()
 		return Pair{}, nil, ErrChanged
@@ -432,20 +498,22 @@ func (m *Manager) Start(ctx context.Context, previewID string) (Pair, *Preview, 
 		return Pair{}, nil, err
 	}
 	p := makePlan(c, pending.identity, s, base)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.previews[previewID] != pending || m.pairs[c.ID] != pending.old || m.withdrawals[c.Account]%2 != 0 {
+		return Pair{}, nil, context.Canceled
+	}
+	if err := m.editableLocked(pending.old); err != nil {
+		return Pair{}, nil, err
+	}
 	if p.fingerprint != pending.plan.fingerprint {
-		m.mu.Lock()
 		delete(m.previews, previewID)
+		p.preview.ID = uid()
 		m.previews[p.preview.ID] = &pendingPreview{plan: p, identity: pending.identity, owner: b.AccountID(), old: pending.old}
-		m.mu.Unlock()
 		return Pair{}, new(clone(p.preview)), nil
 	}
 	if p.preview.Blocked {
-		return Pair{}, new(clone(p.preview)), ErrChanged
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed || m.previews[previewID] != pending {
-		return Pair{}, nil, context.Canceled
+		return Pair{}, new(clone(pending.plan.preview)), ErrChanged
 	}
 	for key, other := range m.pairs {
 		if key == c.ID {
@@ -498,6 +566,10 @@ func (m *Manager) Pause(ctx context.Context, id string, paused bool) error {
 		m.mu.Unlock()
 		return ErrNotFound
 	}
+	if err := m.editableLocked(r); err != nil {
+		m.mu.Unlock()
+		return err
+	}
 	r.record.Pair.Paused = paused
 	if paused {
 		r.record.Pair.State = "pausing"
@@ -515,8 +587,10 @@ func (m *Manager) Pause(ctx context.Context, id string, paused bool) error {
 			return err
 		}
 		m.mu.Lock()
-		r.record.Pair.State = "paused"
-		err = m.saveLocked()
+		if err = m.editableLocked(r); err == nil {
+			r.record.Pair.State = "paused"
+			err = m.saveLocked()
+		}
 		m.mu.Unlock()
 	} else {
 		m.signal(r)
@@ -550,65 +624,61 @@ func (m *Manager) Scan(ctx context.Context, id string) error {
 func (m *Manager) Remove(ctx context.Context, id string) error {
 	m.mu.Lock()
 	r := m.pairs[id]
+	m.mu.Unlock()
 	if r == nil {
-		m.mu.Unlock()
 		return ErrNotFound
 	}
-	r.record.Removing = true
-	r.record.Pair.Paused = true
-	if r.cancel != nil {
-		r.cancel()
-	}
-	err := m.saveLocked()
-	m.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	if err = waitPair(ctx, r); err != nil {
-		return err
-	}
-	r.runMu.Lock()
-	defer r.runMu.Unlock()
-	if err = m.settleRemoval(ctx, r); err != nil {
-		m.mu.Lock()
-		r.record.Pair.State = classify(err)
-		r.record.Pair.Error = err.Error()
-		_ = m.saveLocked()
-		m.mu.Unlock()
-		m.notify()
-		return err
-	}
-	if err = m.releaseStage(ctx, r); err != nil {
-		return err
-	}
-	// Accepted writes are verified before releasing either root relationship.
+	return m.removePair(ctx, r)
+}
+
+// RemoveAccount keeps the gate shut on success, including the interval before
+// the caller withdraws credentials. Accepted work can still use its backend.
+func (m *Manager) RemoveAccount(ctx context.Context, account string) error {
 	m.mu.Lock()
-	if err = atomicJSON(filepath.Join(m.opts.Dir, id, "removed.json"), r.record); err != nil {
+	if m.withdrawals[account]%2 != 0 {
 		m.mu.Unlock()
-		return err
+		return ErrAuth
 	}
-	delete(m.pairs, id)
-	for key, p := range m.previews {
-		if p.old == r {
-			delete(m.previews, key)
+	m.withdrawals[account]++
+	for token, p := range m.previews {
+		if p.plan.preview.Config.Account == account {
+			delete(m.previews, token)
 		}
 	}
-	close(r.stop)
-	err = m.saveLocked()
+	var targets []*runtimePair
+	for _, r := range m.pairs {
+		if r.record.Pair.Account == account {
+			r.editing = false
+			targets = append(targets, r)
+		}
+	}
+	sort.Slice(targets, func(i, j int) bool {
+		// Recover a failed single-pair write before touching any sibling.
+		if m.retry != nil && (targets[i] == m.retry.pair || targets[j] == m.retry.pair) {
+			return targets[j] != m.retry.pair
+		}
+		return targets[i].record.Pair.ID < targets[j].record.Pair.ID
+	})
 	m.mu.Unlock()
-	m.notify()
-	return err
-}
-func (m *Manager) RemoveAccount(ctx context.Context, account string) error {
-	for _, p := range m.List() {
-		if p.Account == account {
-			if err := m.Remove(ctx, p.ID); err != nil {
-				return err
-			}
+	for _, r := range targets {
+		if err := m.removePair(ctx, r); err != nil {
+			m.AccountAvailable(account)
+			return err
 		}
 	}
 	return nil
 }
+
+// AccountAvailable reopens admission after a failed withdrawal or fresh sign-in.
+// The service serializes both with account removal.
+func (m *Manager) AccountAvailable(account string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.withdrawals[account]%2 != 0 {
+		m.withdrawals[account]++
+	}
+}
+
 func (m *Manager) ActiveCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -646,7 +716,7 @@ func (m *Manager) reconcile(r *runtimePair) {
 	r.runMu.Lock()
 	defer r.runMu.Unlock()
 	m.mu.Lock()
-	if m.closed || r.editing || r.record.Removing || r.record.Pair.Paused || r.record.Repair || r.broken {
+	if m.editableLocked(r) != nil || r.editing || r.record.Pair.Paused || r.record.Repair || r.broken {
 		m.mu.Unlock()
 		return
 	}
@@ -674,6 +744,10 @@ func (m *Manager) reconcile(r *runtimePair) {
 		m.mu.Lock()
 		r.record.Pair.State = classify(err)
 		r.record.Pair.Error = err.Error()
+		if m.storeErr != nil {
+			m.mu.Unlock()
+			return
+		}
 		if errors.Is(err, ErrChanged) {
 			kept := r.record.Operations[:0]
 			for _, o := range r.record.Operations {
@@ -711,6 +785,10 @@ func (m *Manager) reconcile(r *runtimePair) {
 	}
 	p := makePlan(c, r.record.Identity, s, r.record.Baseline)
 	m.mu.Lock()
+	if m.editableLocked(r) != nil {
+		m.mu.Unlock()
+		return
+	}
 	r.record.Snapshot = s
 	r.record.Pair.CloudPath = s.Root.Path
 	r.record.Pair.Issues = p.issues
@@ -750,7 +828,7 @@ func (m *Manager) reconcile(r *runtimePair) {
 			return
 		}
 		m.mu.Lock()
-		stop := r.editing || r.record.Pair.Paused || r.record.Removing
+		stop := m.editableLocked(r) != nil || r.editing || r.record.Pair.Paused
 		m.mu.Unlock()
 		if stop {
 			return
@@ -761,6 +839,10 @@ func (m *Manager) reconcile(r *runtimePair) {
 		}
 	}
 	m.mu.Lock()
+	if m.editableLocked(r) != nil {
+		m.mu.Unlock()
+		return
+	}
 	r.record.Pair.State = "idle"
 	r.record.Pair.Error = ""
 	r.record.Pair.LastSuccess = stamp()
@@ -775,6 +857,10 @@ func (m *Manager) ApproveDeletes(ctx context.Context, id, previewID string) erro
 	if r == nil {
 		m.mu.Unlock()
 		return ErrNotFound
+	}
+	if err := m.editableLocked(r); err != nil {
+		m.mu.Unlock()
+		return err
 	}
 	wanted := r.record.Pair.DeletePlan
 	if wanted == nil || wanted.ID != previewID {
@@ -791,6 +877,9 @@ func (m *Manager) ApproveDeletes(ctx context.Context, id, previewID string) erro
 	p := makePlan(r.record.Pair.Config, r.record.Identity, s, r.record.Baseline)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err = m.editableLocked(r); err != nil {
+		return err
+	}
 	if p.preview.ID != previewID {
 		r.record.Pair.DeletePlan = new(clone(p.preview))
 		return ErrChanged
