@@ -170,14 +170,20 @@ type slotBackend struct {
 	mu       sync.Mutex
 	created  int
 	trashed  []string
+	files    map[string]drive.File
 }
 
 func (b *slotBackend) CreateUpload(_ context.Context, p drive.UploadParams) (*drive.UploadSlot, error) {
 	b.mu.Lock()
 	b.created++
 	n := b.created
+	file := drive.File{ID: "p-" + strconv.Itoa(n), Name: p.Name, ParentID: p.ParentID, Size: drive.Int64(p.Size), Kind: drive.KindFile, Phase: drive.PhasePending}
+	if b.files == nil {
+		b.files = make(map[string]drive.File)
+	}
+	b.files[file.ID] = file
 	b.mu.Unlock()
-	return &drive.UploadSlot{File: drive.File{ID: "p-" + strconv.Itoa(n)}, OSS: &drive.OSSCredentials{
+	return &drive.UploadSlot{File: file, OSS: &drive.OSSCredentials{
 		Endpoint: b.endpoint, Bucket: "bucket", Key: "obj-" + strconv.Itoa(n),
 		AccessKeyID: "k", AccessKeySecret: "s", Expiration: time.Now().Add(b.lifetime),
 	}}, nil
@@ -185,6 +191,19 @@ func (b *slotBackend) CreateUpload(_ context.Context, p drive.UploadParams) (*dr
 
 func (b *slotBackend) EnsureFolder(context.Context, string, string) (*drive.File, error) {
 	return nil, errors.New("unexpected folder create")
+}
+
+func (b *slotBackend) GetFile(_ context.Context, id string, _ drive.GetFileParams) (*drive.File, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	file, ok := b.files[id]
+	if !ok {
+		return nil, errors.New("unknown file id")
+	}
+	if slices.Contains(b.trashed, id) {
+		return nil, &drive.APIError{Status: 400, Name: "file_in_recycle_bin"}
+	}
+	return &file, nil
 }
 
 func (b *slotBackend) Trash(_ context.Context, ids []string) error {

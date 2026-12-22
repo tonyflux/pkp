@@ -197,6 +197,7 @@ export type {
     UpdateState,
     UploadBatchResult,
     UploadFailure,
+    UploadSnapshot,
     UploadTask,
     Usage,
     UsageAxes,

@@ -124,6 +124,7 @@ type UploadRequest struct {
 	ID, Path, ParentID, Name, Checkpoint string
 	FileID                               string
 	Grant                                json.RawMessage
+	BeforeCreate                         func(context.Context) error
 	SaveSlot                             func(fileID string, grant json.RawMessage) error
 }
 
@@ -133,6 +134,11 @@ type Backend interface {
 	List(context.Context, string) ([]Node, error)
 	Hash(context.Context, Node) (string, error)
 	Mkdir(context.Context, string, string, string) (Node, error)
+	// RecoverUpload either restores the saved slot via SaveSlot, proves no
+	// creation (nil without a slot), or returns ErrUnknown. It never submits.
+	RecoverUpload(UploadRequest) error
+	// Upload calls BeforeCreate before creating a slot. A returned Hash must
+	// be verified against the downloaded bytes of this exact version.
 	Upload(context.Context, UploadRequest, func(int64, int64)) (Node, error)
 	Download(context.Context, Node, string, string, string, func(int64, int64)) error
 	Rename(context.Context, Node, string, string) (Node, error)

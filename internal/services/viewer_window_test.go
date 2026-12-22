@@ -251,11 +251,11 @@ func TestViewerExpiryDuringShutdown(t *testing.T) {
 
 func TestViewerReturnCannotBeAcknowledgedByAnotherWindow(t *testing.T) {
 	main := viewerCaller{id: 1, name: "main"}
-	m := &MenuBarService{main: main, mainReady: true}
+	m := &MenuBarService{main: main, mainReady: true, page: 1}
 	m.enqueue(&menuRequest{MenuBarOpen: MenuBarOpen{Target: "viewer", Viewer: &ViewerReturnRequest{Account: "one"}}, done: make(chan bool, 1)})
-	open := m.NextOpen(previewTestContext(main))
+	open := m.NextOpen(previewTestContext(main), 1)
 	ctx := previewTestContext(viewerCaller{id: 41, name: "viewer-test"})
-	if m.NextOpen(ctx) != nil || m.OpenPending(ctx, open.ID) || !errors.Is(m.FinishOpen(ctx, open.ID, true), context.Canceled) {
+	if m.NextOpen(ctx, 1) != nil || m.OpenPending(ctx, open.ID) || m.SwitchViewerAccount(ctx, open.ID) != nil || !errors.Is(m.FinishOpen(ctx, open.ID, true), context.Canceled) {
 		t.Fatal("detached window could read or acknowledge a main-page delivery")
 	}
 	if !m.OpenPending(previewTestContext(main), open.ID) {

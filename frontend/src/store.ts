@@ -197,7 +197,7 @@ import { AI_PRESETS, CUSTOM_PRESET_ID, presetOf } from "./aipresets";
 import { renameChanges, type RenameRule } from "./renamerules";
 import { namingFor, type Naming } from "./templates";
 import { failureOf, picksOf, taskFailure, type Failure } from "./extract";
-import { mergeMoving, pollDelay, retryLabel, taskMoving, type TransferFilter, type TransferItem } from "./transfers";
+import { mergeMoving, pollDelay, retryLabel, taskMoving, uploadKey, type TransferFilter, type TransferItem } from "./transfers";
 import { emptyQuery, parseSearch, searchText, sentenceSearch, type AIQuery, type ParsedSearch } from "./searchquery";
 import { viewerError, viewerKind, type ViewerKind } from "./viewer";
 import type { FolderCover, FolderStats } from "../bindings/github.com/tonyflux/pkp/internal/services";
@@ -216,6 +216,7 @@ const AccountsEvent = "drive:accounts";
 const OrganizeProgressEvent = "organize:progress";
 const RemoveProgressEvent = "drive:remove";
 const MenuBarOpenEvent = "menubar:open";
+const MenuBarWithdrawEvent = "menubar:withdraw";
 const EdgeDockStateEvent = "edgedock:state";
 const AIDeltaEvent = "ai:delta";
 const InboxChangedEvent = "inbox:changed";
@@ -236,6 +237,9 @@ export const inMenuBarWindow = new URLSearchParams(location.search).get("window"
 export const inEdgeDockWindow = new URLSearchParams(location.search).get("window") === "edgedock";
 
 export const inViewerWindow = new URLSearchParams(location.search).get("window") === "viewer";
+
+// Stamped by the desktop host. A replaced document cannot claim its successor's queue.
+export const mainPage = inPlayerWindow ? 0 : Number(document.documentElement.dataset.pkpPage || 0);
 
 export type Route = "files" | "transfers" | "player" | "shares" | "settings" | "viewer" | "assistant" | "cleanup" | "sync" | "history" | "lan";
 export type LibraryView = "all" | "recent" | "starred" | "trash";
@@ -380,7 +384,7 @@ export const ui = reactive({
 
 // The independent sync page registers its account-owned draft without
 // importing it here (syncstore itself consumes this account store).
-export const syncDraft = reactive({ pending: false, busy: false, discard: null as null | (() => void | Promise<void>) });
+export const syncDraft = reactive({ pending: false, busy: false, discard: null as null | (() => Promise<void>) });
 
 /**
  * The Settings tab a page sends the user to — Manage Accounts opens Account Management. The page
@@ -516,7 +520,7 @@ export type AccountDialog =
   | { kind: "signin"; account: string }
   | { kind: "rename"; account: string }
   | { kind: "remove"; account: string }
-  | { kind: "leave"; target: string; what: string; resolve: (go: boolean) => void }
+  | { kind: "leave"; target: string; what: string; delivery?: number; resolve: (go: boolean) => void }
   | { kind: "replace"; owner: string; resolve: (go: boolean) => void };
 
 export const accounts = reactive({
@@ -1545,6 +1549,8 @@ function restorePlace(id: string, fresh: boolean) {
 
 /* ---------- switching ---------- */
 
+type MenuDelivery = Pick<MenuBarOpen, "id" | "viewer">;
+
 // Switches reach the backend one after another, in the order asked, so the
 // last one asked is also the one on screen there.
 let switchChain: Promise<unknown> = Promise.resolve();
@@ -1555,24 +1561,35 @@ let switchSerial = 0;
  * shows anything, and drops all it showed.
  */
 function leaveScreen() {
+  rememberPlace();
+  clearSession();
+}
+
+function rememberPlace() {
   const from = currentId.value;
   if (from && drive.status?.configured && !accounts.switching) places.set(from, snapshotPlace());
-  clearSession();
 }
 
 /**
  * enterAccount shows the account status names: where it was browsing, or
  * its root when `fresh` or new to this run, then its data.
  */
-async function enterAccount(status: DriveStatus, opts: { fresh?: boolean; message?: string; tone?: "info" | "success" | "error" }) {
+async function enterAccount(status: DriveStatus, opts: { fresh?: boolean; message?: string; tone?: "info" | "success" | "error"; viewer?: boolean }) {
   enteringAccount += 1;
   try {
     drive.status = status;
     accounts.switching = "";
     restorePlace(status.accountId, !!opts.fresh);
+    const screen = epoch;
     await loadAccounts();
+    if (screen !== epoch || accounts.switching) return;
     if (opts.message) notify(opts.message, opts.tone ?? "success");
-    if (status.configured) await loadAccountData();
+    if (status.configured) {
+      // The viewer brings its own file and siblings. Don't hold its acknowledgement
+      // behind the file browser's network requests.
+      const loaded = loadAccountData();
+      if (!opts.viewer) await loaded;
+    }
   } finally {
     enteringAccount -= 1;
   }
@@ -1580,14 +1597,16 @@ async function enterAccount(status: DriveStatus, opts: { fresh?: boolean; messag
 
 /** loadAccountData fills the screen of the account on screen. */
 async function loadAccountData() {
+  const screen = epoch;
   const anchor = pendingAnchor;
   pendingAnchor = null;
   void loadTasks();
   void loadPlays();
   await Promise.all([reload(true), loadQuota(), loadIndexProgress()]);
+  if (screen !== epoch || accounts.switching) return;
   if (ui.view === "recent" && ui.route === "files" && indexReady.value) await refreshRecentPage();
   await nextTick();
-  filesPlace.restore(anchor);
+  if (screen === epoch && !accounts.switching) filesPlace.restore(anchor);
 }
 
 /**
@@ -1598,34 +1617,56 @@ async function loadAccountData() {
  * Of several quick switches only the last lands: the others' answers are
  * dropped. Nothing of the leaving account's uploads or index stops.
  */
-export async function switchAccount(id: string): Promise<boolean> {
+export async function switchAccount(id: string, delivery?: MenuDelivery): Promise<boolean> {
   ui.accountsOpen = false;
   if (!id || id === (accounts.switching || currentId.value)) return true;
   externalAccountChanges++;
   try {
-    if (!(await leaveUnsubmitted(id))) return false;
+    const screen = epoch;
+    if (!(await leaveUnsubmitted(id, delivery))) return false;
+    if (delivery && (screen !== epoch || menuBlocked.value)) return false;
     return await own(async () => {
-      const paused = await settlePlayback(id);
-      leaveScreen();
+      if (!delivery?.viewer || !savedHistoryDirty.value) rememberPlace();
       accounts.switching = id;
       const serial = ++switchSerial;
-      const call = switchChain.then(() => DriveService.SwitchAccount(id));
+      // Go checks a viewer delivery under the same lock as withdrawal. Keep
+      // the old page, its drafts and playback intact until the switch commits.
+      const call = switchChain.then(() => delivery?.viewer
+        ? MenuBarService.SwitchViewerAccount(delivery.id)
+        : DriveService.SwitchAccount(id));
       switchChain = call.catch(() => undefined);
-      let status: DriveStatus;
+      let status: DriveStatus | null;
       try {
         status = await call;
       } catch (err) {
         if (serial !== switchSerial) return false;
         const back = await DriveService.Status().catch(() => null);
-        if (back) await enterAccount(back, { message: t("无法切换到「{name}」：{error}", { name: accountName(id), error: errorText(err) }), tone: "error" });
+        if (serial !== switchSerial) return false;
+        if (back && back.accountId !== currentId.value) {
+          clearSession();
+          await enterAccount(back, {});
+        } else {
+          accounts.switching = "";
+        }
+        notify(t("无法切换到「{name}」：{error}", { name: accountName(id), error: errorText(err) }), "error");
         return false;
       }
       if (serial !== switchSerial) return false;
-      const name = accountLabel(accounts.list.find((a) => a.id === status.accountId));
+      if (!status) { accounts.switching = ""; return false; }
+      if (delivery?.viewer && savedHistoryDirty.value && savedHistory.baseline) {
+        const { query, category } = savedHistory.baseline;
+        places.set(currentId.value, { ...snapshotPlace(), query, category });
+      }
+      const paused = await settlePlayback(id);
+      if (serial !== switchSerial) return false;
+      cloudAdd.draft = "";
+      clearTorrent();
+      clearSession();
+      const name = accountLabel(accountById(status.accountId));
       const switched = status.needsPassword ? t("已切换到「{name}」 · 需要重新登录", { name }) : t("已切换到「{name}」", { name });
       const message = [switched, paused].filter(Boolean).join(" · ");
-      await enterAccount(status, { message, tone: status.needsPassword ? "info" : "success" });
-      return true;
+      await enterAccount(status, { message, tone: status.needsPassword ? "info" : "success", viewer: !!delivery?.viewer });
+      return serial === switchSerial;
     });
   } finally {
     externalAccountChanges--;
@@ -1867,8 +1908,8 @@ export async function watchExternalOpen(): Promise<void> {
 }
 
 /** What the account on screen has started and not submitted, "" for nothing. */
-function unsubmitted(): string {
-  if (savedHistoryDirty.value) return t("当前搜索尚有未保存的更改");
+function unsubmitted(skipSearch = false): string {
+  if (!skipSearch && savedHistoryDirty.value) return t("当前搜索尚有未保存的更改");
   if (syncDraft.pending) return t("尚未确认的文件夹同步");
   const incomingShare = shareImportPending();
   if (incomingShare) return incomingShare;
@@ -1887,11 +1928,12 @@ function unsubmitted(): string {
  * closing it is No. (The executor form: the project's TypeScript 4.9 has no
  * typings for Promise.withResolvers, and macOS 12's WebKit may lack it.)
  */
-type Question = { kind: "leave"; target: string; what: string } | { kind: "replace"; owner: string };
+type Question = { kind: "leave"; target: string; what: string; delivery?: number } | { kind: "replace"; owner: string };
 function ask(question: Question): Promise<boolean> {
   return new Promise((resolve) => {
     const answer = (go: boolean) => {
-      accounts.dialog = null;
+      const d = accounts.dialog;
+      if ((d?.kind === "leave" || d?.kind === "replace") && d.resolve === answer) accounts.dialog = null;
       resolve(go);
     };
     accounts.dialog = { ...question, resolve: answer };
@@ -1903,8 +1945,10 @@ function ask(question: Question): Promise<boolean> {
  * submitted, whether to stay or to discard it: it is never carried over and
  * done in another account. target is the account asked for, "" a new one.
  */
-async function leaveUnsubmitted(target: string): Promise<boolean> {
-  if (!(await waitSavedHistoryLeave())) return false;
+async function leaveUnsubmitted(target: string, open?: MenuDelivery): Promise<boolean> {
+  const delivery = open?.id;
+  if (!(await waitSavedHistoryLeave(delivery, !!open?.viewer))) return false;
+  if (delivery && menuBlocked.value) return false;
   if (syncDraft.busy) {
     notify(t("正在保存同步设置，请稍候再切换账号"), "info");
     return false;
@@ -1913,27 +1957,32 @@ async function leaveUnsubmitted(target: string): Promise<boolean> {
     notify(t("正在提交分享转存，请稍后再切换账号"), "info");
     return false;
   }
-  const what = unsubmitted();
+  const what = unsubmitted(!!open?.viewer);
   if (!what) return true;
-  const go = await ask({ kind: "leave", target, what });
-  if (go) {
+  if (!(await ask({ kind: "leave", target, what, delivery }))) return false;
+  if (delivery && (!(await MenuBarService.OpenPending(delivery)) || menuBlocked.value)) return false;
+  if (syncDraft.busy || shareImportBusy()) return false;
+  // A withdrawn viewer must not release an edit or its preview. Its switch
+  // is conditional, so leave that work to clearSession after Go accepts it.
+  if (syncDraft.pending && !open?.viewer) {
     try {
       await syncDraft.discard?.();
     } catch {
       return false;
     }
-    cloudAdd.draft = "";
-    clearTorrent();
-    ui.cloudAddOpen = false;
-    const paused = externalOpen.paused;
-    closeShareImport();
-    externalOpen.paused = paused;
-    closeCreateShare();
-    ui.newFolderOpen = false;
-    resetAssistant();
-    resetCleanup();
   }
-  return go;
+  return true;
+}
+
+function discardAccountDrafts() {
+  ui.cloudAddOpen = false;
+  const paused = externalOpen.paused;
+  closeShareImport();
+  externalOpen.paused = paused;
+  closeCreateShare();
+  ui.newFolderOpen = false;
+  resetAssistant();
+  resetCleanup();
 }
 
 /* ---------- playback across accounts ---------- */
@@ -2019,7 +2068,14 @@ export async function openSignIn(account = "") {
   ui.accountsOpen = false;
   externalAccountChanges++;
   try {
-    if (account !== currentId.value && !(await leaveUnsubmitted(account))) return;
+    if (account !== currentId.value) {
+      if (!(await leaveUnsubmitted(account))) return;
+      if (unsubmitted()) {
+        cloudAdd.draft = "";
+        clearTorrent();
+        discardAccountDrafts();
+      }
+    }
     accounts.dialog = { kind: "signin", account };
   } finally {
     externalAccountChanges--;
@@ -2072,6 +2128,10 @@ async function applySignInResult(res: SignInResult): Promise<SignInResult> {
     const from = currentId.value;
     if (accounts.dialog?.kind === "signin") accounts.dialog = null;
     const id = res.status.accountId;
+    // Re-login installs a different queue. Reconcile parked records even when
+    // their successful cleanup won't emit another visible state.
+    removedAccounts.delete(id);
+    void loadUploads();
     const paused = id !== from ? await settlePlayback(id) : "";
     const name = accountLabel(res.account);
     if (id === from) {
@@ -2131,6 +2191,7 @@ export async function removeAccount(id: string): Promise<boolean> {
       return false;
     }
     removedAccounts.add(id);
+    uploadRead = undefined;
     let cleanupError = "";
     try {
       dropAccountSavedSearches(id);
@@ -2236,17 +2297,11 @@ function clearSession() {
   void nextTick(() => (restoring = false));
   ui.panelTab = "overview";
   ui.workspace = "files";
-  ui.cloudAddOpen = false;
-  const paused = externalOpen.paused;
-  closeShareImport();
-  externalOpen.paused = paused;
-  ui.newFolderOpen = false;
   if (ui.route === "player") player.returnRoute = "files";
   else ui.route = "files";
   shares.list = [];
   shares.nextPageToken = "";
   shares.selectedId = "";
-  closeCreateShare();
   // The sheet is the account's; an extraction it started is still followed.
   closeExtract();
   connections.webdav = null;
@@ -2271,9 +2326,8 @@ function clearSession() {
     topFolderBytes: 0,
   });
   closeRelocate();
-  resetAssistant();
-  resetCleanup();
-  syncDraft.discard?.();
+  discardAccountDrafts();
+  void syncDraft.discard?.().catch((err) => notify(errorText(err), "error"));
 }
 
 /**
@@ -3325,7 +3379,7 @@ export function openLocalSearch(text: string, keepRange = false): void {
   void reload(true);
 }
 
-type SavedHistoryDialog = { kind: "rename" | "delete" | "leave"; account: string; id: string; name: string };
+type SavedHistoryDialog = { kind: "rename" | "delete" | "leave"; account: string; id: string; name: string; delivery?: number; deferDiscard?: boolean };
 export const savedHistory = reactive({ account: "", id: "", baseline: null as SavedSearch | null, error: "", dialog: null as SavedHistoryDialog | null });
 export const savedHistoryFocus = reactive({ serial: 0 });
 let savedHistoryNext: (() => void) | null = null;
@@ -3423,29 +3477,37 @@ export function saveSavedHistoryAs(name: string): boolean {
 }
 
 /** Synchronous navigation stays synchronous until a dirty saved definition needs a decision. */
-function leaveSavedHistory(next: () => void): boolean {
+function leaveSavedHistory(next: () => void, delivery?: number, deferDiscard = false): boolean {
   if (!savedHistoryDirty.value) { detachSavedHistory(); return true; }
   if (savedHistory.dialog?.kind === "leave") return false;
   const item = currentSavedSearch.value!;
   savedHistoryNext = next;
   savedHistory.error = "";
-  savedHistory.dialog = { kind: "leave", account: currentId.value, id: item.id, name: item.name };
+  savedHistory.dialog = { kind: "leave", account: currentId.value, id: item.id, name: item.name, delivery, deferDiscard };
   return false;
 }
 
-function waitSavedHistoryLeave(): Promise<boolean> {
-  if (!savedHistoryDirty.value) { detachSavedHistory(); return Promise.resolve(true); }
+function waitSavedHistoryLeave(delivery?: number, deferDiscard = false): Promise<boolean> {
+  if (!savedHistoryDirty.value) {
+    if (!deferDiscard) detachSavedHistory();
+    return Promise.resolve(true);
+  }
   if (savedHistory.dialog?.kind === "leave") return Promise.resolve(false);
   // macOS 12 WebKit lacks Promise.withResolvers.
   return new Promise((resolve) => {
     savedHistoryCancel = () => resolve(false);
-    leaveSavedHistory(() => resolve(true));
+    leaveSavedHistory(() => resolve(true), delivery, deferDiscard);
   });
 }
 
-export function resolveSavedHistoryLeave(choice: "save" | "discard" | "stay"): void {
+export async function resolveSavedHistoryLeave(choice: "save" | "discard" | "stay"): Promise<void> {
   const dialog = savedHistory.dialog;
   if (dialog?.kind !== "leave" || dialog.account !== currentId.value) return;
+  if (dialog.delivery && choice !== "stay") {
+    const pending = await MenuBarService.OpenPending(dialog.delivery).catch(() => false);
+    if (savedHistory.dialog !== dialog) return;
+    if (!pending || appLocked.value || accounts.switching) choice = "stay";
+  }
   if (choice === "save" && !saveSavedHistoryChanges()) return;
   const next = savedHistoryNext;
   const cancel = savedHistoryCancel;
@@ -3454,8 +3516,12 @@ export function resolveSavedHistoryLeave(choice: "save" | "discard" | "stay"): v
   savedHistory.dialog = null;
   savedHistory.error = "";
   if (choice === "stay" || dialog.account !== currentId.value) { cancel?.(); return; }
-  if (choice === "discard") discardSavedHistoryChanges();
-  detachSavedHistory();
+  // A viewer switch may still be refused by Go. clearSession owns discard
+  // only after the backend has accepted this exact delivery.
+  if (!dialog.deferDiscard) {
+    if (choice === "discard") discardSavedHistoryChanges();
+    detachSavedHistory();
+  }
   next?.();
 }
 
@@ -6544,7 +6610,7 @@ async function executeOperationCard(account: string, card: OperationCard, scope:
       throw new Error(message);
     }
     const added = batch.tasks ?? [];
-    for (const task of added) applyUpload(task);
+    for (const task of added) applyUpload(task, true);
     card.results = [
       ...added.map((task) => ({ id: task.id, name: task.name, error: task.state === "failed" || task.state === "cancelled" ? t("失败") : "" })),
       ...(batch.failed ?? []).map((failure) => ({ id: "", name: failure.name, error: errorText(new Error(failure.error)) })),
@@ -6607,13 +6673,14 @@ async function executeOperationCard(account: string, card: OperationCard, scope:
   for (const id of ids) {
     check();
     const name = card.rows.find((row) => row.id === id)?.name ?? card.name;
+    const removal = card.action === "remove_upload" ? uploadRemoval({ account, id }) : null;
     try {
       const reply = await DriveService.AssistantOperate(account, { action: card.action, ids: id ? [id] : [], parentId: needsFolder ? card.folderId : "", name: card.name });
       if (reply.results?.length !== 1) throw new Error(t("服务未返回操作结果，请重新查询实际状态"));
       card.results.push(reply.results[0]);
       if (!reply.results[0].error) {
         if (card.action === "remove_download") drive.downloads = drive.downloads.filter((task) => !isTransfer(task, { account, id }));
-        else if (card.action === "remove_upload") drive.uploads = drive.uploads.filter((task) => !isTransfer(task, { account, id }));
+        else if (removal) forgetUploads([removal]);
         else if (card.action === "remove_cloud_task") {
           const list = transfers.cloud[account];
           if (list) list.tasks = list.tasks.filter((task) => task.id !== id);
@@ -8814,16 +8881,18 @@ export async function openArrivals(arrivals: Arrival[]) {
 }
 
 /** openArrivalById is the menu bar's View Organization Suggestion: the arrival's account first, then its plan. */
-export async function openArrivalById(account: string, id: string) {
-  if (account !== currentId.value && !(await switchAccount(account))) return;
+async function openArrivalById(account: string, id: string, delivery: MenuBarOpen): Promise<boolean> {
+  if (account !== currentId.value && !(await switchAccount(account, delivery))) return false;
   await loadInbox(account);
+  if (!(await MenuBarService.OpenPending(delivery.id)) || currentId.value !== account || menuBlocked.value) return false;
   const a = inbox.arrivals.find((x) => x.id === id);
   if (!a) {
     ui.route = "assistant";
     notify(t("这条新文件提醒已经不在了"));
-    return;
+    return true;
   }
   await openArrival(a);
+  return ui.route === "assistant";
 }
 
 /** dismissArrival is Ignore: the arrival leaves the inbox; nothing on the drive changes. False when it could not be saved. */
@@ -9711,12 +9780,12 @@ export async function restoreViewer(request: ViewerReturnRequest, delivery: numb
   if (inViewerWindow || inPlayerWindow || inMenuBarWindow || inEdgeDockWindow) return;
   let restored = false;
   try {
+    if (!(await MenuBarService.OpenPending(delivery)) || menuBlocked.value) return;
     if (currentId.value !== request.account) {
-      if (!(await switchAccount(request.account))) return;
-      // The user can leave the switch prompt open past the handoff deadline.
+      if (!(await switchAccount(request.account, { id: delivery, viewer: request }))) return;
       if (!(await MenuBarService.OpenPending(delivery))) return;
     }
-    if (currentId.value !== request.account || accounts.switching || drive.status?.needsPassword) return;
+    if (currentId.value !== request.account || menuBlocked.value || !drive.status?.configured) return;
     if (player.presentation === "immersive") collapsePlayer();
     if (viewer.entry) closeViewer();
     captureRecentOverlayPlace();
@@ -10271,38 +10340,45 @@ export function openTransfers(
 
 // Wakes can arrive before bootstrap or while another destination is being
 // handled. A new document always pulls once, even if it missed every event.
+const menuBlocked = computed(() => appLocked.value || !!accounts.switching || !!accounts.dialog || !!savedHistory.dialog);
 let menuPageReady = false;
-let openingMenu = false;
-let menuWake = false;
+let menuPull: { again: boolean } | undefined;
+
+function withdrawMenuOpen(id: number) {
+  const question = accounts.dialog;
+  if (question?.kind === "leave" && question.delivery === id) question.resolve(false);
+  if (savedHistory.dialog?.delivery === id) closeSavedHistoryDialog();
+}
 
 async function drainMenuOpens() {
-  if (!menuPageReady || appLocked.value || accounts.switching) return;
-  menuWake = true;
-  if (openingMenu) return;
-  openingMenu = true;
+  if (!menuPageReady || menuBlocked.value) return;
+  if (menuPull) { menuPull.again = true; return; }
+  const pull = { again: false };
+  menuPull = pull;
   try {
-    while (menuPageReady && !appLocked.value && !accounts.switching) {
-      menuWake = false;
-      const open = await MenuBarService.NextOpen();
+    while (menuPageReady && !menuBlocked.value) {
+      pull.again = false;
+      const open = await MenuBarService.NextOpen(mainPage);
       if (!open) {
-        if (!menuWake) break;
-        continue;
+        if (pull.again) continue;
+        break;
       }
-      if (!menuPageReady || appLocked.value || accounts.switching) break;
+      if (!menuPageReady || menuBlocked.value) break;
       if (open.viewer) {
         await restoreViewer(open.viewer, open.id);
       } else {
-        await openFromMenuBar(open);
-        await MenuBarService.FinishOpen(open.id, true);
+        const accepted = await openFromMenuBar(open);
+        if (accepted === undefined) break;
+        await nextTick();
+        await MenuBarService.FinishOpen(open.id, accepted);
       }
     }
   } catch (err) {
     // A closing/reloading page cannot acknowledge a replacement delivery.
-    // Unconfirmed work remains in Go for the next wake or bootstrap.
     console.warn("menubar: navigation", err);
   } finally {
-    openingMenu = false;
-    if (menuWake) void drainMenuOpens();
+    menuPull = undefined;
+    if (pull.again) void drainMenuOpens();
   }
 }
 
@@ -10314,7 +10390,7 @@ async function drainMenuOpens() {
  * the assistant's plan for the arrival. Every return of the window passes
  * here, the Dock's too ("app").
  */
-async function openFromMenuBar(open: MenuBarOpen) {
+async function openFromMenuBar(open: MenuBarOpen): Promise<boolean | undefined> {
   // A window closed in full screen left it on the way out; the layout follows.
   if (ui.fullscreen) {
     try {
@@ -10323,9 +10399,14 @@ async function openFromMenuBar(open: MenuBarOpen) {
       /* no native window */
     }
   }
-  if (open.target === "app" || !drive.status?.accountId || accounts.switching) return;
-  if (open.target !== "sync" && open.target !== "settings" && open.target !== "transfers" && !drive.status.configured) return;
-  if (open.target !== "cloudAdd" && !leaveSavedHistory(() => void openFromMenuBar(open))) return;
+  // Undefined defers to the next wake. False consumes only an explicit
+  // rejection or an unavailable destination, never a prompt still on screen.
+  if (!menuPageReady || menuBlocked.value) return;
+  if (open.target === "app") return true;
+  if (!drive.status?.accountId) return false;
+  if (open.target !== "sync" && open.target !== "settings" && open.target !== "transfers" && !drive.status.configured) return false;
+  if (open.target !== "cloudAdd" && !(await waitSavedHistoryLeave(open.id))) return false;
+  if (!menuPageReady || menuBlocked.value) return;
   if (ui.route === "player" && open.target !== "player") collapsePlayer();
   switch (open.target) {
     case "sync":
@@ -10339,8 +10420,11 @@ async function openFromMenuBar(open: MenuBarOpen) {
       break;
     case "player":
       if (player.presentation !== "off" && nowPlaying.value) {
-        if (player.presentation === "window") void returnToMain();
-        else expandPlayer();
+        if (player.presentation === "window") {
+          await returnToMain();
+          return ui.route === "player";
+        }
+        expandPlayer();
       } else {
         openNav("history");
       }
@@ -10367,11 +10451,14 @@ async function openFromMenuBar(open: MenuBarOpen) {
       // The event names only the arrival; the panel's state says whose it is
       // (it may be another account's: the panel counts every account's).
       const state = await MenuBarService.State().catch(() => null);
+      if (!menuPageReady || menuBlocked.value) return;
       const item = state?.inboxItem;
-      await openArrivalById(item && item.id === open.key ? item.account : currentId.value, open.key);
-      break;
+      return openArrivalById(item && item.id === open.key ? item.account : currentId.value, open.key, open);
     }
+    default:
+      return false;
   }
+  return true;
 }
 
 /** One account's cloud tasks, or an empty list never read. */
@@ -10727,8 +10814,68 @@ export const activeTaskCount = computed(
 
 /* ---------------- uploads ---------------- */
 
+// Only the latest read can publish. Retain just the changes that race it,
+// including removals, until a snapshot taken after those removals arrives.
+let uploadRead: Map<string, UploadTask | null> | undefined;
+let uploadFloor = 0;
+const removedUploads = new Map<string, number>();
+
 export async function loadUploads() {
-  drive.uploads = (await run(t("上传列表"), async () => (await DriveService.Uploads()) ?? [])) ?? drive.uploads;
+  const changes = new Map<string, UploadTask | null>();
+  uploadRead = changes;
+  const snapshot = await run(t("上传列表"), () => DriveService.UploadSnapshot());
+  if (uploadRead !== changes) return;
+  uploadRead = undefined;
+  if (!snapshot) return;
+  uploadFloor = snapshot.revision;
+  for (const [key, revision] of removedUploads) {
+    if (revision <= uploadFloor && changes.get(key) !== null) removedUploads.delete(key);
+  }
+  const rows = snapshot.tasks ?? [];
+  if (changes.size || removedAccounts.size) {
+    let n = 0;
+    for (const row of rows) {
+      if (removedAccounts.has(row.account)) continue;
+      const key = uploadKey(row);
+      const event = changes.get(key);
+      if (event === null) {
+        // The read may have reached Go after removal and already contain
+        // the worker's failure. Its delayed event is below the new floor.
+        if (!row.cleanupPending || (row.revision ?? 0) <= removedUploads.get(key)!) continue;
+        removedUploads.delete(key);
+      }
+      rows[n++] = event && (event.revision ?? 0) > (row.revision ?? 0) ? event : row;
+      changes.delete(key);
+    }
+    rows.length = n;
+    for (const [key, event] of changes) {
+      if (event && !removedAccounts.has(event.account) && (event.revision ?? 0) > uploadFloor) rows.push(event);
+    }
+  }
+  drive.uploads = rows;
+}
+
+// A worker can report failed cleanup before the remove RPC resolves. Compare
+// against the row the user removed, never against a newer failure.
+type UploadRemoval = { key: string; revision: number };
+function uploadRemoval(item: TransferRef): UploadRemoval {
+  const key = uploadKey(item);
+  const index = positionsFor(drive.uploads).get(key);
+  return { key, revision: index === undefined ? uploadFloor : drive.uploads[index].revision ?? uploadFloor };
+}
+
+function forgetUploads(items: UploadRemoval[]) {
+  if (!items.length) return;
+  const rows = drive.uploads;
+  const positions = positionsFor(rows);
+  for (const { key, revision } of items) {
+    const index = positions.get(key);
+    const row = index === undefined ? null : rows[index];
+    if (row?.cleanupPending && (row.revision ?? 0) > revision) continue;
+    removedUploads.set(key, revision);
+    uploadRead?.set(key, null);
+  }
+  drive.uploads = rows.filter((row) => !removedUploads.has(uploadKey(row)));
 }
 
 // Finder drops are queued by the backend and only show up here through
@@ -10739,20 +10886,45 @@ let newUploadsTimer = 0;
 // must not bring a row back.
 const removedAccounts = new Set<string>();
 
-function applyUpload(task: UploadTask) {
+// Bulk cancellation sends one event per row. Index the list once, rebuilding
+// only on replacement (refresh, account removal or record removal).
+const uploadPositions = new WeakMap<UploadTask[], Map<string, number>>();
+function positionsFor(rows: UploadTask[]) {
+  const saved = uploadPositions.get(rows);
+  if (saved) return saved;
+  const index = new Map<string, number>();
+  rows.forEach((row, i) => index.set(uploadKey(row), i));
+  uploadPositions.set(rows, index);
+  return index;
+}
+
+function applyUpload(task: UploadTask, initial = false) {
   if (removedAccounts.has(task.account)) return;
-  const i = drive.uploads.findIndex((t) => t.account === task.account && t.id === task.id);
-  if (task.state === "done" && (i < 0 || drive.uploads[i].state !== "done") && task.account === currentId.value) {
+  const rows = drive.uploads;
+  const positions = positionsFor(rows);
+  const key = uploadKey(task);
+  const i = positions.get(key);
+  // A removal may later report failed cleanup, but never an old progress tick.
+  if (task.revision && task.revision <= Math.max(uploadFloor, i === undefined ? 0 : rows[i].revision ?? 0)) return;
+  if (initial && i !== undefined) return;
+  if (removedUploads.has(key)) {
+    if (!task.cleanupPending || (task.revision && task.revision <= removedUploads.get(key)!)) return;
+    removedUploads.delete(key);
+  }
+  uploadRead?.set(key, task);
+  if (task.state === "done" && (i === undefined || rows[i].state !== "done") && task.account === currentId.value) {
     refreshQuotaSoon();
     // publishUpload already requests sync; read indexed rows only after it lands.
     if (indexReady.value) refreshPending = true;
     else void reload(false);
   }
-  if (i >= 0) {
-    drive.uploads[i] = task;
+  if (i !== undefined) {
+    rows[i] = task;
     return;
   }
-  drive.uploads.push(task);
+  positions.set(key, rows.length);
+  rows.push(task);
+  if (task.cleanupPending) return;
   newUploads += 1;
   window.clearTimeout(newUploadsTimer);
   newUploadsTimer = window.setTimeout(() => {
@@ -10784,7 +10956,7 @@ export async function pickAndUpload(what: keyof typeof uploadPickers) {
   const batch = await run(t("上传"), () => DriveService.UploadFiles(account, paths, parentId));
   if (!batch) return;
   const added = batch.tasks ?? [];
-  for (const task of added) applyUpload(task);
+  for (const task of added) applyUpload(task, true);
   if (added.length && account === currentId.value) ui.route = "transfers";
   if (batch.failed?.length) notify(failedText(t("已提交 {n} 项", { n: added.length }), batch.failed.map((failure) => t("{name}（{reason}）", { name: failure.name, reason: reasonOf(failure.error) }))), "error");
 }
@@ -10829,12 +11001,12 @@ export async function retryUpload(item: TransferRef) {
 }
 
 export async function removeUpload(item: TransferRef) {
+  const removal = uploadRemoval(item);
   const ok = await run(t("移除上传"), async () => {
     await DriveService.RemoveUpload(item.account, item.id);
     return true;
   });
-  if (!ok) return;
-  drive.uploads = drive.uploads.filter((t) => !isTransfer(t, item));
+  if (ok) forgetUploads([removal]);
 }
 
 /* ---------------- downloads ---------------- */
@@ -11002,14 +11174,49 @@ async function eachTransfer(items: TransferItem[], said: (n: number) => string, 
     if (result.status === "fulfilled") done.push(items[i]);
     else failed.push(t("{name}（{reason}）", { name: items[i].name, reason: reasonOf(result.reason) }));
   });
-  if (!failed.length) notify(said(done.length), "success");
-  else notify(failedText(said(done.length), failed), "error");
+  reportTransfers(said(done.length), failed);
   return done;
 }
 
-/** cancelUploads stops picked uploads; what they sent is discarded, Resumable Upload or not. */
-export async function cancelUploads(items: TransferItem[]) {
-  await eachTransfer(items, (n) => t("已取消 {n} 个上传", { n }), (item) => DriveService.CancelUpload(item.account, item.id));
+function reportTransfers(done: string, failed: string[]) {
+  if (failed.length) notify(failedText(done, failed), "error");
+  else notify(done, "success");
+}
+
+// One durable stop per account. Don't start another account's cleanups until
+// this queue has released its workers, even for an All Accounts selection.
+async function stopUploads(items: TransferItem[], remove: boolean) {
+  const groups = new Map<string, TransferItem[]>();
+  for (const item of items) {
+    const group = groups.get(item.account);
+    if (group) group.push(item);
+    else groups.set(item.account, [item]);
+  }
+  const failed: string[] = [];
+  const gone: UploadRemoval[] = [];
+  for (const [account, group] of groups) {
+    const removals = remove ? group.map(uploadRemoval) : null;
+    let messages: string[] | null = null;
+    let failure: string | undefined;
+    try {
+      messages = await DriveService.StopUploads(account, group.map((item) => item.id), remove);
+    } catch (err) {
+      failure = errorText(err);
+    }
+    group.forEach((item, i) => {
+      const error = failure ?? messages?.[i] ?? t("服务未返回操作结果，请重新查询实际状态");
+      if (error) failed.push(t("{name}（{reason}）", { name: item.name, reason: reasonOf(error) }));
+      else if (removals) gone.push(removals[i]);
+    });
+  }
+  forgetUploads(gone);
+  const n = items.length - failed.length;
+  reportTransfers(remove ? t("已移除 {n} 条记录", { n }) : t("已取消 {n} 个上传", { n }), failed);
+}
+
+/** cancelUploads stops picked uploads without discarding completed files. */
+export function cancelUploads(items: TransferItem[]) {
+  return stopUploads(items, false);
 }
 
 /** retryUploads continues picked uploads that kept their progress and restarts the rest. */
@@ -11024,10 +11231,9 @@ export async function retryUploads(items: TransferItem[]) {
   );
 }
 
-/** removeUploads drops picked records; a placeholder one kept for Resumable Upload goes to the trash. */
-export async function removeUploads(items: TransferItem[]) {
-  const gone = await eachTransfer(items, (n) => t("已移除 {n} 条记录", { n }), (item) => DriveService.RemoveUpload(item.account, item.id));
-  drive.uploads = drive.uploads.filter((t) => !gone.some((item) => isTransfer(t, item)));
+/** Leave records with unconfirmed cleanup in the list. */
+export function removeUploads(items: TransferItem[]) {
+  return stopUploads(items, true);
 }
 
 /**
@@ -11853,9 +12059,10 @@ export async function bootstrap() {
     );
     // The window came back from the menu bar, desktop edge dock (or the Dock), maybe with something to show.
     Events.On(MenuBarOpenEvent, () => void drainMenuOpens());
+    Events.On(MenuBarWithdrawEvent, ({ data }) => withdrawMenuOpen(data));
     window.addEventListener("pagehide", () => { menuPageReady = false; });
     window.addEventListener("focus", () => void drainMenuOpens());
-    watch([appLocked, () => accounts.switching], () => void drainMenuOpens());
+    watch(menuBlocked, (blocked) => { if (!blocked) void drainMenuOpens(); });
     // Sync desktop edge dock preference toggled or dragged from the floating window.
     const applyEdgeDockPref = (
       state: Pick<EdgeDockState, "enabled" | "collapsed" | "side" | "yRatio" | "lockedPosition"> | null | undefined,
@@ -11897,7 +12104,7 @@ export async function bootstrap() {
     // Quitting asks before what is typed and not submitted is lost; Go asks, so it is told.
     watch(
       () => unsubmitted() || (externalOpen.pending.length ? t("待处理的外部打开请求") : ""),
-      (what) => void MenuBarService.SetUnsaved(what).catch(() => undefined),
+      (what) => void MenuBarService.SetUnsaved(mainPage, what).catch(() => undefined),
       { immediate: true },
     );
   }

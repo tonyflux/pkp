@@ -474,7 +474,7 @@ func (d *DriveService) AssistantOperate(account string, req AssistantOperationRe
 			case "cancel_upload":
 				valid = task.Active()
 			case "retry_upload":
-				valid = task.State == upload.StateFailed || task.State == upload.StateCancelled || task.State == upload.StateInterrupted
+				valid = !task.CleanupPending && (task.State == upload.StateFailed || task.State == upload.StateCancelled || task.State == upload.StateInterrupted)
 				if valid {
 					info, statErr := os.Stat(task.Path)
 					if statErr != nil || !info.Mode().IsRegular() {
@@ -571,9 +571,21 @@ func (d *DriveService) AssistantOperate(account string, req AssistantOperationRe
 		out.Results = append(out.Results, item)
 		return out, nil
 	}
-	for _, id := range req.IDs {
+	var stopped []error
+	switch req.Action {
+	case "cancel_upload":
+		stopped = uploads.CancelBatch(req.IDs)
+	case "remove_upload":
+		stopped = uploads.RemoveBatch(req.IDs)
+	}
+	for i, id := range req.IDs {
 		item := AssistantOperationItem{ID: id, Name: names[id]}
-		err := d.assistantApply(s, req, id, tasks[id], downloads, uploads)
+		var err error
+		if stopped != nil {
+			err = stopped[i]
+		} else {
+			err = d.assistantApply(s, req, id, tasks[id], downloads, uploads)
+		}
 		if err != nil {
 			item.Error = assistantFailure(err).Error()
 		}
@@ -596,10 +608,6 @@ func (d *DriveService) assistantApply(s *accountSession, req AssistantOperationR
 		return downloads.Remove(id)
 	case "retry_upload":
 		return uploads.Retry(id)
-	case "cancel_upload":
-		return uploads.Cancel(id)
-	case "remove_upload":
-		return uploads.Remove(id)
 	case "restore":
 		// Reuse restore's task wait and read-back, never its delete phases.
 		r, end, err := d.beginRemove(s.key, phaseRestore)

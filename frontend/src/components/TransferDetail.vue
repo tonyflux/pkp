@@ -3,7 +3,7 @@
 // back to it: the full name, where it went, the reason a failure gave, and
 // the actions that state has. Clearing the record and deleting what the task
 // saved are separate buttons with separate words:
-// removing a record never touches the drive. It names the account the task
+// removing a record preserves completed files. It names the account the task
 // belongs to; opening it never switches accounts — only View / Show in folder of
 // another account's file do, and say so.
 import { computed, ref, watch } from "vue";
@@ -153,14 +153,11 @@ const arrivalSource = computed(() => {
         <span v-if="item.resumable">{{ t("上次退出时下载未完成，已下载的部分仍保留在本地，点击继续可续传。") }}</span>
         <span v-else>{{ t("上次退出时下载尚未完成，本次重新下载将从头开始。") }}</span>
       </p>
-      <p v-else-if="item.state === 'interrupted'" class="note">
+      <p v-else-if="item.kind === 'upload' && group === 'attention'" class="note">
         <Icon name="info" :size="16" />
-        <span v-if="item.resumable">{{ t("上次退出时上传未完成，已上传的部分仍保留在云端，点击继续可续传。") }}</span>
-        <span v-else>{{ t("上次退出时上传尚未完成，本次重新上传将从头开始，无法延续此前进度。") }}</span>
-      </p>
-      <p v-if="item.resumable && item.state === 'failed' && item.kind === 'upload'" class="note">
-        <Icon name="info" :size="16" />
-        <span>{{ t("已上传的部分仍保留在云端，点击继续可续传。") }}</span>
+        <span v-if="item.cleanupPending">{{ t("移除时仅清理未完成的上传，已完成的文件会保留") }}</span>
+        <span v-else-if="item.resumable">{{ t("继续前会核对云端状态。已完成的文件不会重复上传，断点可用时会接着上传。") }}</span>
+        <span v-else>{{ t("若上次上传的结果尚未确认，重试时会先核对云端状态。已完成的文件不会重复上传。") }}</span>
       </p>
 
       <dl class="facts">
@@ -201,7 +198,7 @@ const arrivalSource = computed(() => {
       <!-- Nothing reaches the server of an account that needs signing back in. -->
       <template v-if="item.blocked">
         <button class="primary wide" @click="openSignIn(item.account)">{{ t("重新登录「{name}」", { name: ownerName }) }}</button>
-        <p class="foot-note">
+        <p v-if="!item.cleanupPending" class="foot-note">
           {{
             item.kind === "upload"
               ? t("登录恢复后可继续上传")
@@ -252,7 +249,7 @@ const arrivalSource = computed(() => {
         <button v-if="item.kind === 'upload' && group === 'active'" class="wide" @click="cancelUpload(item)">
           <Icon name="close" :size="16" />{{ t("取消上传") }}
         </button>
-        <button v-else-if="item.kind === 'upload' && group === 'attention'" class="primary wide" @click="retryUpload(item)">
+        <button v-else-if="item.kind === 'upload' && group === 'attention' && !item.cleanupPending" class="primary wide" @click="retryUpload(item)">
           <Icon name="restore" :size="16" />{{ item.resumable ? t("继续上传") : t("重新上传") }}
         </button>
 

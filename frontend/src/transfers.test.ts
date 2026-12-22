@@ -150,6 +150,14 @@ describe("batch actions", () => {
     expect(plan.deleteFiles).toEqual([]);
   });
 
+  it.each(["cancelled", "failed"])("never restarts an upload awaiting cleanup (%s)", (state) => {
+    const pending = fromUpload(upload({ id: "pending", state, cleanupPending: true }));
+    const plan = batchPlan([pending, fromUpload(upload({ id: "retry", state }))]);
+    expect(pending.reason).toContain("移除记录");
+    expect(ids(plan.retry)).toEqual(["retry"]);
+    expect(ids(plan.remove)).toEqual(["pending", "retry"]);
+  });
+
   it("cloud tasks get only what the API does: remove the record, or delete the files with it", () => {
     const plan = batchPlan([fromTask(task({ id: "a", phase: "PHASE_TYPE_RUNNING" })), fromTask(task({ id: "b", phase: "PHASE_TYPE_ERROR" }))]);
     expect(plan.cancel).toEqual([]);

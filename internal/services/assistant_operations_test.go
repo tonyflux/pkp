@@ -529,6 +529,19 @@ func TestAssistantLocalRemovalChangesOnlyNamedQueue(t *testing.T) {
 	if data, err := os.ReadFile(finished); err != nil || string(data) != "keep me" {
 		t.Fatalf("finished download destroyed: %q %v", data, err)
 	}
+	s.queue().Open(assistantJournalTasks(t, []upload.Task{
+		{ID: "u1", State: upload.StateDone}, {ID: "u2", State: upload.StateFailed}, {ID: "u3", State: upload.StateDone},
+	}), quiet())
+	if _, err := svc.AssistantOperate(s.key, AssistantOperationRequest{Action: "remove_upload", IDs: []string{"u2", "missing"}}); err == nil || len(s.queue().List()) != 3 {
+		t.Fatal("stale selection removed a valid upload before preflight finished")
+	}
+	got, err = svc.AssistantOperate(s.key, AssistantOperationRequest{Action: "remove_upload", IDs: []string{"u2", "u1"}})
+	if err != nil || len(got.Results) != 2 || got.Results[0].ID != "u2" || got.Results[1].ID != "u1" || got.Results[0].Error != "" || got.Results[1].Error != "" {
+		t.Fatalf("upload removal results: %+v %v", got, err)
+	}
+	if remaining := s.queue().List(); len(remaining) != 1 || remaining[0].ID != "u3" {
+		t.Fatalf("removed the wrong uploads: %+v", remaining)
+	}
 }
 
 func TestAssistantCreatesFolderAndConfirmsRestore(t *testing.T) {
@@ -739,10 +752,14 @@ func TestAssistantUploadBatchValidatesAllLocalSourcesBeforeRetry(t *testing.T) {
 	if err := os.WriteFile(valid, []byte("valid"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s.queue().Open(assistantJournalTasks(t, []upload.Task{
-		{ID: "u1", Name: "valid.txt", State: upload.StateFailed, Path: valid},
-		{ID: "u2", Name: "gone.txt", State: upload.StateFailed, Path: filepath.Join(t.TempDir(), "missing")},
+	s.queue().Open(assistantJournalTasks(t, []any{
+		upload.Task{ID: "u1", Name: "valid.txt", State: upload.StateFailed, Path: valid},
+		upload.Task{ID: "u2", Name: "gone.txt", State: upload.StateFailed, Path: filepath.Join(t.TempDir(), "missing")},
+		map[string]any{"id": "u3", "state": upload.StateFailed, "path": valid, "cleanup": "cancel", "resume": map[string]string{"fileId": "pending"}},
 	}), quiet())
+	if _, err := svc.AssistantOperate(s.key, AssistantOperationRequest{Action: "retry_upload", IDs: []string{"u1", "u3"}}); !errors.Is(err, errAssistantState) {
+		t.Errorf("batch did not reject an upload awaiting cleanup: %v", err)
+	}
 	if _, err := svc.AssistantOperate(s.key, AssistantOperationRequest{Action: "retry_upload", IDs: []string{"u1", "u2"}}); !errors.Is(err, errAssistantTarget) {
 		t.Errorf("batch did not reject missing source: %v", err)
 	}

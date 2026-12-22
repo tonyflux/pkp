@@ -61,6 +61,7 @@ func init() {
 	// The menu bar panel's state, the desktop edge dock's state, and the main window brought back from them.
 	application.RegisterEvent[services.MenuBarState](services.EventMenuBarState)
 	application.RegisterEvent[application.Void](services.EventMenuBarOpen)
+	application.RegisterEvent[uint](services.EventMenuBarWithdraw)
 	application.RegisterEvent[services.EdgeDockState](services.EventEdgeDockState)
 	// App Lock: locked, unlocked, switched on or off.
 	application.RegisterEvent[services.AppLockState](services.EventAppLockState)
@@ -217,6 +218,11 @@ func main() {
 	app := application.New(application.Options{
 		Name:        "pkp",
 		Description: "High-performance PikPak desktop client",
+		RawMessageHandler: func(window application.Window, message string, _ *application.OriginInfo) {
+			if window.Name() == "main" {
+				frame.Mounted(message)
+			}
+		},
 		ErrorHandler: func(err error) {
 			recordWindowError(crashes, err)
 			slog.Error("wails", "error", err)
@@ -237,17 +243,19 @@ func main() {
 			application.NewService(edgeDock),
 		},
 		Assets: application.AssetOptions{
-			Handler: pageAssets(application.AssetFileServerFS(assets), func(name string) {
+			Handler: pageAssets(application.AssetFileServerFS(assets), func(name string) uint {
 				crashes.Window(name, "loading", false)
 				switch name {
 				case "main":
-					menu.PageLoading(name)
-					frame.PageLoading()
+					page := frame.PageLoading()
+					menu.MainPageLoading(page)
+					return page
 				case "menubar":
-					menu.PageLoading(name)
+					menu.PanelLoading()
 				case "edgedock":
 					edgeDock.PageLoading()
 				}
+				return 0
 			}),
 			Middleware: services.LockGate(lock),
 		},
@@ -319,7 +327,7 @@ func main() {
 	} else {
 		slog.Warn("window: frame will not be remembered", "error", configErr)
 	}
-	frame = winframe.Attach(app, window, framePath, slog.Default(), menu.MainWindowPlaced, func() {
+	frame = winframe.Attach(app, window, framePath, slog.Default(), menu.MainWindowReady, func() {
 		crashes.Record("startup", errors.New("main window did not become ready after reloading"))
 		dialog := app.Dialog.Error().SetTitle(i18n.T("PKP 主窗口加载失败")).SetMessage(i18n.T("重新加载后主窗口仍未就绪。请退出 PKP 后重新打开。"))
 		if runtime.GOOS == "windows" {

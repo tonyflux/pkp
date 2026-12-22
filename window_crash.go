@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -36,7 +37,9 @@ func watchWindowEvents(w application.Window, platform string, note func(string))
 	on := func(event events.WindowEventType, label string) {
 		w.RegisterHook(event, func(*application.WindowEvent) { note(label) })
 	}
-	on(events.Common.WindowRuntimeReady, "ready")
+	if w.Name() != "main" { // Main readiness is tied to the document's mount.
+		on(events.Common.WindowRuntimeReady, "ready")
+	}
 	if platform == "linux" {
 		// Wails maps GTK load-finished to WindowShow, even for a hidden panel.
 		on(events.Linux.WindowLoadFinished, "loaded")
@@ -49,18 +52,61 @@ func watchWindowEvents(w application.Window, platform string, note func(string))
 
 // Wails tags desktop asset requests with the originating window. Observing the
 // document here precedes its scripts even when a dead renderer cannot run pagehide.
-func pageAssets(next http.Handler, loading func(string)) http.Handler {
+func pageAssets(next http.Handler, loading func(string) uint) http.Handler {
+	var playerPage atomic.Uint64
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && (r.URL.Path == "/" || r.URL.Path == "/index.html") {
 			if dest := r.Header.Get("Sec-Fetch-Dest"); dest == "" || dest == "document" {
 				if name := r.Header.Get("X-Wails-Window-Name"); name != "" {
 					w.Header().Set("Cache-Control", "no-store")
-					loading(name)
+					page := loading(name)
+					if name == "player" {
+						page = uint(playerPage.Add(1))
+					}
+					if page != 0 {
+						servePlaybackDocument(w, r, next, page)
+						return
+					}
 				}
 			}
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// Only buffer the main and player HTML documents. All other assets still stream.
+// The marker must survive both Vite's dev proxy and the embedded file server.
+type playbackDocument struct {
+	http.ResponseWriter
+	body   bytes.Buffer
+	status int
+}
+
+func (d *playbackDocument) WriteHeader(status int)      { d.status = status }
+func (d *playbackDocument) Write(b []byte) (int, error) { return d.body.Write(b) }
+
+func servePlaybackDocument(w http.ResponseWriter, r *http.Request, next http.Handler, page uint) {
+	for _, key := range []string{"Accept-Encoding", "Range", "If-None-Match", "If-Modified-Since"} {
+		r.Header.Del(key)
+	}
+	d := playbackDocument{ResponseWriter: w, status: http.StatusOK}
+	next.ServeHTTP(&d, r)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Del("ETag")
+	w.Header().Del("Last-Modified")
+	w.Header().Del("Accept-Ranges")
+	before, after, found := bytes.Cut(d.body.Bytes(), []byte(`data-pkp-page="0"`))
+	var marker string
+	if found {
+		marker = `data-pkp-page="` + strconv.FormatUint(uint64(page), 10) + `"`
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(before)+len(marker)+len(after)))
+	w.WriteHeader(d.status)
+	_, _ = w.Write(before)
+	if found {
+		_, _ = io.WriteString(w, marker)
+		_, _ = w.Write(after)
+	}
 }
 
 func recordWindowError(recorder *crashlog.Recorder, err error) {

@@ -17,6 +17,7 @@ type menuWindowRecorder struct {
 	application.Window
 	calls                 []string
 	wakes                 int
+	withdrawn             []uint
 	minimised, fullscreen bool
 }
 
@@ -41,6 +42,9 @@ func (w *menuWindowRecorder) EmitEvent(name string, args ...any) bool {
 	if name == EventMenuBarOpen && len(args) == 0 {
 		w.wakes++
 	}
+	if name == EventMenuBarWithdraw {
+		w.withdrawn = append(w.withdrawn, args[0].(uint))
+	}
 	return false
 }
 func (w *menuWindowRecorder) expect(t *testing.T, want ...string) {
@@ -55,6 +59,7 @@ func TestMenuBarColdLaunchBeforeAttach(t *testing.T) {
 	m := NewMenuBarService(&DriveService{}, nil, nil)
 	m.dispatch = func(fn func()) { fn() }
 	m.Open("app", "", "") // second instance, before the windows exist
+	m.MainPageLoading(1)
 	main, panel := &menuWindowRecorder{}, &menuWindowRecorder{}
 	m.main, m.panel, m.tray = main, panel, panel
 	m.toggle()
@@ -66,10 +71,10 @@ func TestMenuBarColdLaunchBeforeAttach(t *testing.T) {
 	panel.expect(t, "hide")
 	main.expect(t)
 	ctx := previewTestContext(main)
-	if m.NextOpen(ctx) != nil {
+	if m.NextOpen(ctx, 1) != nil {
 		t.Fatal("claimed a destination before placement")
 	}
-	m.MainWindowPlaced()
+	m.MainWindowReady(1)
 	main.expect(t, "show", "focus")
 	if main.wakes == 0 {
 		t.Fatal("no wake after placement")
@@ -79,8 +84,8 @@ func TestMenuBarColdLaunchBeforeAttach(t *testing.T) {
 	main.expect(t)
 	panel.expect(t)
 	for _, want := range []MenuBarOpen{{Target: "app"}, {Target: "transfers", Source: "upload", Key: "job"}} {
-		got := m.NextOpen(ctx)
-		if got == nil || got.ID == 0 || *got != *m.NextOpen(ctx) {
+		got := m.NextOpen(ctx, 1)
+		if got == nil || got.ID == 0 || *got != *m.NextOpen(ctx, 1) {
 			t.Fatalf("lost unacknowledged destination: %+v", got)
 		}
 		want.ID = got.ID
@@ -88,8 +93,14 @@ func TestMenuBarColdLaunchBeforeAttach(t *testing.T) {
 			t.Fatalf("delivered destination = %+v, want %+v", got, want)
 		}
 	}
-	if got := m.NextOpen(ctx); got != nil {
+	if got := m.NextOpen(ctx, 1); got != nil {
 		t.Fatalf("duplicate delivery: %+v", got)
+	}
+	m.MainPageLoading(2)
+	m.SetUnsaved(ctx, 2, "unsubmitted link")
+	m.SetUnsaved(ctx, 1, "")
+	if m.unsaved != "unsubmitted link" {
+		t.Fatal("the previous page silenced the current quit warning")
 	}
 }
 
@@ -105,8 +116,8 @@ func TestMenuBarPendingActionsAndQuit(t *testing.T) {
 	}
 	main, panel := &menuWindowRecorder{}, &menuWindowRecorder{}
 	m.main, m.panel, m.tray = main, panel, panel
-	m.mainRuntimeReady()
-	m.MainWindowPlaced()
+	m.MainPageLoading(1)
+	m.MainWindowReady(1)
 	m.toggle()
 	m.Dismiss()
 	m.panelWindowReady()
@@ -126,28 +137,30 @@ func TestMenuBarPendingActionsAndQuit(t *testing.T) {
 	flush()
 	panel.expect(t)
 	main.expect(t)
-	if main.wakes != 0 || m.NextOpen(previewTestContext(main)) != nil {
+	if main.wakes != 0 || m.NextOpen(previewTestContext(main), 1) != nil {
 		t.Fatal("navigation during shutdown")
 	}
 }
 
 func TestMenuBarViewerReturnDuringReload(t *testing.T) {
-	for _, outcome := range []string{"restored", "rejected", "timeout", "closed", "expired", "shutdown"} {
+	for _, outcome := range []string{"restored", "rejected", "timeout", "closed", "expired", "shutdown", "closed-after-switch", "reload-after-switch", "lost-renderer"} {
 		t.Run(outcome, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				owner := &accountSession{key: "one", client: &drive.Client{}}
 				app, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				d := &DriveService{accounts: []*accountSession{owner}, current: owner, appDone: app.Done()}
+				other := &accountSession{key: "two"}
+				d := &DriveService{accounts: []*accountSession{owner, other}, current: other, appDone: app.Done(), configErr: errConfigDir}
 				main := &menuWindowRecorder{}
 				m := NewMenuBarService(d, nil, nil)
 				m.main, d.menu = main, m
 				m.trayHost.Store(true)
 				m.dispatch = func(fn func()) { fn() }
-				m.MainWindowPlaced()
+				m.MainPageLoading(1)
+				m.MainWindowReady(1)
 				m.closeMain()
 				main.expect(t, "show", "hide")
-				m.PageLoading("main")
+				m.MainPageLoading(2)
 				viewer := application.NewWindow(application.WebviewWindowOptions{Name: "viewer-test"})
 				d.registerViewer(viewerWindow{window: viewer, account: owner})
 				closed := 0
@@ -159,18 +172,22 @@ func TestMenuBarViewerReturnDuringReload(t *testing.T) {
 				}()
 				synctest.Wait()
 				main.expect(t)
-				if m.NextOpen(ctx) != nil || m.hidden.Load() {
+				m.MainWindowReady(1) // delayed placement of the previous page
+				if m.NextOpen(ctx, 2) != nil || m.hidden.Load() {
 					t.Fatal("handoff ignored the reload or left the main window hidden")
 				}
-				m.mainRuntimeReady()
+				m.MainWindowReady(2)
 				main.expect(t, "show", "focus")
-				old := m.NextOpen(ctx)
+				old := m.NextOpen(ctx, 2)
 				if old == nil || old.Viewer == nil || old.Viewer.State.Source != "current file" || old.Viewer.State.WindowID != viewer.ID() {
 					t.Fatalf("incorrect snapshot: %+v", old)
 				}
-				m.PageLoading("main")
-				m.mainRuntimeReady()
-				req := m.NextOpen(ctx)
+				m.MainPageLoading(3)
+				m.MainWindowReady(3)
+				if m.NextOpen(ctx, 2) != nil || m.SwitchViewerAccount(ctx, old.ID) != nil {
+					t.Fatal("previous document consumed a new delivery")
+				}
+				req := m.NextOpen(ctx, 3)
 				if req == nil || req.ID == old.ID || m.OpenPending(ctx, old.ID) || !errors.Is(m.FinishOpen(ctx, old.ID, true), context.Canceled) {
 					t.Fatal("late acknowledgement accepted across page reload")
 				}
@@ -179,7 +196,12 @@ func TestMenuBarViewerReturnDuringReload(t *testing.T) {
 				}
 				switch outcome {
 				case "timeout":
+					// The page saw a valid request but its confirmation arrived late.
 					time.Sleep(viewerReturnWait)
+					synctest.Wait()
+					if m.SwitchViewerAccount(ctx, req.ID) != nil || d.current != other {
+						t.Fatal("late switch committed after the viewer timed out")
+					}
 				case "closed":
 					m.closeMain()
 				case "expired":
@@ -188,19 +210,61 @@ func TestMenuBarViewerReturnDuringReload(t *testing.T) {
 				case "shutdown":
 					cancel()
 				default:
-					if err := m.FinishOpen(ctx, req.ID, outcome == "restored"); err != nil {
+					if outcome != "rejected" {
+						time.Sleep(viewerReturnWait - time.Second)
+						if status := m.SwitchViewerAccount(ctx, req.ID); status == nil || status.AccountID != owner.key || !status.Configured {
+							t.Fatalf("did not switch to the viewer owner: %+v", status)
+						}
+						time.Sleep(2 * time.Second)
+						synctest.Wait()
+						if !m.OpenPending(ctx, req.ID) || closed != 0 || len(main.withdrawn) != 0 {
+							t.Fatal("decision timer revoked a committed switch")
+						}
+						if outcome == "closed-after-switch" {
+							m.closeMain()
+							break
+						}
+						if outcome == "lost-renderer" {
+							m.MainPageLoading(4)
+							m.Open("files", "", "")
+							time.Sleep(viewerAckWait)
+							synctest.Wait()
+							m.MainWindowReady(4)
+							next := m.NextOpen(ctx, 4)
+							if next == nil || next.Target != "files" || d.current != owner || m.FinishOpen(ctx, next.ID, true) != nil {
+								t.Fatal("lost renderer blocked later requests or rolled back the committed account")
+							}
+							main.expect(t, "show", "focus")
+							break
+						}
+						if outcome == "reload-after-switch" {
+							m.MainPageLoading(4)
+							m.MainWindowReady(4)
+							next := m.NextOpen(ctx, 4)
+							if next == nil || next.ID == req.ID || m.FinishOpen(ctx, req.ID, true) == nil {
+								t.Fatal("reload lost committed viewer or accepted stale acknowledgement")
+							}
+							req = next
+						}
+					}
+					if err := m.FinishOpen(ctx, req.ID, outcome != "rejected"); err != nil {
 						t.Fatal(err)
 					}
 				}
 				err := <-result
-				wantErr := outcome == "timeout" || outcome == "expired" || outcome == "shutdown"
-				if (err != nil) != wantErr || (closed == 1) != (outcome == "restored" || outcome == "expired") || closed > 1 {
+				wantErr := outcome == "timeout" || outcome == "expired" || outcome == "shutdown" || outcome == "lost-renderer"
+				if (err != nil) != wantErr || (closed == 1) != (outcome == "restored" || outcome == "reload-after-switch" || outcome == "expired") || closed > 1 {
 					t.Fatalf("result=%v, closes=%d", err, closed)
 				}
 				if outcome == "shutdown" {
 					return
 				}
-				if d.viewerWindows[viewer.ID()].returning || m.NextOpen(ctx) != nil || m.FinishOpen(ctx, req.ID, true) == nil {
+				if outcome == "timeout" || outcome == "closed" || outcome == "closed-after-switch" || outcome == "expired" {
+					if !slices.Equal(main.withdrawn, []uint{req.ID}) || m.SwitchViewerAccount(ctx, req.ID) != nil {
+						t.Fatal("withdrawn handoff could still switch accounts or left a prompt open")
+					}
+				}
+				if d.viewerWindows[viewer.ID()].returning || m.NextOpen(ctx, 3) != nil || m.FinishOpen(ctx, req.ID, true) == nil {
 					t.Fatal("stale handoff still pending after completion")
 				}
 				if outcome != "closed" {
@@ -220,13 +284,13 @@ func TestMenuBarCloseWhileStartingAndFullscreen(t *testing.T) {
 	m.main = main
 	m.Open("files", "", "")
 	m.closeMain()
-	m.MainWindowPlaced()
-	m.mainRuntimeReady()
+	m.MainPageLoading(1)
+	m.MainWindowReady(1)
 	main.expect(t)
 	main.minimised = true
 	m.Open("app", "", "")
 	main.expect(t, "restore", "show", "focus")
-	if got := m.NextOpen(previewTestContext(main)); got == nil || got.Target != "app" {
+	if got := m.NextOpen(previewTestContext(main), 1); got == nil || got.Target != "app" {
 		t.Fatalf("stale navigation: %+v", got)
 	}
 	main.fullscreen = true

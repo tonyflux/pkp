@@ -84,6 +84,7 @@ Destructive actions use red cues; items moved to Trash can still be restored. Fi
 - Choose “Download to computer” from a file’s More menu or the multi-selection action bar. The default location is the system Downloads directory, which can be changed under “Settings → Transfers.” Files with the same name are distinguished by numbering rather than directly overwriting existing files.
 - Use “Cloud Add” in the top bar to submit links or torrents you are authorized to use. Task execution, availability, and quotas depend on the PikPak service.
 - View progress in “Transfers” and pause, resume, or retry tasks according to the operations each task supports. Quitting the application stops transfers on this computer but does not necessarily cancel cloud tasks.
+- If an interrupted upload has an unconfirmed result, PKP checks the drive before retrying or removing the record. Completed files stay on the drive. If the result is still unclear, PKP keeps the record. If cleanup is pending after cancellation or removal, choose “Remove record” later to try cleanup again without restarting the upload.
 
 ### Open from a browser or this computer
 
@@ -198,7 +199,7 @@ The Home Screen entry keeps the computer's current address; scan and add it agai
 
 “Sync” lets you create relationships for two-way sync, local-to-cloud backup, or cloud-to-local download. Confirm the directories on both ends and the mode first, then review the scan preview before proceeding. Content verification may read cloud file bytes and consume download traffic. Sync is neither a real-time service nor a system-level background daemon; it works only while the PKP process is running.
 
-Paused sync does not automatically resume when network connectivity is restored. Removing a relationship preserves files already completed on both ends; if an operation is awaiting confirmation, handle it through the interface first. Sync, batch renaming, cleanup, and AI organization can all modify files. Back up important content before proceeding, and do not treat “Undo” as a complete backup.
+Paused sync does not automatically resume when network connectivity is restored. When removing a relationship, PKP stops new work, checks operations already underway, and preserves completed files on both ends. If it cannot confirm an outcome, it keeps the relationship. Follow the prompt and retry removal. Sync, batch renaming, cleanup, and AI organization can all modify files. Back up important content before proceeding, and do not treat “Undo” as a complete backup.
 
 If PKP cannot save the sync list during removal, free disk space or restore folder permissions, then retry removal. PKP checks the local records first and does not automatically repeat operations with an unknown outcome. While an account is being removed, you cannot create sync relationships for it. Scan again before using an earlier preview.
 

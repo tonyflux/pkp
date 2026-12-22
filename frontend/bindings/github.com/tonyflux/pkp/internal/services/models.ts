@@ -3513,6 +3513,15 @@ export interface UploadFailure {
 }
 
 /**
+ * UploadSnapshot stamps the start of the read, not its end. Events emitted
+ * while a different account's queue is being read can still be newer.
+ */
+export interface UploadSnapshot {
+    "revision": number;
+    "tasks": UploadTask[] | null;
+}
+
+/**
  * UploadTask is the payload of EventUploadState and the row of Uploads():
  * the queue's view of one file plus the icon bucket its name falls in, by
  * the rule the browser uses, and the account it uploads into. Task ids are
@@ -3558,6 +3567,11 @@ export interface UploadTask {
     "resumable": boolean;
 
     /**
+     * CleanupPending allows Remove to retry cleanup but never a new upload.
+     */
+    "cleanupPending"?: boolean;
+
+    /**
      * SavedTo names the destination for people, "All Files / Photos / 2024";
      * empty when it could not be named.
      */
@@ -3568,6 +3582,7 @@ export interface UploadTask {
      * queued, started, or finished, failed or was cancelled.
      */
     "updatedAt": string;
+    "revision"?: number;
     "category": string;
 
     /**

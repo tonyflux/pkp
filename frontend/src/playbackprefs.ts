@@ -1,5 +1,5 @@
-import { computed, ref } from "vue";
-import { preferences, sharePlaybackPreference } from "./preferences";
+import { computed } from "vue";
+import { sharePlaybackPreference } from "./preferences";
 
 export type ResumePolicy = "ask" | "auto" | "start";
 
@@ -21,31 +21,25 @@ function speedPreferenceFrom(value: string | null): { remember: boolean; speed: 
   }
 }
 
-export const resumePolicy = ref<ResumePolicy>(policyFrom(preferences.getItem(RESUME_KEY)));
-const speedPreference = ref(speedPreferenceFrom(preferences.getItem(SPEED_KEY)));
-export const rememberSpeed = computed(() => speedPreference.value.remember);
-export const savedSpeed = computed(() => speedPreference.value.speed);
-
-const savePolicy = sharePlaybackPreference(RESUME_KEY, resumePolicy, (value) => value === policyFrom(value));
-const saveSpeed = sharePlaybackPreference(
-  SPEED_KEY, speedPreference,
+const [resumePolicy, savePolicy] = sharePlaybackPreference(RESUME_KEY, policyFrom, (value) => value === policyFrom(value));
+const [speedPreference, saveSpeed] = sharePlaybackPreference(
+  SPEED_KEY, speedPreferenceFrom,
   (value) => typeof value?.remember === "boolean" && (value.remember ? SPEEDS.includes(value.speed) : value.speed === 1),
   JSON.stringify,
 );
+export { resumePolicy };
+export const rememberSpeed = computed(() => speedPreference.value.remember);
+export const savedSpeed = computed(() => speedPreference.value.speed);
 
 export function setResumePolicy(policy: ResumePolicy): void {
   savePolicy(policyFrom(policy));
 }
 
 export function setRememberSpeed(on: boolean, currentSpeed: number): void {
-  saveSpeed({ remember: on, speed: on && SPEEDS.includes(currentSpeed) ? currentSpeed : 1 });
+  const speed = on && SPEEDS.includes(currentSpeed) ? currentSpeed : 1;
+  if (rememberSpeed.value !== on || savedSpeed.value !== speed) saveSpeed({ remember: on, speed });
 }
 
 export function recordSpeed(speed: number): void {
-  if (rememberSpeed.value && SPEEDS.includes(speed)) saveSpeed({ remember: true, speed });
+  if (rememberSpeed.value && speed !== savedSpeed.value && SPEEDS.includes(speed)) saveSpeed({ remember: true, speed });
 }
-
-window.addEventListener("storage", (event) => {
-  if (event.key === RESUME_KEY || event.key === null) resumePolicy.value = policyFrom(event.newValue);
-  if (event.key === SPEED_KEY || event.key === null) speedPreference.value = speedPreferenceFrom(event.newValue);
-});

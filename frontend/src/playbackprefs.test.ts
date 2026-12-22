@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, nextTick, reactive, type App } from "vue";
+import { seekInterval, setSeekInterval } from "./seek";
 
 vi.mock("./store", () => ({ player: reactive({ state: { speed: 1.5 } }) }));
 import SeekSettings from "./components/SeekSettings.vue";
@@ -11,8 +12,10 @@ let host: HTMLElement;
 const keys = { policy: "pkp.resumePolicy", speed: "pkp.speedPreference" };
 
 beforeEach(() => {
+  setResumePolicy("ask");
+  setRememberSpeed(false, 1);
+  setSeekInterval(15);
   localStorage.clear();
-  window.dispatchEvent(new StorageEvent("storage", { key: null }));
   player.state.speed = 1.5;
 });
 afterEach(() => { app?.unmount(); app = undefined; host?.remove(); localStorage.clear(); vi.restoreAllMocks(); });
@@ -37,21 +40,35 @@ describe("playback preferences", () => {
     expect(JSON.parse(localStorage.getItem(keys.speed)!)).toEqual({ remember: false, speed: 1 });
   });
 
-  it("synchronizes independent windows and rejects invalid stored values", async () => {
-    const send = (key: string | null, newValue: string | null) => window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
-    send(keys.policy, "start"); send(keys.speed, JSON.stringify({ remember: true, speed: 0.75 }));
-    expect([resumePolicy.value, rememberSpeed.value, savedSpeed.value]).toEqual(["start", true, 0.75]);
-    send(keys.speed, JSON.stringify({ remember: true, speed: 3 }));
-    expect([rememberSpeed.value, savedSpeed.value]).toEqual([true, 1]);
-    send(keys.policy, "invalid"); send(keys.speed, JSON.stringify({ remember: false, speed: 3 }));
-    expect([resumePolicy.value, rememberSpeed.value, savedSpeed.value]).toEqual(["ask", false, 1]);
-    // Reload to exercise validation at module initialization.
-    localStorage.setItem(keys.policy, "bad"); localStorage.setItem(keys.speed, "{invalid");
+  it.each([
+    ["start", JSON.stringify({ remember: true, speed: 0.75 }), "start", true, 0.75],
+    ["invalid", JSON.stringify({ remember: true, speed: 3 }), "ask", true, 1],
+    ["invalid", JSON.stringify({ remember: false, speed: 3 }), "ask", false, 1],
+    ["bad", "{invalid", "ask", false, 1],
+  ] as const)("validates saved settings on startup (%s, %s)", async (policy, speed, expected, remember, rate) => {
+    localStorage.setItem(keys.policy, policy);
+    localStorage.setItem(keys.speed, speed);
+    // Static imports would have parsed storage before the invalid test values.
     vi.resetModules();
     const fresh = await import("./playbackprefs");
-    expect([fresh.resumePolicy.value, fresh.savedSpeed.value]).toEqual(["ask", 1]);
-    send(null, null);
-    expect([fresh.resumePolicy.value, fresh.rememberSpeed.value, fresh.savedSpeed.value]).toEqual(["ask", false, 1]);
+    expect([fresh.resumePolicy.value, fresh.rememberSpeed.value, fresh.savedSpeed.value]).toEqual([expected, remember, rate]);
+  });
+
+  it("saves a valid input once and does not replay a stale value on blur", async () => {
+    host = document.createElement("div"); document.body.append(host);
+    app = createApp(SeekSettings); app.mount(host);
+    host.querySelector<HTMLButtonElement>("button")!.click();
+    await nextTick();
+    const field = host.querySelector<HTMLInputElement>('input[type="number"]')!;
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+    field.value = "8";
+    for (const type of ["input", "input", "change", "blur"]) field.dispatchEvent(new Event(type));
+    expect(seekInterval.value).toBe(8);
+    expect(writes).toHaveBeenCalledTimes(1);
+    setSeekInterval(12); // The field has not re-rendered yet.
+    field.dispatchEvent(new Event("blur"));
+    expect([seekInterval.value, field.value]).toEqual([12, "12"]);
+    expect(writes).toHaveBeenCalledTimes(2);
   });
 
   it("updates controls, follows external changes and keeps keyboard events in the panel", async () => {
@@ -74,8 +91,8 @@ describe("playback preferences", () => {
       await nextTick();
       expect(resumePolicy.value).toBe(policy);
     }
-    window.dispatchEvent(new StorageEvent("storage", { key: keys.policy, newValue: "auto" }));
-    window.dispatchEvent(new StorageEvent("storage", { key: keys.speed, newValue: JSON.stringify({ remember: false, speed: 1 }) }));
+    setResumePolicy("auto");
+    setRememberSpeed(false, 1);
     await nextTick();
     expect(select.textContent).toContain("自动继续"); expect(toggle.getAttribute("aria-checked")).toBe("false");
     const outsideKey = vi.fn(); document.addEventListener("keydown", outsideKey);

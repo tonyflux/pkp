@@ -154,7 +154,7 @@ async function act(run: () => Promise<void>) {
       <button
         class="quiet"
         :disabled="!plan.retry.length"
-        :title="title(plan.retry.length ? t('保留进度记录的任务将断点续传，其余从头开始') : t('所选上传中没有处于失败、取消或中断状态的任务'))"
+        :title="title(plan.retry.length ? t('保留进度记录的任务将断点续传，其余从头开始') : t('所选上传中没有可重试的任务'))"
         @click="act(() => retryUploads(plan.retry))"
       >
         <Icon name="restore" :size="17" />{{ label(retryText(plan.retry), plan.retry) }}
@@ -170,7 +170,7 @@ async function act(run: () => Promise<void>) {
       <button
         class="quiet warn-hover"
         :disabled="!plan.remove.length"
-        :title="title(plan.remove.length ? t('只清理列表；已上传的文件不动') : t('正在上传的记录要先取消才能移除'))"
+        :title="title(plan.remove.length ? t('移除时仅清理未完成的上传，已完成的文件会保留') : t('正在上传的记录要先取消才能移除'))"
         @click="act(() => removeUploads(plan.remove))"
       >
         <Icon name="close" :size="17" />{{ label(t("移除记录"), plan.remove) }}

@@ -3,6 +3,8 @@ package winframe
 import (
 	"context"
 	"log/slog"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,11 +42,19 @@ type Keeper struct {
 
 // Attach starts a hidden window registered with Window.Add, not NewWithOptions.
 // Only Run returning proves the native creation pump has unwound.
-func Attach(app *application.App, window *application.WebviewWindow, path string, log *slog.Logger, placed, failed func()) *Keeper {
+func Attach(app *application.App, window *application.WebviewWindow, path string, log *slog.Logger, ready func(uint), failed func()) *Keeper {
 	k := &Keeper{window: window, path: path, log: log}
+	place := sync.OnceFunc(func() { k.place(app) })
 	k.page = pageWatch{
 		ctx: app.Context(), invoke: application.InvokeAsync, failed: failed,
-		place: func() { go k.place(app, placed) },
+		ready: func(page uint) {
+			go func() {
+				place()
+				if app.Context().Err() == nil {
+					application.InvokeAsync(func() { ready(page) })
+				}
+			}()
+		},
 		reload: func() {
 			log.Warn("window: main page not ready, reloading once")
 			// ForceReload is a no-op on Windows. A fresh navigation also
@@ -52,16 +62,10 @@ func Attach(app *application.App, window *application.WebviewWindow, path string
 			window.SetURL("/")
 		},
 	}
-	window.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) { k.page.observe(runtimeUp) })
-	app.Event.On("main:mounted", func(ev *application.CustomEvent) {
-		if ev.Sender == window.Name() {
-			k.page.observe(pageMounted)
-		}
-	})
 	start := sync.OnceFunc(func() {
 		if app.Context().Err() == nil {
 			window.Run()
-			k.page.observe(nativeUp)
+			k.page.started()
 		}
 	})
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { start() })
@@ -85,45 +89,67 @@ func Attach(app *application.App, window *application.WebviewWindow, path string
 	return k
 }
 
-// PageLoading starts a fresh handshake, including on renderer recovery.
-func (k *Keeper) PageLoading() { k.page.observe(loading) }
+// PageLoading issues the identity embedded in this document, even on renderer recovery.
+func (k *Keeper) PageLoading() uint { return k.page.loading() }
 
-type pageSignal uint8
-
-const (
-	loading     pageSignal = 0
-	nativeUp    pageSignal = 1
-	runtimeUp   pageSignal = 2
-	pageMounted pageSignal = 4
-)
-
-// The timeout covers document startup, not native creation, sign-in or API
-// latency. A retry's own navigation must not replenish its retry budget.
-type pageWatch struct {
-	ctx                   context.Context
-	invoke                func(func())
-	place, reload, failed func()
-	mu                    sync.Mutex
-	seen                  pageSignal
-	retried               bool
-	timer                 *time.Timer
+// Mounted comes over the same native bridge as Wails' untagged runtime:ready,
+// but only after Vue mounts. Never combine signals from two documents.
+func (k *Keeper) Mounted(message string) {
+	if raw, ok := strings.CutPrefix(message, "pkp:mounted:"); ok {
+		if id, err := strconv.ParseUint(raw, 10, strconv.IntSize); err == nil {
+			k.page.mounted(uint(id))
+		}
+	}
 }
 
-func (p *pageWatch) observe(signal pageSignal) {
+type pageWatch struct {
+	ctx            context.Context
+	invoke         func(func())
+	ready          func(uint)
+	reload, failed func()
+	mu             sync.Mutex
+	generation     uint
+	native, loaded bool
+	retried        bool
+	timer          *time.Timer
+}
+
+func (p *pageWatch) loading() uint {
 	p.mu.Lock()
-	if signal == loading {
-		p.seen &= nativeUp
-	} else {
-		p.seen |= signal
+	defer p.mu.Unlock()
+	p.generation++
+	p.loaded = false
+	// A retry's own navigation must not replenish its budget.
+	if p.native && p.timer == nil && p.ctx.Err() == nil {
+		p.arm()
 	}
-	if p.seen&nativeUp == 0 || p.ctx.Err() != nil {
+	return p.generation
+}
+
+func (p *pageWatch) started() {
+	p.mu.Lock()
+	p.native = true
+	p.advance()
+}
+
+func (p *pageWatch) mounted(id uint) {
+	p.mu.Lock()
+	if id == 0 || id != p.generation || p.loaded {
 		p.mu.Unlock()
 		return
 	}
-	if p.seen != nativeUp|runtimeUp|pageMounted {
-		if p.timer == nil {
-			p.arm()
-		}
+	p.loaded = true
+	p.advance()
+}
+
+// Called with mu held. Run and the first document can finish in either order.
+func (p *pageWatch) advance() {
+	if !p.native || p.ctx.Err() != nil {
+		p.mu.Unlock()
+		return
+	}
+	if !p.loaded {
+		p.arm()
 		p.mu.Unlock()
 		return
 	}
@@ -132,12 +158,9 @@ func (p *pageWatch) observe(signal pageSignal) {
 		p.timer = nil
 	}
 	p.retried = false
-	place := p.place
-	p.place = nil
+	id := p.generation
 	p.mu.Unlock()
-	if place != nil {
-		place()
-	}
+	p.ready(id)
 }
 
 func (p *pageWatch) stop() {
@@ -163,15 +186,16 @@ func (p *pageWatch) arm() {
 				p.mu.Unlock()
 				return
 			}
+			// Invalidate the old document before SetURL, not when the next GET arrives.
+			p.generation++
 			if p.retried {
-				p.seen = 0
+				p.native = false
 				p.timer = nil
 				p.mu.Unlock()
 				p.failed()
 				return
 			}
 			p.retried = true
-			p.seen = nativeUp
 			p.arm()
 			p.mu.Unlock()
 			p.reload()
@@ -182,7 +206,7 @@ func (p *pageWatch) arm() {
 
 // place gives the window its frame — the saved one fitted to the screens
 // attached now, or the first-launch default. The tray owns visibility.
-func (k *Keeper) place(app *application.App, placed func()) {
+func (k *Keeper) place(app *application.App) {
 	var saved *Rect
 	if k.path != "" {
 		var err error
@@ -195,7 +219,7 @@ func (k *Keeper) place(app *application.App, placed func()) {
 	if app.Context().Err() != nil {
 		return
 	}
-	application.InvokeAsync(func() {
+	application.InvokeSync(func() {
 		if app.Context().Err() != nil {
 			return
 		}
@@ -210,7 +234,6 @@ func (k *Keeper) place(app *application.App, placed func()) {
 		k.mu.Lock()
 		k.placed = true
 		k.mu.Unlock()
-		placed()
 	})
 }
 

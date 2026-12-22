@@ -125,7 +125,7 @@ export function syncUnsubmitted(): string { return sync.draftOpen ? t("未提交
 export async function cancelSyncInteraction(): Promise<void> {
   if (syncDraft.starting || syncDialog.working) return;
   syncDialog.kind = "";
-  if (!(await closeSyncDraft())) throw new Error(syncDraft.error);
+  if (syncDraftGuard.pending && !(await closeSyncDraft())) throw new Error(syncDraft.error);
 }
 export function backSyncDraft(): void {
   if (syncDraft.starting || syncDraft.closing) return;

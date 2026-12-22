@@ -52,6 +52,9 @@ func (m *Manager) keepDirectory(ctx context.Context, r *runtimePair, b Backend, 
 		return m.finishKeep(r, o)
 	}
 	if len(o.Children) == 0 {
+		if o.Stage != "planned" {
+			return ErrUnknown
+		}
 		s, _, err := m.collect(ctx, r.record.Pair.Config, r.record.Identity, r.record.Owner, new(r.record.Root), r.record.Snapshot)
 		if err != nil {
 			return err
@@ -76,6 +79,10 @@ func (m *Manager) keepDirectory(ctx context.Context, r *runtimePair, b Backend, 
 			return di < dj
 		})
 		m.mu.Lock()
+		if err = m.dispatchLocked(ctx, r); err != nil {
+			m.mu.Unlock()
+			return err
+		}
 		for _, rel := range keys {
 			n := nodes[rel]
 			action := direction
@@ -92,13 +99,27 @@ func (m *Manager) keepDirectory(ctx context.Context, r *runtimePair, b Backend, 
 			return err
 		}
 	}
+	return m.restoreChildren(ctx, r, b, o)
+}
+
+// A one-sided restore has no displaced version to replace. During removal
+// settle only submitted children and leave partial evidence in removed.json.
+func (m *Manager) restoreChildren(ctx context.Context, r *runtimePair, b Backend, o *operation) error {
+	m.mu.Lock()
+	removing := r.settling && r.record.Removing
+	m.mu.Unlock()
+	partial := false
 	for _, child := range o.Children {
 		if child.Committed {
 			continue
 		}
-		if err := m.execute(ctx, r, b, child); err != nil {
+		if err := m.runOperation(ctx, r, b, child, removing); err != nil {
 			return err
 		}
+		partial = partial || !child.Committed
+	}
+	if partial {
+		return nil
 	}
 	return m.finishKeep(r, o)
 }

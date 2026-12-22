@@ -39,6 +39,10 @@ func same(a, b *Node) bool {
 	}
 	return a.Hash != "" && b.Hash != "" && a.Size == b.Size && a.Hash == b.Hash
 }
+func sameIdentity(a, b *Node) bool {
+	return a != nil && b != nil && a.ID != "" && a.ID == b.ID && same(a, b)
+}
+
 func versionSame(a, b *Node) bool {
 	if !same(a, b) {
 		return false
@@ -122,12 +126,19 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 			keys[key] = rel
 		}
 	}
+	var metadata map[string]bool
 	for _, sk := range s.Skipped {
 		if sk.Reason == syncfs.ErrCollision.Error() || syncfs.NameError(path.Base(sk.Path), runtime.GOOS) != nil {
 			issue(sk.Path, "name", sk.Reason, nodeAt(s.Local, sk.Path), nodeAt(s.Cloud, sk.Path))
 		} else {
 			p.preview.Changes = append(p.preview.Changes, Change{Path: sk.Path, Action: "skip", Reason: sk.Reason})
 			p.preview.Skipped++
+		}
+		if sk.Metadata && !blocked[sk.Path] {
+			if metadata == nil {
+				metadata = make(map[string]bool)
+			}
+			metadata[sk.Path] = true
 		}
 		blocked[sk.Path] = true
 	}
@@ -182,10 +193,16 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 					count++
 				}
 			}
-			if count != 1 || found == old || !same(before, nodeAt(current, found)) || !same(target, nodeAt(other, old)) || nodeAt(other, found) != nil || handled[old] {
+			if count != 1 || found == old || !same(before, nodeAt(current, found)) || nodeAt(other, found) != nil || handled[old] || handled[found] {
 				continue
 			}
-			if before.Directory && !renameTreeProof(old, found, current, base, direction) {
+			if !sameIdentity(target, nodeAt(other, old)) || before.Directory && !renameTreeProof(old, found, s, base, direction) {
+				// A replacement is neither the target of this move nor a copy
+				// that can safely be deleted as a fallback.
+				if nodeAt(other, old) != nil {
+					issue(old, "conflict", i18n.T("两端均有变化，或删除与编辑冲突"), nodeAt(s.Local, old), nodeAt(s.Cloud, old))
+					blocked[found] = true
+				}
 				continue
 			}
 			l, r := nodeAt(s.Local, found), nodeAt(s.Cloud, old)
@@ -322,7 +339,12 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 	for _, o := range p.operations {
 		bad := false
 		for b := range blocked {
-			if under(o.Path, b) || o.Action == "trash" && under(b, o.Path) || o.Action == "rename" && (under(b, o.From) || under(o.From, b)) {
+			if o.Action == "rename" && metadata[b] && b != o.From && b != o.Path &&
+				(under(b, o.From) || under(b, o.Path)) {
+				// Only regular local metadata is allowed by the final tree check.
+				continue
+			}
+			if under(o.Path, b) || o.Action == "trash" && under(b, o.Path) || o.Action == "rename" && (under(b, o.From) || under(o.From, b) || under(b, o.Path)) {
 				bad = true
 				break
 			}
@@ -491,32 +513,36 @@ func keepName(rel, id string, s *snapshot, root syncfs.Identity) string {
 		}
 	}
 }
-func renameTreeProof(old, new string, current map[string]Node, base map[string]baseline, direction string) bool {
+func renameTreeProof(old, moved string, s *snapshot, base map[string]baseline, direction string) bool {
+	local, cloud := moved, old
+	if direction == "download" {
+		local, cloud = old, moved
+	}
 	count := 0
 	for rel, b := range base {
 		if !under(rel, old) {
 			continue
 		}
-		n := b.Local
-		if direction == "download" {
-			n = b.Cloud
-		}
-		if n == nil {
-			return false
-		}
-		now := nodeAt(current, new+strings.TrimPrefix(rel, old))
-		if !same(n, now) || now == nil || n.ID != now.ID {
+		suffix := strings.TrimPrefix(rel, old)
+		if b.Preserved != "" || !sameIdentity(b.Local, nodeAt(s.Local, local+suffix)) || !sameIdentity(b.Cloud, nodeAt(s.Cloud, cloud+suffix)) {
 			return false
 		}
 		count++
 	}
-	actual := 0
-	for rel := range current {
-		if under(rel, new) {
-			actual++
+	for rel := range s.Local {
+		if under(rel, local) {
+			count--
 		}
 	}
-	return count == actual
+	if count != 0 {
+		return false
+	}
+	for rel := range s.Cloud {
+		if under(rel, cloud) && base[old+strings.TrimPrefix(rel, cloud)].Cloud == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func caseRenameProof(old, newPath string, s *snapshot, base map[string]baseline) bool {
@@ -526,13 +552,13 @@ func caseRenameProof(old, newPath string, s *snapshot, base map[string]baseline)
 	}
 	if b.Local != nil && b.Cloud != nil && nodeAt(s.Local, old) == nil && nodeAt(s.Cloud, newPath) == nil {
 		n := nodeAt(s.Local, newPath)
-		if n != nil && n.ID == b.Local.ID && same(n, b.Local) && same(nodeAt(s.Cloud, old), b.Cloud) {
+		if sameIdentity(n, b.Local) && sameIdentity(nodeAt(s.Cloud, old), b.Cloud) {
 			return true
 		}
 	}
 	if b.Local != nil && b.Cloud != nil && nodeAt(s.Cloud, old) == nil && nodeAt(s.Local, newPath) == nil {
 		n := nodeAt(s.Cloud, newPath)
-		if n != nil && n.ID == b.Cloud.ID && same(n, b.Cloud) && same(nodeAt(s.Local, old), b.Local) {
+		if sameIdentity(n, b.Cloud) && sameIdentity(nodeAt(s.Local, old), b.Local) {
 			return true
 		}
 	}

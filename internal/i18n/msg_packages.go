@@ -61,9 +61,11 @@ func init() {
 		"这一项还没有停止":                     {Hant: "這一項尚未停止", En: "This item hasn't stopped yet", Ja: "この項目はまだ停止していません", Ko: "이 항목은 아직 멈추지 않았습니다"},
 
 		// upload
-		"「%s」不是普通文件，不能上传": {Hant: "「%s」不是一般檔案，無法上傳", En: "\"%s\" isn't a regular file and can't be uploaded", Ja: "「%s」は通常のファイルではないため、アップロードできません", Ko: "‘%s’은(는) 일반 파일이 아니어서 업로드할 수 없습니다"},
-		"上传列表里没有这一项":      {Hant: "上傳清單中沒有這一項", En: "This item isn't in the upload list", Ja: "この項目はアップロードリストにありません", Ko: "업로드 목록에 이 항목이 없습니다"},
-		"这一项还没有结束":        {Hant: "這一項尚未結束", En: "This item hasn't finished yet", Ja: "この項目はまだ終了していません", Ko: "이 항목은 아직 끝나지 않았습니다"},
+		"暂无法确认云端文件状态，已保留上传记录，请稍后重试":  {Hant: "暫時無法確認雲端檔案狀態，已保留上傳紀錄，請稍後再試", En: "Couldn't confirm the cloud file's status. The upload record was kept. Try again later.", Ja: "クラウド上のファイルの状態を確認できません。アップロード記録は保持されています。後でもう一度お試しください。", Ko: "클라우드 파일 상태를 확인할 수 없어 업로드 기록을 보관했습니다. 나중에 다시 시도하세요."},
+		"云端上传未清理完毕，已保留记录，请稍后点“移除”重试": {Hant: "雲端上傳尚未清理完畢，已保留紀錄，請稍後點「移除」再試", En: "Cloud upload cleanup is unconfirmed. The record was kept. Click Remove later to retry.", Ja: "クラウドへのアップロードの後処理が未完了です。記録は保持されています。後で「削除」を選んで再試行してください。", Ko: "클라우드 업로드 정리가 완료되지 않아 기록을 보관했습니다. 나중에 ‘제거’를 눌러 다시 시도하세요."},
+		"「%s」不是普通文件，不能上传":            {Hant: "「%s」不是一般檔案，無法上傳", En: "\"%s\" isn't a regular file and can't be uploaded", Ja: "「%s」は通常のファイルではないため、アップロードできません", Ko: "‘%s’은(는) 일반 파일이 아니어서 업로드할 수 없습니다"},
+		"上传列表里没有这一项":                 {Hant: "上傳清單中沒有這一項", En: "This item isn't in the upload list", Ja: "この項目はアップロードリストにありません", Ko: "업로드 목록에 이 항목이 없습니다"},
+		"这一项还没有结束":                   {Hant: "這一項尚未結束", En: "This item hasn't finished yet", Ja: "この項目はまだ終了していません", Ko: "이 항목은 아직 끝나지 않았습니다"},
 
 		// ai
 		"不支持的模型服务「%s」":                         {Hant: "不支援的模型服務「%s」", En: "Unsupported model service \"%s\"", Ja: "サポートされていないモデルサービス「%s」", Ko: "지원하지 않는 모델 서비스 ‘%s’"},

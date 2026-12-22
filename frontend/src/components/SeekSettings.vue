@@ -25,9 +25,11 @@ function inputInterval(event: Event) {
   if (field.validity.valid) setSeekInterval(Number(field.value));
 }
 
-function changeInterval(event: Event) {
+// Input already committed each valid edit. Never replay a stale field on blur.
+function restoreInterval(event: Event) {
   const field = event.target as HTMLInputElement;
-  if (!field.validity.valid || !setSeekInterval(Number(field.value))) field.value = String(seekInterval.value);
+  const saved = String(seekInterval.value);
+  if (field.value !== saved) field.value = saved;
 }
 
 function close() {
@@ -70,8 +72,8 @@ useOutsideClick("[data-seek-settings], [data-select-list]", () => open.value, ()
           :aria-label="t('快进 / 后退间隔')"
           :title="t('设置播放器按钮和方向键每次跳转的秒数（1–999 秒，默认 15 秒）。')"
           @input="inputInterval"
-          @change="changeInterval"
-          @blur="changeInterval"
+          @change="restoreInterval"
+          @blur="restoreInterval"
           @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
         />
       </label>

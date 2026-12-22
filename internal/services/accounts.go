@@ -287,12 +287,17 @@ func (d *DriveService) SwitchAccount(id string) (DriveStatus, error) {
 	if s == nil {
 		return d.Status(), errNoSuchAccount
 	}
+	return d.switchedAccount(s), nil
+}
+
+// The selected account is published; signInCommitMu still serializes switches.
+func (d *DriveService) switchedAccount(s *accountSession) DriveStatus {
 	s.touch()
 	if err := d.saveAccounts(); err != nil {
 		d.log.Warn("drive: could not remember the account on screen", "error", err)
 	}
 	d.emitAccounts()
-	return d.Status(), nil
+	return d.Status()
 }
 
 // RenameAccount sets an account's local note: 1–24 characters once trimmed. It
@@ -367,7 +372,7 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	d.closeIndexLocked(s)
 	d.idxMu.Unlock()
 	if uploads != nil {
-		uploads.Close()
+		uploads.Forget()
 	}
 	if downloads != nil {
 		downloads.Purge()
@@ -842,6 +847,7 @@ func (d *DriveService) installSession(s *accountSession, tokens *drive.TokenMana
 	s.uploads = uploads
 	s.downloads = downloads
 	s.needsPassword = false
+	uploads.RecoverCleanup()
 	if s.plays == nil {
 		s.plays = openPlayLog(d.playsPath(s.key), d.log)
 	}

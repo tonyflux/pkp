@@ -16,7 +16,15 @@ func (m *Manager) removePair(ctx context.Context, r *runtimePair) error {
 		m.mu.Unlock()
 		return nil
 	}
-	if r.cancel != nil {
+	if err := ctx.Err(); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if m.closed {
+		m.mu.Unlock()
+		return context.Canceled
+	}
+	if r.cancel != nil && !(r.settling && r.record.Removing) {
 		r.cancel()
 	}
 	retry := m.retry
@@ -34,10 +42,9 @@ func (m *Manager) removePair(ctx context.Context, r *runtimePair) error {
 	if err != nil {
 		return err
 	}
-	if err = waitPair(ctx, r); err != nil {
+	if err = lockPair(ctx, r); err != nil {
 		return err
 	}
-	r.runMu.Lock()
 	defer r.runMu.Unlock()
 	if err = ctx.Err(); err != nil {
 		return err
@@ -47,6 +54,10 @@ func (m *Manager) removePair(ctx context.Context, r *runtimePair) error {
 	if m.pairs[id] != r {
 		m.mu.Unlock()
 		return nil
+	}
+	if m.closed {
+		m.mu.Unlock()
+		return context.Canceled
 	}
 	// Only an explicit retry that observed this particular failed write
 	// may recover it. A waiter queued before the failure still reports it.
@@ -72,13 +83,7 @@ func (m *Manager) removePair(ctx context.Context, r *runtimePair) error {
 	if err != nil {
 		return err
 	}
-	if err = m.settleRemoval(ctx, r); err != nil {
-		m.mu.Lock()
-		r.record.Pair.State = classify(err)
-		r.record.Pair.Error = err.Error()
-		_ = m.saveLocked()
-		m.mu.Unlock()
-		m.notify()
+	if err = m.settlePending(ctx, r, true); err != nil {
 		return err
 	}
 	if err = m.releaseStage(ctx, r); err != nil {
@@ -90,7 +95,14 @@ func (m *Manager) removePair(ctx context.Context, r *runtimePair) error {
 		m.mu.Unlock()
 		return nil
 	}
-	if err = m.storeErr; err == nil {
+	if m.closed {
+		m.mu.Unlock()
+		return context.Canceled
+	}
+	if err = ctx.Err(); err == nil {
+		err = m.storeErr
+	}
+	if err == nil {
 		err = atomicJSON(filepath.Join(m.opts.Dir, id, "removed.json"), r.record)
 	}
 	if err == nil {
@@ -116,29 +128,100 @@ func (m *Manager) detachLocked(r *runtimePair) {
 	close(r.stop)
 }
 
-func (m *Manager) settleRemoval(ctx context.Context, r *runtimePair) error {
-	// Planned steps have not touched either side. Only accepted steps need
-	// recovery; never start the rest of a cached synchronization plan here.
+// Called with runMu held. Only an explicit removal may finish a paused pair;
+// an edit being overtaken by removal is canceled like any other active run.
+func (m *Manager) settlePending(ctx context.Context, r *runtimePair, removing bool) (err error) {
 	m.mu.Lock()
-	pending := append([]*operation(nil), r.record.Operations...)
+	if m.closed || r.record.Removing != removing {
+		m.mu.Unlock()
+		return context.Canceled
+	}
+	var pending []*operation
+	for _, op := range r.record.Operations {
+		if op.started() {
+			pending = append(pending, op)
+		}
+	}
+	if len(pending) == 0 {
+		m.mu.Unlock()
+		return ctx.Err()
+	}
+	if !removing && r.record.Pair.Paused {
+		m.mu.Unlock()
+		return context.Canceled
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	if m.ctx != nil {
+		stop := context.AfterFunc(m.ctx, cancel)
+		defer stop()
+	}
+	r.settling = true
+	r.cancel = cancel
+	m.wg.Add(1)
 	m.mu.Unlock()
-	var backend Backend
+	defer func() {
+		cancel()
+		m.mu.Lock()
+		r.settling = false
+		r.cancel = nil
+		r.record.Pair.Progress = Progress{}
+		if err != nil {
+			r.record.Pair.State = classify(err)
+			r.record.Pair.Error = err.Error()
+			_ = m.saveLocked()
+		}
+		m.mu.Unlock()
+		m.wg.Done()
+		if err != nil || !removing {
+			m.notify()
+		}
+	}()
+	v := &r.record
+	if v.Repair {
+		// A root mismatch and a damaged baseline shared the same on-disk flag.
+		// Only this explicit settlement may use the original evidence again.
+		base, e := m.readBaseline(v)
+		if e != nil {
+			return e
+		}
+		if r.broken || v.Owner == "" || v.Identity.Path != v.Pair.LocalPath || !v.Root.Directory || v.Root.ID != v.Pair.CloudID ||
+			!cloudProof(&v.Root, &v.Snapshot.Root) || !equalStrings(v.Root.Ancestors, v.Snapshot.Root.Ancestors) {
+			return ErrRepair
+		}
+		m.mu.Lock()
+		v.Baseline = base
+		m.mu.Unlock()
+	}
+	proof := configProof(v.Pair.Config)
 	for _, op := range pending {
-		if op.Stage == "planned" && len(op.Children) == 0 {
-			continue
+		// Legacy done records have no config proof and authorize no new writes.
+		if op.ConfigVersion != proof && (op.Stage != done || op.ConfigVersion != "" || v.Repair) {
+			return ErrRepair
 		}
-		if backend == nil {
-			var err error
-			backend, _, err = m.roots(ctx, r.record.Pair.Config, r.record.Identity, r.record.Owner, new(r.record.Root))
-			if err != nil {
-				return err
-			}
-		}
-		if err := m.execute(ctx, r, backend, op); err != nil {
+	}
+	backend, _, err := m.roots(ctx, v.Pair.Config, v.Identity, v.Owner, &v.Root)
+	if err != nil {
+		return err
+	}
+	for _, op := range pending {
+		if err = m.runOperation(ctx, r, backend, op, true); err != nil {
 			return err
 		}
 	}
-	return nil
+	if v.Repair && !removing {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if err = m.dispatchLocked(ctx, r); err != nil {
+			return err
+		}
+		v.Repair = false
+		v.Pair.State, v.Pair.Error = "idle", ""
+		if err = m.saveLocked(); err != nil {
+			v.Repair = true
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 func (m *Manager) releaseStage(ctx context.Context, r *runtimePair) error {
@@ -157,16 +240,11 @@ func (m *Manager) releaseStage(ctx context.Context, r *runtimePair) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// Any started rename has already settled. A planned operation owns
+		// no staged original and cannot authorize moving an unexpected file.
 		if o.Action == "rename" && o.Direction == "download" {
-			temp := filepath.Join(stage, o.ID+".rename")
-			if _, err := os.Lstat(temp); err == nil {
-				original, err := syncfs.ValidateRelative(r.record.Identity, o.From)
-				if err != nil {
-					return err
-				}
-				if err = syncfs.RenameNoReplace(temp, original); err != nil {
-					return err
-				}
+			if _, err := os.Lstat(filepath.Join(stage, o.ID+".rename")); err == nil {
+				return ErrUnknown
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
@@ -193,6 +271,10 @@ func (m *Manager) releaseStage(ctx context.Context, r *runtimePair) error {
 			return err
 		}
 	}
+	return releaseEmptyStage(stage)
+}
+
+func releaseEmptyStage(stage string) error {
 	entries, err := os.ReadDir(stage)
 	if err != nil {
 		return err

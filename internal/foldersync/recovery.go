@@ -21,14 +21,14 @@ func (m *Manager) validatePending(ctx context.Context, r *runtimePair, b Backend
 		return err
 	}
 	for _, o := range r.record.Operations {
-		if o.Action != "trash" || o.Stage != "planned" {
+		if o.Action != "trash" || o.Stage != planned {
 			continue
 		}
 		if !same(nodeAt(s.Local, o.Path), o.Local) || !cloudProof(nodeAt(s.Cloud, o.Path), o.Cloud) {
 			m.mu.Lock()
 			kept := r.record.Operations[:0]
 			for _, pending := range r.record.Operations {
-				if pending.Stage != "planned" {
+				if pending.started() {
 					kept = append(kept, pending)
 				}
 			}

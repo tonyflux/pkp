@@ -47,8 +47,9 @@ type Entry struct {
 }
 
 type Skipped struct {
-	Path   string `json:"path"`
-	Reason string `json:"reason"`
+	Path     string `json:"path"`
+	Reason   string `json:"reason"`
+	Metadata bool   `json:"metadata,omitempty"`
 }
 
 var (
@@ -403,10 +404,20 @@ func EnsureStage(root Identity, pairID string) (string, error) {
 	return path, nil
 }
 
+// SystemMetadata identifies ignored directory metadata, not temporary user
+// files or reserved system folders. Callers must also check the file type.
+func SystemMetadata(name string) bool {
+	switch strings.ToLower(name) {
+	case ".ds_store", "thumbs.db", "desktop.ini":
+		return true
+	}
+	return false
+}
+
 func excluded(name string) bool {
 	lower := strings.ToLower(name)
 	switch lower {
-	case ".ds_store", "thumbs.db", "desktop.ini", ".spotlight-v100", ".trashes", ".fseventsd", "$recycle.bin", "system volume information":
+	case ".spotlight-v100", ".trashes", ".fseventsd", "$recycle.bin", "system volume information":
 		return true
 	}
 	return strings.HasPrefix(name, "~$") || strings.HasSuffix(lower, ".crdownload") || strings.HasSuffix(lower, ".download") || strings.HasSuffix(lower, ".part") || strings.HasSuffix(lower, ".partial") || strings.HasSuffix(lower, ".swp") || strings.HasSuffix(lower, ".swo") || strings.HasSuffix(name, "~")
@@ -686,25 +697,25 @@ func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, 
 				continue
 			}
 			if childInfo.Mode()&os.ModeSymlink != 0 || isReparse(childInfo) {
-				skipped = append(skipped, Skipped{sub, i18n.T("符号链接不会参与同步")})
+				skipped = append(skipped, Skipped{Path: sub, Reason: i18n.T("符号链接不会参与同步")})
 				continue
 			}
-			if excluded(name) {
-				skipped = append(skipped, Skipped{sub, i18n.T("临时文件或系统文件")})
+			if metadata := SystemMetadata(name); metadata || excluded(name) {
+				skipped = append(skipped, Skipped{Path: sub, Reason: i18n.T("临时文件或系统文件"), Metadata: metadata && childInfo.Mode().IsRegular()})
 				continue
 			}
 			if err := NameError(name, runtime.GOOS); err != nil {
-				skipped = append(skipped, Skipped{sub, err.Error()})
+				skipped = append(skipped, Skipped{Path: sub, Reason: err.Error()})
 				continue
 			}
 			key := CollisionKey(name, root)
 			if other, ok := keys[key]; ok && other != sub {
-				skipped = append(skipped, Skipped{other, ErrCollision.Error()}, Skipped{sub, ErrCollision.Error()})
+				skipped = append(skipped, Skipped{Path: other, Reason: ErrCollision.Error()}, Skipped{Path: sub, Reason: ErrCollision.Error()})
 			} else {
 				keys[key] = sub
 			}
 			if !childInfo.IsDir() && !childInfo.Mode().IsRegular() {
-				skipped = append(skipped, Skipped{sub, i18n.T("不支持同步此特殊文件")})
+				skipped = append(skipped, Skipped{Path: sub, Reason: i18n.T("不支持同步此特殊文件")})
 				continue
 			}
 			volume, _, err := platformFile(childInfo, path)

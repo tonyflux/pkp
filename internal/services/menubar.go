@@ -39,6 +39,9 @@ const EventMenuBarState = "menubar:state"
 // stay behind the lock gate until that page asks for them.
 const EventMenuBarOpen = "menubar:open"
 
+// EventMenuBarWithdraw dismisses only the prompt for the withdrawn delivery.
+const EventMenuBarWithdraw = "menubar:withdraw"
+
 const (
 	menuBarURL = "/?window=menubar"
 	// The panel is this wide (about 340) and as tall as its page
@@ -116,8 +119,18 @@ type MenuBarOpen struct {
 
 type menuRequest struct {
 	MenuBarOpen
-	done chan bool // viewer handoffs only; never wait on the UI thread
+	done     chan bool // viewer handoffs only; never wait on the UI thread
+	deadline *time.Timer
+	switched bool
 }
+
+type mainVisibility uint8
+
+const (
+	mainHidden mainVisibility = iota
+	mainShown
+	mainLeavingFullscreen
+)
 
 // cloudRead is the last read of every signed-in account's moving cloud
 // tasks. read is false until one finished; failed when an account's could
@@ -150,11 +163,10 @@ type MenuBarService struct {
 
 	dirty chan struct{}
 
-	// mainShown and exitFull belong to the UI thread. hidden is the requested
-	// state: a full-screen window stays visible until its transition ends.
-	mainShown, exitFull bool
-	hidden              atomic.Bool
-	trayHost            atomic.Bool
+	// Only the UI thread observes native visibility; hidden is the requested state.
+	visibility mainVisibility
+	hidden     atomic.Bool
+	trayHost   atomic.Bool
 	// shown: the panel is up.
 	shown atomic.Bool
 	// reading: a cloud read is under way.
@@ -164,13 +176,13 @@ type MenuBarService struct {
 	asking   atomic.Bool
 
 	mu sync.Mutex
-	// A second instance can arrive even before Attach. Native readiness and
-	// the main page's ability to navigate are separate milestones.
-	mainReady, panelReady, loading bool
-	focusMain, wantPanel           bool
-	panelHeight                    int
-	delivery                       uint
-	pendingOpen                    []*menuRequest
+	// Requested panel geometry and visibility, including requests before Attach.
+	panelReady, wantPanel bool
+	panelHeight           int
+	// Only the most recently served main document can claim a delivery.
+	page, delivery       uint
+	mainReady, focusMain bool
+	pendingOpen          []*menuRequest
 	// unsaved is what the main window's page has typed and not submitted,
 	// in its words; "" for nothing.
 	unsaved string
@@ -215,7 +227,6 @@ func (m *MenuBarService) Attach(app *application.App, main *application.WebviewW
 	m.main = main
 	m.drive.menu = m
 	app.OnShutdown(func() { m.quitting.Store(true) })
-	main.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) { m.mainRuntimeReady() })
 
 	main.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if m.quitting.Load() {
@@ -229,7 +240,6 @@ func (m *MenuBarService) Attach(app *application.App, main *application.WebviewW
 			m.syncWindows()
 		}
 	}
-	main.OnWindowEvent(events.Mac.WindowDidExitFullScreen, hideAfterFullscreen)
 	main.OnWindowEvent(events.Common.WindowUnFullscreen, hideAfterFullscreen)
 	// The Dock icon, or opening PKP again (Finder, Launchpad): the window
 	// comes back as it was. A hook, cancelling the event: Wails' own
@@ -497,42 +507,46 @@ func (m *MenuBarService) readInbox() {
 
 /* ---------------- window lifecycle ---------------- */
 
-// MainWindowPlaced completes the first frame restore, after WindowRuntimeReady.
+// MainPageLoading invalidates acknowledgement IDs without discarding destinations.
 //
 //wails:ignore
-func (m *MenuBarService) MainWindowPlaced() {
+func (m *MenuBarService) MainPageLoading(page uint) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if page <= m.page {
+		return
+	}
+	m.page, m.mainReady, m.unsaved = page, false, ""
+	if len(m.pendingOpen) > 0 {
+		m.pendingOpen[0].ID = 0
+	}
+}
+
+// MainWindowReady runs on the UI thread after mount and initial placement.
+//
+//wails:ignore
+func (m *MenuBarService) MainWindowReady(page uint) {
+	m.mu.Lock()
+	if page == 0 || page != m.page || m.mainReady || m.quitting.Load() {
+		m.mu.Unlock()
+		return
+	}
+	m.mainReady = true
+	m.mu.Unlock()
+	m.crashes.Window("main", "ready", false)
 	if m.lock != nil && m.lock.Locked() {
 		m.lock.shieldAll(true)
 	}
-	m.mu.Lock()
-	m.mainReady = true
-	m.mu.Unlock()
 	m.syncWindows()
 }
 
-// PageLoading is called before serving a new document, including automatic
-// WebView2 recovery. Native placement survives a reload, delivery IDs do not.
+// PanelLoading suspends native operations while the tray document reloads.
 //
 //wails:ignore
-func (m *MenuBarService) PageLoading(name string) {
+func (m *MenuBarService) PanelLoading() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	switch name {
-	case "main":
-		m.loading = true
-		if len(m.pendingOpen) != 0 {
-			m.pendingOpen[0].ID = 0
-		}
-	case "menubar":
-		m.panelReady = false
-	}
-}
-
-func (m *MenuBarService) mainRuntimeReady() {
-	m.mu.Lock()
-	m.loading = false
+	m.panelReady = false
 	m.mu.Unlock()
-	m.syncWindows()
 }
 
 func (m *MenuBarService) panelWindowReady() {
@@ -562,7 +576,7 @@ func (m *MenuBarService) applyWindows() {
 	if panelReady {
 		m.panelHeight = 0
 	}
-	ready, hidden, focus := m.mainReady && !m.loading, m.hidden.Load(), m.focusMain
+	ready, hidden, focus := m.mainReady, m.hidden.Load(), m.focusMain
 	wake := len(m.pendingOpen) != 0
 	if ready {
 		m.focusMain = false
@@ -581,21 +595,21 @@ func (m *MenuBarService) applyWindows() {
 		return
 	}
 	if hidden {
-		if m.mainShown {
-			if !m.main.IsFullscreen() {
-				m.mainShown, m.exitFull = false, false
-				m.crashes.Window("main", "hide", false)
-				m.main.Hide()
-			} else if !m.exitFull {
-				m.exitFull = true
-				m.main.UnFullscreen()
-			}
+		if m.visibility == mainHidden {
+			return
+		}
+		if !m.main.IsFullscreen() {
+			m.visibility = mainHidden
+			m.crashes.Window("main", "hide", false)
+			m.main.Hide()
+		} else if m.visibility == mainShown {
+			m.visibility = mainLeavingFullscreen
+			m.main.UnFullscreen()
 		}
 		return
 	}
-	m.exitFull = false
-	if !m.mainShown || focus {
-		m.mainShown = true
+	if m.visibility != mainShown || focus {
+		m.visibility = mainShown
 		if focus && m.main.IsMinimised() {
 			m.main.UnMinimise()
 		}
@@ -733,13 +747,13 @@ func (m *MenuBarService) mainCaller(ctx context.Context) bool {
 
 // NextOpen returns the pending destination without consuming it. The page
 // pulls after bootstrap as well as on wake, so a missing listener loses nothing.
-func (m *MenuBarService) NextOpen(ctx context.Context) *MenuBarOpen {
+func (m *MenuBarService) NextOpen(ctx context.Context, page uint) *MenuBarOpen {
 	if !m.mainCaller(ctx) {
 		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.mainReady || m.loading || m.hidden.Load() || len(m.pendingOpen) == 0 {
+	if !m.mainReady || page != m.page || m.hidden.Load() || len(m.pendingOpen) == 0 {
 		return nil
 	}
 	req := m.pendingOpen[0]
@@ -751,29 +765,71 @@ func (m *MenuBarService) NextOpen(ctx context.Context) *MenuBarOpen {
 	return &open
 }
 
-// OpenPending rechecks a delivery after waiting for the account switch prompt.
+func (m *MenuBarService) pendingLocked(id uint) bool {
+	return id != 0 && len(m.pendingOpen) != 0 && m.pendingOpen[0].ID == id
+}
+
+// OpenPending rechecks a delivery after waiting for a user decision.
 func (m *MenuBarService) OpenPending(ctx context.Context, id uint) bool {
-	if !m.mainCaller(ctx) || id == 0 {
+	if !m.mainCaller(ctx) {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return len(m.pendingOpen) != 0 && m.pendingOpen[0].ID == id
+	return m.pendingLocked(id)
+}
+
+// SwitchViewerAccount checks the original viewer at the point of the switch.
+// A prompt, App Lock or an earlier account operation can outlive its delivery.
+func (m *MenuBarService) SwitchViewerAccount(ctx context.Context, id uint) *DriveStatus {
+	if !m.mainCaller(ctx) {
+		return nil
+	}
+	d := m.drive
+	d.signInCommitMu.Lock()
+	defer d.signInCommitMu.Unlock()
+	// Match ReturnViewerToMain's viewerMu -> menu.mu order. No I/O under either.
+	d.mu.Lock()
+	d.viewerMu.Lock()
+	m.mu.Lock()
+	var target *accountSession
+	if m.pendingLocked(id) && ctx.Err() == nil && !m.quitting.Load() && !d.shuttingDown() && (m.lock == nil || !m.lock.Locked()) {
+		pending := m.pendingOpen[0]
+		if req := pending.Viewer; req != nil && !pending.switched {
+			view, ok := d.viewerWindows[req.State.WindowID]
+			// A committed switch gets its own acknowledgement window. A dead
+			// renderer must not hold either the viewer or the menu queue forever.
+			if ok && view.returning && !view.expired() && d.byKeyLocked(req.Account) == view.account && pending.deadline.Stop() {
+				pending.switched = true
+				pending.deadline.Reset(viewerAckWait)
+				target = view.account
+				d.current = target
+			}
+		}
+	}
+	m.mu.Unlock()
+	d.viewerMu.Unlock()
+	d.mu.Unlock()
+	if target == nil {
+		return nil
+	}
+	return new(d.switchedAccount(target))
 }
 
 // FinishOpen commits only the current page's delivery. A rejected viewer
 // handoff leaves the detached window open and available for another attempt.
 func (m *MenuBarService) FinishOpen(ctx context.Context, id uint, restored bool) error {
-	if !m.mainCaller(ctx) || id == 0 {
+	if !m.mainCaller(ctx) {
 		return context.Canceled
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.pendingOpen) == 0 || m.pendingOpen[0].ID != id {
+	if !m.pendingLocked(id) {
 		return context.Canceled
 	}
 	req := m.pendingOpen[0]
-	m.pendingOpen = slices.Delete(m.pendingOpen, 0, 1)
+	m.pendingOpen[0] = nil
+	m.pendingOpen = m.pendingOpen[1:]
 	if req.done != nil {
 		req.done <- restored
 	}
@@ -790,6 +846,7 @@ func (m *MenuBarService) cancelReturn(id uint, pending *menuRequest) bool {
 			req.done <- false
 			m.mu.Unlock()
 			if i == 0 {
+				m.withdraw(req.ID)
 				m.syncWindows()
 			}
 			return true
@@ -797,6 +854,12 @@ func (m *MenuBarService) cancelReturn(id uint, pending *menuRequest) bool {
 	}
 	m.mu.Unlock()
 	return false
+}
+
+func (m *MenuBarService) withdraw(id uint) {
+	if id != 0 && !m.quitting.Load() {
+		m.main.EmitEvent(EventMenuBarWithdraw, id)
+	}
 }
 
 // Quit is the panel's Quit PKP: the same quit as ⌘Q, question included.
@@ -850,9 +913,14 @@ func (m *MenuBarService) approveQuit() bool {
 
 // SetUnsaved is told by the main window's page what it has typed and not
 // submitted, in its words ("cloud-added link"), "" for nothing: quitting loses it.
-func (m *MenuBarService) SetUnsaved(what string) {
+func (m *MenuBarService) SetUnsaved(ctx context.Context, page uint, what string) {
+	if !m.mainCaller(ctx) {
+		return
+	}
 	m.mu.Lock()
-	m.unsaved = what
+	if page == m.page {
+		m.unsaved = what
+	}
 	m.mu.Unlock()
 }
 
@@ -875,6 +943,10 @@ func (m *MenuBarService) closeMain() {
 	m.mu.Lock()
 	m.hidden.Store(true)
 	m.focusMain = false
+	var withdrawn uint
+	if len(m.pendingOpen) != 0 {
+		withdrawn = m.pendingOpen[0].ID
+	}
 	for _, req := range m.pendingOpen {
 		if req.done != nil {
 			req.done <- false
@@ -882,6 +954,7 @@ func (m *MenuBarService) closeMain() {
 	}
 	m.pendingOpen = nil
 	m.mu.Unlock()
+	m.withdraw(withdrawn)
 	m.syncWindows()
 	go m.quiet()
 	m.mark()
@@ -940,7 +1013,7 @@ func (m *MenuBarService) ShouldQuit() bool {
 
 func (m *MenuBarService) ask(question string) {
 	menubar.Activate()
-	dialog := m.app.Dialog.Question().SetTitle(i18n.T("退出 PKP？")).SetMessage(question)
+	dialog := m.app.Dialog.Question().SetTitle(i18n.T("退出 PKP？")).SetMessage(question + i18n.T("仍要退出 PKP 吗？"))
 	stayLabel, quitLabel := i18n.T("继续运行"), i18n.T("退出 PKP")
 	if runtime.GOOS == "windows" {
 		// Wails maps MessageBox's localized Yes/No result back to these keys.
@@ -1194,9 +1267,5 @@ func quitQuestion(uploads []UploadTask, downloads []DownloadTask, unsaved string
 	if unsaved != "" {
 		b.WriteString(i18n.F("%s还没提交，退出的话不会保留。", unsaved))
 	}
-	if b.Len() == 0 {
-		return ""
-	}
-	b.WriteString(i18n.T("仅需收起窗口时，点击「继续运行」即可。"))
 	return b.String()
 }

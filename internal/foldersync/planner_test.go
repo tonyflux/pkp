@@ -143,6 +143,17 @@ func TestRenameRequiresUniqueIdentityAndContent(t *testing.T) {
 		}
 	}
 }
+func TestRenameDoesNotMoveOrDeleteSameContentReplacement(t *testing.T) {
+	b := tracked(file("old", "id", "a"))
+	moved, replacement := *b.Cloud, *b.Local
+	moved.Name, moved.Path = "new", "new"
+	replacement.ID = "different"
+	p := testPlan(Bidirectional, map[string]Node{"old": replacement}, map[string]Node{"new": moved}, map[string]baseline{"old": b}, true)
+	if len(p.operations) != 0 || p.preview.Conflicts == 0 {
+		t.Fatalf("replacement treated as the original target: %+v", p.preview)
+	}
+}
+
 func TestCollisionAndSkippedSymlinkBlockDependentDeletion(t *testing.T) {
 	b := tracked(file("x", "id", "a"))
 	s := &snapshot{Local: map[string]Node{}, Cloud: map[string]Node{"x": *b.Cloud}, Skipped: []syncfs.Skipped{{Path: "x", Reason: "symlink"}}, Complete: true}

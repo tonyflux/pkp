@@ -44,6 +44,10 @@ func (f *fakeBackend) EnsureFolder(_ context.Context, parentID, name string) (*d
 
 func (f *fakeBackend) Trash(context.Context, []string) error { return nil }
 
+func (*fakeBackend) GetFile(context.Context, string, drive.GetFileParams) (*drive.File, error) {
+	return nil, errors.New("unexpected file lookup")
+}
+
 // Two files in the same subtree must share one server folder chain, created
 // once per level and passed down as the parent of the next.
 func TestQueueCreatesFolderTreeOnce(t *testing.T) {
@@ -98,6 +102,8 @@ func TestQueueRejectsWorkDuringAndAfterClose(t *testing.T) {
 		})
 		q.Open(journal, quietLog)
 		q.SetResumable(true)
+		restored := kept
+		restored.Revision = listed(q, kept.ID).Revision
 		checkpoint := filepath.Join(q.checkpoints, kept.ID)
 		if err := os.MkdirAll(checkpoint, 0o700); err != nil {
 			t.Fatal(err)
@@ -136,7 +142,7 @@ func TestQueueRejectsWorkDuringAndAfterClose(t *testing.T) {
 			if _, err := q.Send(t.Context(), req, nil); !errors.Is(err, context.Canceled) {
 				t.Errorf("direct send = %v", err)
 			}
-			if got := q.List(); len(got) != 2 || got[0] != kept || got[1].ID != active.ID || got[1].State != StateInterrupted {
+			if got := q.List(); len(got) != 2 || got[0] != restored || got[1].ID != active.ID || got[1].State != StateInterrupted {
 				t.Errorf("interrupted uploads changed: %+v", got)
 			}
 		}
@@ -155,20 +161,23 @@ func TestQueueRejectsWorkDuringAndAfterClose(t *testing.T) {
 	})
 }
 
-// A retry already owns a slot when it starts resolving its destination. Let
-// that call return an ordinary backend error only after the queue has stopped.
-type lateFolderBackend struct {
+// Hold the retry's first cloud read until the queue stops. Cleanup uses its
+// own context so a cancelled read doesn't preclude a fresh verification.
+type lateReadBackend struct {
 	slotBackend
 	release chan struct{}
 	trash   chan struct{}
 }
 
-func (b *lateFolderBackend) EnsureFolder(context.Context, string, string) (*drive.File, error) {
-	<-b.release
-	return nil, errors.New("folder service unavailable")
+func (b *lateReadBackend) GetFile(ctx context.Context, id string, params drive.GetFileParams) (*drive.File, error) {
+	if _, cleanup := ctx.Deadline(); !cleanup {
+		<-b.release
+		return nil, errors.New("file service unavailable")
+	}
+	return b.slotBackend.GetFile(ctx, id, params)
 }
 
-func (b *lateFolderBackend) Trash(ctx context.Context, ids []string) error {
+func (b *lateReadBackend) Trash(ctx context.Context, ids []string) error {
 	if b.trash != nil {
 		<-b.trash
 	}
@@ -203,10 +212,15 @@ func TestQueueStopCauseOnClose(t *testing.T) {
 					t.Fatal(err)
 				}
 				kept := Task{ID: "u1", Path: path, Name: "source", Dir: "folder", Size: 4, State: StateInterrupted}
-				if err := writeJournal(journal, 1, []record{{Task: kept, Resume: &resumeState{FileID: "placeholder", Size: 4}}}); err != nil {
+				info, err := os.Stat(path)
+				if err != nil {
 					t.Fatal(err)
 				}
-				backend := &lateFolderBackend{release: make(chan struct{})}
+				if err := writeJournal(journal, 1, []record{{Task: kept, Resume: &resumeState{FileID: "placeholder", ParentID: "folder-id", Size: 4, ModTime: info.ModTime()}}}); err != nil {
+					t.Fatal(err)
+				}
+				backend := &lateReadBackend{release: make(chan struct{})}
+				backend.files = map[string]drive.File{"placeholder": {ID: "placeholder", Kind: drive.KindFile, Name: "source", Size: 4, ParentID: "folder-id", Phase: drive.PhasePending}}
 				if tc.name == "remove during cancel cleanup" {
 					backend.trash = make(chan struct{})
 				}
@@ -252,14 +266,10 @@ func TestQueueStopCauseOnClose(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				replaced := tc.late && tc.want == StateCancelled
 				if tc.late {
 					<-closed // the final journal write precedes the backend's reply
-					if replaced {
-						// Another session has retried the cancelled job under the same ID.
-						if err := os.Mkdir(checkpoint, 0o700); err != nil {
-							t.Fatalf("old checkpoint survived handoff: %v", err)
-						}
+					if err := os.WriteFile(filepath.Join(checkpoint, "successor"), []byte("new"), 0o600); err != nil {
+						t.Fatal(err)
 					}
 				}
 				close(release)
@@ -273,7 +283,7 @@ func TestQueueStopCauseOnClose(t *testing.T) {
 				if !tc.queued {
 					wantEvents = append(wantEvents, StateUploading)
 				}
-				if tc.want != "" {
+				if tc.want != "" && !tc.late {
 					wantEvents = append(wantEvents, tc.want)
 				}
 				if !slices.Equal(events, wantEvents) {
@@ -283,13 +293,13 @@ func TestQueueStopCauseOnClose(t *testing.T) {
 				_, statErr := os.Stat(checkpoint)
 				keep := tc.want == StateInterrupted
 				wantTrash := []string{"placeholder"}
-				if keep {
-					wantTrash = nil
+				if keep || tc.late {
+					wantTrash = nil // only the successor can clean a handed-off slot
 				}
 				if created != 0 || !slices.Equal(trashed, wantTrash) {
 					t.Errorf("created=%d trash=%v, want no new slots and trash=%v", created, trashed, wantTrash)
 				}
-				if keep || replaced {
+				if keep || tc.late {
 					if statErr != nil {
 						t.Errorf("lost checkpoint: %v", statErr)
 					}
@@ -301,6 +311,28 @@ func TestQueueStopCauseOnClose(t *testing.T) {
 					t.Fatalf("journal: seq=%d err=%v", seq, err)
 				}
 				jobs := q.List()
+				if tc.late {
+					if _, err := os.Stat(filepath.Join(checkpoint, "successor")); err != nil {
+						t.Fatalf("late worker touched successor checkpoint: %v", err)
+					}
+					if len(rs) != 1 || rs[0].Resume == nil || rs[0].Resume.FileID != "placeholder" || rs[0].Resumable != keep {
+						t.Fatalf("handoff lost upload slot: %+v", rs)
+					}
+					if !keep {
+						if rs[0].State != StateCancelled || !rs[0].Cleanup.stopped() {
+							t.Fatalf("handoff lost cleanup intent: %+v", rs)
+						}
+						next := New(backend, 1, nil)
+						next.Open(journal, quietLog)
+						next.RecoverCleanup()
+						next.running.Wait()
+						next.Close()
+						if _, trash := backend.state(); !slices.Equal(trash, []string{"placeholder"}) || listed(next, kept.ID).State != tc.want {
+							t.Fatalf("recovered cleanup: trash=%v jobs=%v", trash, next.List())
+						}
+						return
+					}
+				}
 				if tc.want == "" {
 					if len(rs) != 0 || len(jobs) != 0 {
 						t.Errorf("removed upload reappeared: records=%d jobs=%v", len(rs), jobs)
@@ -564,6 +596,10 @@ func (*gateBackend) EnsureFolder(context.Context, string, string) (*drive.File, 
 
 func (*gateBackend) Trash(context.Context, []string) error { return nil }
 
+func (*gateBackend) GetFile(context.Context, string, drive.GetFileParams) (*drive.File, error) {
+	return nil, errors.New("unexpected file lookup")
+}
+
 // The concurrent uploads setting: raising it starts waiting files at once, lowering it
 // lets moving files finish and holds the rest, and files start in the order
 // they were queued whatever the limit.
@@ -625,6 +661,9 @@ func (b ossBackend) CreateUpload(context.Context, drive.UploadParams) (*drive.Up
 	}}, nil
 }
 func (ossBackend) Trash(context.Context, []string) error { return nil }
+func (ossBackend) GetFile(context.Context, string, drive.GetFileParams) (*drive.File, error) {
+	return nil, errors.New("unexpected file lookup")
+}
 func (ossBackend) EnsureFolder(context.Context, string, string) (*drive.File, error) {
 	return nil, errors.New("unexpected folder create")
 }

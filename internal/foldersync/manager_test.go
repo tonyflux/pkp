@@ -51,7 +51,13 @@ func (b *memoryCloud) Mkdir(_ context.Context, parent, name, id string) (Node, e
 	b.nodes[id] = n
 	return n, nil
 }
-func (b *memoryCloud) Upload(_ context.Context, r UploadRequest, _ func(int64, int64)) (Node, error) {
+func (b *memoryCloud) RecoverUpload(UploadRequest) error { return ErrUnknown }
+func (b *memoryCloud) Upload(ctx context.Context, r UploadRequest, _ func(int64, int64)) (Node, error) {
+	if r.FileID == "" {
+		if err := r.BeforeCreate(ctx); err != nil {
+			return Node{}, err
+		}
+	}
 	b.writes++
 	if b.loseUpload {
 		return Node{}, ErrUnknown
@@ -555,7 +561,7 @@ func TestRemovalRetryRefusesDirtyOperationEvidence(t *testing.T) {
 	}
 	restore()
 	// An already dispatched operation reported completion after the failed write.
-	err := m.journal(r, r.record.Operations[0], "done")
+	err := m.journal(t.Context(), r, r.record.Operations[0], "done")
 	if err == nil {
 		t.Fatal("ordinary save bypassed the write failure")
 	}

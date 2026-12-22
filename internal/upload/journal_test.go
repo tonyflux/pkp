@@ -40,6 +40,10 @@ func (restartBackend) EnsureFolder(context.Context, string, string) (*drive.File
 
 func (restartBackend) Trash(context.Context, []string) error { return nil }
 
+func (restartBackend) GetFile(context.Context, string, drive.GetFileParams) (*drive.File, error) {
+	return nil, errors.New("unexpected file lookup")
+}
+
 func TestJournalSurvivesRestart(t *testing.T) {
 	oss := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)

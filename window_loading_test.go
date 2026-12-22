@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -14,6 +15,8 @@ type diagnosticWindow struct {
 	application.Window
 	hooks map[events.WindowEventType]func(*application.WindowEvent)
 }
+
+func (w diagnosticWindow) Name() string { return "menubar" }
 
 func (w diagnosticWindow) RegisterHook(event events.WindowEventType, f func(*application.WindowEvent)) func() {
 	w.hooks[event] = f
@@ -44,15 +47,34 @@ func TestWindowLoadingDiagnostics(t *testing.T) {
 
 func TestWindowPageReloadPrecedesScriptExecution(t *testing.T) {
 	var sequence []string
+	var page uint = 9
+	playerPage := 0
+	const html = `<html data-pkp-page="0"><script></script></html>`
 	h := pageAssets(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sequence = append(sequence, "serve")
+		if r.Header.Get("If-None-Match") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"static"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(html)))
 		w.WriteHeader(http.StatusOK)
-	}), func(name string) { sequence = append(sequence, name) })
+		_, _ = w.Write([]byte(html[:18])) // marker split across writes
+		_, _ = w.Write([]byte(html[18:]))
+	}), func(name string) uint {
+		sequence = append(sequence, name)
+		if name != "main" {
+			return 0
+		}
+		page++
+		return page
+	})
 	for _, tc := range []struct {
 		name, path, dest string
 		reset            bool
 	}{
-		{"main", "/", "document", true}, {"main", "/index.html", "", true},
+		{"main", "/", "document", true}, {"player", "/?window=player", "document", true},
+		{"main", "/index.html", "", true}, {"player", "/?window=player", "", true},
 		{"edgedock", "/?window=edgedock", "document", true}, {"viewer-42", "/?window=viewer", "", true},
 		{"main", "/", "iframe", false}, {"main", "/", "empty", false},
 		{"main", "/assets/app.js", "script", false}, {"", "/", "document", false},
@@ -61,8 +83,21 @@ func TestWindowPageReloadPrecedesScriptExecution(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		r.Header.Set("x-wails-window-name", tc.name)
 		r.Header.Set("Sec-Fetch-Dest", tc.dest)
+		wantHTML := html
+		if tc.reset && (tc.name == "main" || tc.name == "player") {
+			r.Header.Set("If-None-Match", `"static"`)
+			generation := int(page + 1)
+			if tc.name == "player" {
+				playerPage++
+				generation = playerPage
+			}
+			wantHTML = `<html data-pkp-page="` + strconv.Itoa(generation) + `"><script></script></html>`
+		}
 		response := httptest.NewRecorder()
 		h.ServeHTTP(response, r)
+		if response.Code != 200 || response.Body.String() != wantHTML || response.Result().ContentLength != int64(len(wantHTML)) {
+			t.Fatalf("%+v: status=%d body=%q size=%d", tc, response.Code, response.Body.String(), response.Result().ContentLength)
+		}
 		want := []string{"serve"}
 		if tc.reset {
 			want = []string{tc.name, "serve"}

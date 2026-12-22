@@ -42,8 +42,8 @@ export function Fit(height: number): $CancellablePromise<void> {
  * NextOpen returns the pending destination without consuming it. The page
  * pulls after bootstrap as well as on wake, so a missing listener loses nothing.
  */
-export function NextOpen(): $CancellablePromise<$models.MenuBarOpen | null> {
-    return $Call.ByID(3229326060);
+export function NextOpen(page: number): $CancellablePromise<$models.MenuBarOpen | null> {
+    return $Call.ByID(3229326060, page);
 }
 
 /**
@@ -58,7 +58,7 @@ export function Open(target: string, source: string, key: string): $CancellableP
 }
 
 /**
- * OpenPending rechecks a delivery after waiting for the account switch prompt.
+ * OpenPending rechecks a delivery after waiting for a user decision.
  */
 export function OpenPending(id: number): $CancellablePromise<boolean> {
     return $Call.ByID(1266961508, id);
@@ -75,8 +75,8 @@ export function Quit(): $CancellablePromise<void> {
  * SetUnsaved is told by the main window's page what it has typed and not
  * submitted, in its words ("cloud-added link"), "" for nothing: quitting loses it.
  */
-export function SetUnsaved(what: string): $CancellablePromise<void> {
-    return $Call.ByID(3831909491, what);
+export function SetUnsaved(page: number, what: string): $CancellablePromise<void> {
+    return $Call.ByID(3831909491, page, what);
 }
 
 /**
@@ -84,4 +84,12 @@ export function SetUnsaved(what: string): $CancellablePromise<void> {
  */
 export function State(): $CancellablePromise<$models.MenuBarState> {
     return $Call.ByID(1067631186);
+}
+
+/**
+ * SwitchViewerAccount checks the original viewer at the point of the switch.
+ * A prompt, App Lock or an earlier account operation can outlive its delivery.
+ */
+export function SwitchViewerAccount(id: number): $CancellablePromise<$models.DriveStatus | null> {
+    return $Call.ByID(2475661346, id);
 }

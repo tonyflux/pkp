@@ -1,5 +1,5 @@
 import { createApp } from "vue";
-import { Events } from "@wailsio/runtime";
+import { System } from "@wailsio/runtime";
 import App from "./App.vue";
 import MenuBarWindow from "./MenuBarWindow.vue";
 import EdgeDockWindow from "./EdgeDockWindow.vue";
@@ -34,6 +34,5 @@ createApp(
           : App,
 ).mount("#app");
 
-if (!store.inEdgeDockWindow && !store.inMenuBarWindow && !store.inPlayerWindow && !store.inViewerWindow) {
-  void Events.Emit("main:mounted", null).catch((err) => console.warn("main: mount notification", err));
-}
+// Only the main page acknowledges initial placement through Wails' native channel.
+if (store.mainPage) System.invoke(`pkp:mounted:${store.mainPage}`);

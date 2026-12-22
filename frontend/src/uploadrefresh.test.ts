@@ -4,8 +4,13 @@ import type { DriveStatus, Entry, IndexProgress, UploadTask, ViewerReturnRequest
 
 const backend = vi.hoisted(() => ({
   listeners: new Map<string, (event: { data: unknown }) => void>(),
-  destinations: [] as { id: number; target: string; source: string; key: string }[],
+  destinations: [] as { id: number; target: string; source: string; key: string; viewer?: ViewerReturnRequest }[],
   finished: [] as number[],
+  decisions: [] as boolean[],
+  refuseRemoval: "",
+  onRemove: null as null | (() => void),
+  uploads: null as null | (() => Promise<{ revision: number; tasks: UploadTask[] }>),
+  stopped: [] as { account: string; ids: string[]; remove: boolean }[],
   rows: [] as unknown[],
   ready: true,
   unread: new Map<string, number[]>(),
@@ -39,15 +44,29 @@ const media = vi.hoisted(() => {
 vi.mock("@wailsio/runtime", () => ({
   Events: { On: (name: string, handler: (event: { data: unknown }) => void) => backend.listeners.set(name, handler), Emit: async () => false },
   Window: { Get: () => ({}) },
-  Browser: {}, Clipboard: {}, Dialogs: {},
+  Browser: {}, Clipboard: {}, Dialogs: { OpenFile: async () => ["/picked/file.txt"] },
 }));
 vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
   const service = new Proxy({}, { get: (_target, name) => async (...args: unknown[]) => {
     if (name === "Status") return { configured: false };
     if (name === "NextOpen") return backend.destinations[0] ?? null;
+    if (name === "OpenPending") return true;
+    if (name === "UploadSnapshot") return backend.uploads?.() ?? { revision: 0, tasks: [] };
+    if (name === "RemoveUpload" || (name === "StopUploads" && args[2])) backend.onRemove?.();
+    if (name === "StopUploads") {
+      const [account, ids, remove] = args as [string, string[], boolean];
+      backend.stopped.push({ account, ids, remove });
+      return ids.map(() => account === backend.refuseRemoval ? "cleanup pending" : "");
+    }
+    if (name === "UploadFiles") {
+      const queued = { id: "fast", state: "queued", account: args[0], name: "file.txt", parentId: args[2] };
+      backend.listeners.get("upload:state")!({ data: { ...queued, state: "done", fileId: "finished" } });
+      return { tasks: [queued] };
+    }
     if (name === "FinishOpen") {
       if (backend.destinations[0]?.id === args[0]) backend.destinations.shift();
       backend.finished.push(Number(args[0]));
+      backend.decisions.push(Boolean(args[1]));
       return null;
     }
     if (name === "IndexProgress") return { account: "a", ready: backend.ready, phase: "idle" };
@@ -100,11 +119,18 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
   return { DriveService: service, AppearanceService: service, EdgeDockService: service, MenuBarService: service, TelemetryService: service, ExternalOpenService: service };
 });
 
-import { bootstrap, closeViewer, collapsePlayer, drive, expandPlayer, filesPlace, loadIndexProgress, loadMore, localSearch, localSearchShown, openView, openViewer, player, recentUnread, reload, restoreViewer, select, ui, visibleFiles } from "./store";
+import {
+  accounts, bootstrap, closeViewer, cloudAdd, collapsePlayer, drive, expandPlayer, filesPlace,
+  loadIndexProgress, loadMore, localSearch, localSearchShown, openSavedSearch, openView, openViewer,
+  cancelUploads, loadUploads, pickAndUpload, player, recentUnread, reload, removeUpload, removeUploads, resolveSavedHistoryLeave, restoreViewer,
+  savedHistory, savedHistoryDirty, select, ui, visibleFiles,
+} from "./store";
+import { fromUpload } from "./transfers";
+import { dropAccountSavedSearches, loadSavedSearches, saveSearch } from "./savedsearches";
 import FloatingNav from "./components/FloatingNav.vue";
 
 const entry = (id: string) => ({ id, name: `${id}.txt`, parentId: "folder", category: "other" } as Entry);
-const task = (state: string, account = "a", id = "upload") => ({ id, account, state, name: `${id}.txt`, parentId: "folder" } as UploadTask);
+const task = (state: string, account = "a", id = "upload") => ({ id, account, state, name: `${id}.txt`, parentId: "folder", savedTo: "", error: "" } as UploadTask);
 const emit = (name: string, data: unknown) => backend.listeners.get(name)!({ data });
 const progress = (phase: string, account = "a") => emit("drive:index", { account, ready: true, phase } as IndexProgress);
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
@@ -124,6 +150,14 @@ afterAll(() => { window.matchMedia = media.original; });
 beforeEach(async () => {
   vi.useFakeTimers();
   backend.ready = true;
+  backend.destinations = [];
+  backend.finished = [];
+  backend.decisions = [];
+  backend.refuseRemoval = "";
+  backend.onRemove = null;
+  backend.uploads = null;
+  backend.stopped = [];
+  await loadUploads();
   backend.rows = [entry("existing")];
   backend.unread.clear();
   backend.acknowledged = [];
@@ -164,7 +198,78 @@ describe("desktop status navigation", () => {
     await settle();
     expect(ui.route).toBe("transfers");
     expect(backend.finished).toEqual([41]);
-    backend.finished = [];
+  });
+
+  it("holds later destinations until a saved search decision and its navigation finish", async () => {
+    loadSavedSearches("a");
+    openSavedSearch(saveSearch("a", "Videos", "Ocean", null, "all").id);
+    ui.query = "unsaved";
+    backend.destinations.push({ id: 51, target: "settings", source: "", key: "" });
+    emit("menubar:open", null);
+    await settle();
+    backend.destinations.push({ id: 52, target: "transfers", source: "", key: "" });
+    emit("menubar:open", null);
+    await settle();
+    expect(savedHistory.dialog?.kind).toBe("leave");
+    expect(backend.finished).toEqual([]);
+    await resolveSavedHistoryLeave("stay");
+    await settle();
+    expect(backend.finished).toEqual([51]);
+    expect(backend.decisions).toEqual([false]);
+    expect(ui.route).toBe("files");
+    expect(savedHistoryDirty.value).toBe(true);
+    expect(savedHistory.dialog?.kind).toBe("leave");
+    await resolveSavedHistoryLeave("discard");
+    await settle();
+    expect(ui.route).toBe("transfers");
+    expect(backend.finished).toEqual([51, 52]);
+    expect(backend.decisions).toEqual([false, true]);
+    dropAccountSavedSearches("a");
+  });
+
+  it("keeps a saved-search edit when a viewer return is withdrawn before discard", async () => {
+    loadSavedSearches("a");
+    openSavedSearch(saveSearch("a", "Videos", "Ocean", null, "all").id);
+    ui.query = "keep this edit";
+    backend.destinations.push({ id: 55, target: "viewer", source: "", key: "", viewer: { account: "b", state: { windowId: 15 } } as ViewerReturnRequest });
+    emit("menubar:open", null);
+    await settle();
+    expect(savedHistory.dialog?.kind).toBe("leave");
+    const decision = resolveSavedHistoryLeave("discard");
+    backend.destinations.shift();
+    emit("menubar:withdraw", 55);
+    await decision;
+    await settle();
+    expect(savedHistory.dialog).toBeNull();
+    expect(ui.query).toBe("keep this edit");
+    expect(savedHistoryDirty.value).toBe(true);
+    expect(drive.status?.accountId).toBe("a");
+    dropAccountSavedSearches("a");
+    await settle();
+  });
+
+  it("withdraws only the matching switch prompt and releases the next destination", async () => {
+    cloudAdd.draft = "keep editing";
+    backend.destinations.push({ id: 53, target: "viewer", source: "", key: "", viewer: { account: "b", state: { windowId: 15 } } as ViewerReturnRequest });
+    emit("menubar:open", null);
+    await settle();
+    const stale = accounts.dialog;
+    if (stale?.kind !== "leave") throw new Error("expected viewer confirmation");
+    emit("menubar:withdraw", 52);
+    expect(accounts.dialog).toBe(stale);
+    backend.destinations.shift();
+    backend.destinations.push({ id: 54, target: "settings", source: "", key: "" });
+    emit("menubar:withdraw", 53);
+    emit("menubar:open", null);
+    await settle();
+    expect(accounts.dialog).toBeNull();
+    expect(ui.route).toBe("settings");
+    expect(backend.decisions).toEqual([false, true]);
+    stale.resolve(true);
+    await settle();
+    expect(drive.status?.accountId).toBe("a");
+    expect(cloudAdd.draft).toBe("keep editing");
+    cloudAdd.draft = "";
   });
 
   it("recovers missed navigation in order after the page boots without a wake", async () => {
@@ -172,7 +277,6 @@ describe("desktop status navigation", () => {
     await bootstrap();
     await settle();
     expect(backend.finished).toEqual([42, 43]);
-    backend.finished = [];
   });
 });
 
@@ -354,6 +458,105 @@ it("keeps ordinary folder query reloads debounced and does not acknowledge recen
 });
 
 describe("upload completion refresh", () => {
+  it("does not roll back a fast completion when the picker reply arrives late", async () => {
+    await pickAndUpload("files");
+    expect(drive.uploads).toMatchObject([{ id: "fast", state: "done", fileId: "finished" }]);
+  });
+
+  it("keeps unconfirmed cleanup and routes later events by account after batch removal", async () => {
+    const a = task("cancelled", "a", "u1"), b = task("failed", "b", "u1"), another = task("queued", "a", "u2");
+    for (const item of [a, b, another]) emit("upload:state", item);
+    backend.refuseRemoval = "b";
+    await removeUploads([fromUpload(a), fromUpload(b)]);
+    emit("upload:state", { ...b, cleanupPending: true });
+    emit("upload:state", { ...another, state: "cancelled" });
+    expect(drive.uploads).toMatchObject([
+      { account: "b", id: "u1", cleanupPending: true },
+      { account: "a", id: "u2", state: "cancelled" },
+    ]);
+  });
+
+  it("does not roll back completions, reinsert removed rows or lose new events during an account-spanning refresh", async () => {
+    const a = { ...task("uploading", "a", "u1"), revision: 5 };
+    const b = { ...task("failed", "b", "u1"), revision: 6 };
+    const removed = { ...task("done", "a", "u2"), revision: 7 };
+    const wait = deferred();
+    backend.uploads = async () => { await wait.promise; return { revision: 7, tasks: [a, b, removed] }; };
+    const refresh = loadUploads();
+    emit("upload:state", { ...a, state: "done", revision: 9 });
+    emit("upload:state", { ...a, revision: 8 });
+    emit("upload:state", { ...task("queued", "b", "u3"), revision: 10 });
+    await removeUpload(removed);
+    wait.resolve();
+    await refresh;
+    emit("upload:state", removed);
+    expect(drive.uploads).toMatchObject([
+      { account: "a", id: "u1", state: "done" }, { account: "b", id: "u1", state: "failed" }, { account: "b", id: "u3", state: "queued" },
+    ]);
+  });
+
+  it("ignores an old list even when the new list is empty; accepts a later cleanup failure", async () => {
+    const wait = deferred();
+    const row = { ...task("cancelled", "a", "u4"), revision: 11 };
+    backend.uploads = async () => { await wait.promise; return { revision: 11, tasks: [row] }; };
+    const stale = loadUploads();
+    await removeUploads([fromUpload(row)]);
+    backend.uploads = async () => ({ revision: 12, tasks: [] });
+    await loadUploads();
+    wait.resolve();
+    await stale;
+    emit("upload:state", row);
+    expect(drive.uploads).toEqual([]);
+    emit("upload:state", { ...row, cleanupPending: true, state: "failed", revision: 13 });
+    expect(drive.uploads).toMatchObject([{ id: "u4", state: "failed", cleanupPending: true }]);
+  });
+
+  it.each([true, false])("keeps a worker's cleanup failure even before the removal reply (batch=%s)", async (batch) => {
+    const row = { ...task("uploading", "a", batch ? "u8" : "u9"), revision: 25 };
+    emit("upload:state", row);
+    expect(drive.uploads).toMatchObject([row]);
+    backend.onRemove = () => emit("upload:state", { ...row, state: "failed", cleanupPending: true, revision: 26 });
+    if (batch) await removeUploads([fromUpload(row)]);
+    else await removeUpload(row);
+    expect(drive.uploads).toMatchObject([{ id: row.id, state: "failed", cleanupPending: true }]);
+    backend.onRemove = null;
+    await removeUpload(drive.uploads[0]);
+    expect(drive.uploads).toEqual([]);
+  });
+
+  it("keeps a cleanup failure first seen in a snapshot that overtakes its event", async () => {
+    const row = { ...task("uploading", "a", "u10"), revision: 31 };
+    const failed = { ...row, state: "failed", cleanupPending: true, revision: 32 };
+    emit("upload:state", row);
+    const wait = deferred();
+    backend.uploads = async () => { await wait.promise; return { revision: 32, tasks: [failed] }; };
+    const refresh = loadUploads();
+    await removeUpload(row);
+    expect(drive.uploads).toEqual([]);
+    wait.resolve();
+    await refresh;
+    emit("upload:state", failed);
+    expect(drive.uploads).toMatchObject([failed]);
+    await removeUpload(failed);
+    expect(drive.uploads).toEqual([]);
+  });
+
+  it("does not resurrect a removed cleanup failure when its event is delivered twice", async () => {
+    const failed = { ...task("failed", "a", "u7"), revision: 23, cleanupPending: true };
+    emit("upload:state", failed);
+    await removeUpload(failed);
+    emit("upload:state", failed);
+    expect(drive.uploads).toEqual([]);
+    emit("upload:state", { ...failed, revision: 24 });
+    expect(drive.uploads).toMatchObject([{ id: "u7", cleanupPending: true }]);
+  });
+
+  it("cancels each account's own jobs together, including overlapping queue ids", async () => {
+    await cancelUploads([task("queued", "a", "u1"), task("queued", "b", "u1"), task("uploading", "a", "u2")].map((row) => fromUpload(row)));
+    expect(backend.stopped).toEqual([{ account: "a", ids: ["u1", "u2"], remove: false }, { account: "b", ids: ["u1"], remove: false }]);
+    expect(ui.message).toBe("已取消 3 个上传");
+  });
+
   it("shows uploaded files after the backend index sync, without leaving the folder", async () => {
     emit("upload:state", task("uploading"));
     emit("upload:state", task("done"));

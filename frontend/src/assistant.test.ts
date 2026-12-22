@@ -1929,7 +1929,7 @@ describe("AI assistant · Confirmed cloud operations", () => {
     const rows = ["remove", "keep"].map((id) => ({ id, name: id, account: "a", state: "done", phase: "PHASE_TYPE_COMPLETE" }));
     const other = { ...rows[0], account: "b" };
     answer("Downloads", () => [...rows, other]);
-    answer("Uploads", () => [...rows, other]);
+    answer("UploadSnapshot", () => ({ revision: 1, tasks: [...rows, other] }));
     let cloudRows = rows;
     answer("Tasks", () => ({ tasks: cloudRows, nextPageToken: "", expiresIn: 0 }));
     if (domain === "download") await loadDownloads();

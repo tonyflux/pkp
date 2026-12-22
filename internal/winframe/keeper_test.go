@@ -2,24 +2,31 @@ package winframe
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
 )
 
 func TestWindowPageDeadline(t *testing.T) {
-	for _, scenario := range []string{"native pump", "runtime missing", "entry failed", "recovery", "permanent failure", "stale callback", "shutdown"} {
+	for _, scenario := range []string{"native pump", "untagged", "entry failed", "recovery", "permanent failure", "stale callback", "shutdown"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				var shown, reloads, failures int
 				posted := make(chan func(), 2)
-				p := pageWatch{
+				var page uint
+				k := Keeper{page: pageWatch{
 					ctx: ctx, invoke: func(fn func()) { posted <- fn },
-					place: func() { shown++ }, reload: func() { reloads++ }, failed: func() { failures++ },
-				}
-				defer p.stop()
+					ready: func(id uint) {
+						if id != page {
+							t.Fatalf("page %d published over %d", id, page)
+						}
+						shown++
+					}, reload: func() { reloads++ }, failed: func() { failures++ },
+				}}
+				defer k.page.stop()
 				advance := func() {
 					time.Sleep(pageWait)
 					synctest.Wait()
@@ -29,28 +36,30 @@ func TestWindowPageDeadline(t *testing.T) {
 						(<-posted)()
 					}
 				}
-				mount := func() { p.observe(pageMounted); p.observe(runtimeUp) }
-				p.observe(loading)
+				mount := func(id uint) { k.Mounted("pkp:mounted:" + strconv.Itoa(int(id))) }
+				page = k.PageLoading()
 				if scenario == "native pump" {
-					mount()
+					mount(page)
 					advance()
 					if shown != 0 || len(posted) != 0 {
 						t.Fatal("touched window during native creation")
 					}
 				}
-				p.observe(nativeUp)
+				k.page.started()
 				switch scenario {
-				case "runtime missing":
-					p.observe(pageMounted)
-				case "entry failed":
-					p.observe(runtimeUp)
+				case "untagged":
+					k.Mounted("wails:runtime:ready")
+					k.Mounted("pkp:mounted:")
+					mount(0)
 				case "recovery":
-					mount()
-					p.observe(loading) // renderer died after first placement
+					mount(page)
+					old := page
+					page = k.PageLoading()
+					mount(old)
 				}
 				advance()
 				if scenario == "stale callback" {
-					mount()
+					mount(page)
 				}
 				if scenario == "shutdown" {
 					cancel()
@@ -65,19 +74,23 @@ func TestWindowPageDeadline(t *testing.T) {
 					if reloads != 1 || failures != 0 {
 						t.Fatalf("first deadline: reloads=%d failures=%d", reloads, failures)
 					}
-					p.observe(loading) // the retry's own document request
-					if scenario == "permanent failure" {
-						p.observe(runtimeUp)
-					} else {
-						mount()
+					old := page
+					mount(old) // after SetURL, before the new GET
+					page = k.PageLoading()
+					mount(old) // stale message after the retry started
+					if scenario != "permanent failure" {
+						mount(page)
 					}
 				}
 				advance()
 				flush()
-				mount() // duplicate/late callbacks must not show twice or revive a failed start
+				mount(page) // duplicate/late callbacks must not revive a failed start
 				advance()
 				flush()
 				wantShown, wantFailures := 1, 0
+				if scenario == "recovery" {
+					wantShown = 2 // one readiness notification per mounted document
+				}
 				if scenario == "shutdown" {
 					wantShown = 0
 				}

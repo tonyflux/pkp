@@ -50,6 +50,7 @@ import { t, N_, i18n } from "../i18n";
 defineProps<{ windowed?: boolean }>();
 const { scrubEl, scrub, state, position, progress } = useTransport();
 const speedOpen = ref(false);
+const seekSettingsOpen = ref(false);
 
 const entry = computed(() => nowPlaying.value);
 const count = computed(() => player.playlist.length);
@@ -215,7 +216,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
     </header>
 
     <main class="layout">
-      <section class="listening" :class="{ art: !!cover, 'speed-open': speedOpen }" :style="artStyle">
+      <section class="listening" :class="{ art: !!cover, 'menu-open': speedOpen || seekSettingsOpen }" :style="artStyle">
         <div class="intro">
           <!-- The English eyebrow carries its gloss in the reader's language;
                in English it would only repeat itself. -->
@@ -317,7 +318,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
               {{ caption }}
               <span v-if="sounding" class="wave" aria-hidden="true"><i /><i /><i /><i /></span>
             </span>
-            <SeekSettings />
+            <SeekSettings @update:open="seekSettingsOpen = $event" />
             <DockMenu v-model:open="speedOpen" class="speed" icon="gauge" :value="`${state.speed}×`" :title="t('倍速：{speed}', { speed: `${state.speed}×` })">
               <template #default="{ close }">
                 <SpeedOptions compact @done="close" @close="close" />
@@ -548,11 +549,6 @@ button {
   overflow: hidden;
   border: 1px solid var(--line);
   background: #262628;
-}
-
-.listening.speed-open {
-  overflow: visible;
-  z-index: 3;
 }
 
 /* Keep the blurred backdrop unscaled: transforms enlarge the scrollable area in WebKit. */
@@ -1409,6 +1405,11 @@ h1 {
   border-radius: 14px;
 }
 
+.listening.menu-open {
+  overflow: visible;
+  z-index: 3;
+}
+
 .windowed .hero {
   flex: none;
   min-height: min-content;
@@ -1484,9 +1485,14 @@ h1 {
   z-index: 2;
 }
 
+/* The compact transport is above the queue. Open into that space instead
+   of clipping the interval field against the top of the window. */
 .windowed .control-row > :deep(.seek-settings .panel) {
   left: 0;
   right: auto;
+  top: calc(100% + 8px);
+  bottom: auto;
+  max-height: calc(100cqh - 264px);
 }
 
 .windowed .control-row > :deep(.speed) {

@@ -16,7 +16,7 @@ const backend = vi.hoisted(() => ({
   folderRead: null as null | ((account: string, folder: string) => Promise<unknown[]>),
 }));
 vi.mock("@wailsio/runtime", () => ({
-  Events: { On: (name: string, handler: () => void) => backend.listeners.set(name, handler) },
+  Events: { On: (name: string, handler: () => void) => backend.listeners.set(name, handler), Emit: async () => false },
   Window: new Proxy({}, { get: () => async () => null }),
   Browser: {}, Clipboard: {}, Dialogs: { OpenFile: () => backend.open() },
 }));

@@ -11,11 +11,10 @@ it("sends a queue selection to the main player window without calling the drive"
   // Resetting modules creates a fresh runtime stub alongside the window-specific store.
   const runtime = await import("@wailsio/runtime");
   const events: typeof Events = Reflect.get(runtime, "Events");
-  const emit = vi.spyOn(events, "Emit");
   // The store reads location at module load, so simulate a separate window before importing it.
   const { player, playAt, playNextTrack, playPreviousTrack, resumePrompt, answerResumePrompt } = await import("./store");
-  // Preference sync runs at window startup, before the first queue command.
-  emit.mockClear();
+  // Count user commands, not the startup preference handshake.
+  const emit = vi.spyOn(events, "Emit");
   player.playlist = [{ id: "second", name: "second.mp4", category: "video" } as Entry];
   player.index = 0;
   await playAt(0);

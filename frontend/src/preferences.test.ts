@@ -21,7 +21,10 @@ const bridge = vi.hoisted(() => {
       for (const handle of listeners.get(name) ?? []) handle({ data });
     }
   }
-  return { listeners, pending, events, deliver };
+  function closeWindow(index: number) {
+    for (const handlers of listeners.values()) handlers.splice(index, 1);
+  }
+  return { listeners, pending, events, deliver, closeWindow };
 });
 vi.mock("@wailsio/runtime", async (original) => ({ ...await original<object>(), Events: bridge.events }));
 
@@ -46,6 +49,7 @@ afterEach(() => {
   localStorage.setItem("pkp.language", "zh-Hans");
   root.removeAttribute("lang");
   delete root.dataset.theme;
+  delete root.dataset.pkpPage;
 });
 
 function denied(): never { throw new DOMException("Storage blocked", "SecurityError"); }
@@ -88,26 +92,28 @@ it.each(["getter", "methods", "missing"])("initializes window state and applies 
   expect(seek.seekInterval.value).toBe(7);
 });
 
-// Static imports would share one set of refs and capture the first window's URL.
+// Each role has an independent native document counter.
+let mainPage = 0, playerPage = 0;
 async function playbackWindow(url: string) {
   history.replaceState(null, "", url);
+  root.dataset.pkpPage = String(url === "/" ? ++mainPage : ++playerPage);
   vi.resetModules();
   return { ...await import("./playbackprefs"), ...await import("./seek") };
 }
 
-it.each(["blocked", "quota"])("shares live and pre-opening playback choices without echoing (%s)", async (failure) => {
+it.each(["getter", "quota"])("shares live and pre-opening playback choices without echoing (%s)", async (failure) => {
   localStorage.setItem("pkp.resumePolicy", "start");
   localStorage.setItem("pkp.seekInterval", "55");
-  if (failure === "blocked") vi.spyOn(Storage.prototype, "getItem").mockImplementation(denied);
+  if (failure === "getter") Object.defineProperty(window, "localStorage", { configurable: true, get: denied });
   const writes = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-    if (failure === "blocked") denied();
     throw new DOMException("Full", "QuotaExceededError");
   });
   const main = await playbackWindow("/");
   main.setResumePolicy("auto");
   main.setRememberSpeed(true, 1.5);
   main.setSeekInterval(9);
-  bridge.deliver(); // No player window existed for these events.
+  expect(bridge.pending).toHaveLength(1); // Only the startup request until a player exists.
+  bridge.deliver();
   expect(bridge.pending).toHaveLength(0);
 
   const player = await playbackWindow("/?window=player");
@@ -116,7 +122,7 @@ it.each(["blocked", "quota"])("shares live and pre-opening playback choices with
   bridge.deliver();
   expect([player.resumePolicy.value, player.rememberSpeed.value, player.savedSpeed.value, player.seekInterval.value]).toEqual(["auto", true, 1.5, 9]);
   expect(bridge.pending).toHaveLength(0);
-  expect(writes).toHaveBeenCalledTimes(3);
+  expect(writes).toHaveBeenCalledTimes(failure === "getter" ? 0 : 3);
 
   player.setResumePolicy("start");
   player.setRememberSpeed(false, 1.5);
@@ -138,7 +144,21 @@ it.each(["blocked", "quota"])("shares live and pre-opening playback choices with
   bridge.deliver();
   expect([player.savedSpeed.value, player.resumePolicy.value, player.seekInterval.value]).toEqual([0.75, "ask", 13]);
   expect(bridge.pending).toHaveLength(0);
-  expect(writes).toHaveBeenCalledTimes(13);
+  expect(writes).toHaveBeenCalledTimes(failure === "getter" ? 0 : 13);
+
+  // The surviving player kept a mix of its own and the old main's changes.
+  player.setSeekInterval(45);
+  bridge.deliver();
+  bridge.closeWindow(0);
+  const rebuilt = await playbackWindow("/");
+  bridge.deliver();
+  bridge.deliver();
+  expect([rebuilt.resumePolicy.value, rebuilt.rememberSpeed.value, rebuilt.savedSpeed.value, rebuilt.seekInterval.value]).toEqual(["ask", true, 0.75, 45]);
+  expect(bridge.pending).toHaveLength(0);
+  expect(writes).toHaveBeenCalledTimes(failure === "getter" ? 0 : 14);
+  rebuilt.setSeekInterval(2);
+  bridge.deliver();
+  expect(player.seekInterval.value).toBe(2);
 });
 
 it("ignores malformed playback messages and still accepts valid changes from a storage-restricted peer", async () => {
@@ -157,7 +177,8 @@ it("ignores malformed playback messages and still accepts valid changes from a s
   player.setSeekInterval(42);
   const updates = bridge.pending.splice(0);
   for (const { name, data } of updates) {
-    bridge.pending.push({ name, data: null }, { name, data: { ...data as object, value: "invalid" } });
+    bridge.pending.push({ name, data: null }, { name, data: { ...data as object, value: "invalid" } },
+      { name, data: { ...data as object, revision: 1.5 } });
   }
   bridge.deliver();
   expect([main.resumePolicy.value, main.rememberSpeed.value, main.savedSpeed.value, main.seekInterval.value]).toEqual(["auto", true, 1.5, 6]);
@@ -169,17 +190,286 @@ it("ignores malformed playback messages and still accepts valid changes from a s
 
 it("does not let a delayed startup snapshot overwrite a newer player edit", async () => {
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(denied);
-  const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+  vi.spyOn(Date, "now").mockReturnValue(1000);
   const main = await playbackWindow("/");
   main.setResumePolicy("auto");
   main.setResumePolicy("ask");
   bridge.deliver();
   const player = await playbackWindow("/?window=player");
   bridge.deliver();
-  clock.mockReturnValue(2000);
   player.setResumePolicy("start");
   bridge.deliver();
+  bridge.deliver(); // The new edit supersedes the old window's higher counter.
   expect([player.resumePolicy.value, main.resumePolicy.value]).toEqual(["start", "start"]);
+  expect(bridge.pending).toHaveLength(0);
+});
+
+it("keeps an edit made by a reloading main window when a delayed player update overtakes the reply", async () => {
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(denied);
+  await playbackWindow("/");
+  bridge.deliver();
+  const player = await playbackWindow("/?window=player");
+  bridge.deliver();
+  bridge.deliver();
+  player.setSeekInterval(10);
+  player.setSeekInterval(11);
+  bridge.closeWindow(0);
+  const main = await playbackWindow("/");
+  main.setSeekInterval(42);
+  bridge.deliver();
+  expect(main.seekInterval.value).toBe(42);
+  bridge.deliver();
+  bridge.deliver();
+  expect([main.seekInterval.value, player.seekInterval.value]).toEqual([42, 42]);
+  expect(bridge.pending).toHaveLength(0);
+});
+
+it("does not accept an earlier page's startup reply after the player reloads", async () => {
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(denied);
+  const main = await playbackWindow("/");
+  main.setSeekInterval(6);
+  bridge.deliver();
+  await playbackWindow("/?window=player");
+  bridge.deliver();
+  const replies = bridge.pending.splice(0);
+  bridge.closeWindow(1);
+  main.setSeekInterval(20);
+  bridge.deliver();
+  const player = await playbackWindow("/?window=player");
+  bridge.pending.unshift(...replies);
+  bridge.deliver();
+  expect(player.seekInterval.value).toBe(15);
+  bridge.deliver();
+  expect(player.seekInterval.value).toBe(20);
+  expect(bridge.pending).toHaveLength(0);
+});
+
+it.each([
+  ["/", "/?window=player"], ["/?window=player", "/"],
+])("rejects the old %s page's request, reply and higher revisions after re-pairing", async (url, other) => {
+  vi.spyOn(Date, "now").mockReturnValue(1000);
+  const writes = vi.spyOn(Storage.prototype, "setItem");
+  vi.spyOn(performance, "now").mockReturnValue(100); // Even if the reload shares a clock tick.
+  const survivor = await playbackWindow(other);
+  bridge.deliver();
+  const old = await playbackWindow(url);
+  const request = [...bridge.pending];
+  bridge.deliver();
+  const reply = [...bridge.pending];
+  bridge.deliver();
+  old.setSeekInterval(8);
+  bridge.deliver();
+  for (const n of [9, 10, 11]) old.setSeekInterval(n);
+  const late = bridge.pending.splice(0);
+  bridge.closeWindow(1);
+
+  const current = await playbackWindow(url);
+  bridge.deliver();
+  bridge.deliver();
+  survivor.setSeekInterval(42);
+  bridge.deliver();
+  bridge.pending.push(...request, ...reply, ...late.reverse());
+  bridge.deliver();
+  expect([survivor.seekInterval.value, current.seekInterval.value]).toEqual([42, 42]);
+  expect(localStorage.getItem("pkp.seekInterval")).toBe("42");
+  expect(writes).toHaveBeenCalledTimes(5);
+  expect(bridge.pending).toHaveLength(0);
+  current.setSeekInterval(21);
+  bridge.deliver();
+  expect(survivor.seekInterval.value).toBe(21);
+});
+
+it("rejects a late reply to this player's own request after the main window reloads", async () => {
+  vi.spyOn(performance, "now").mockReturnValue(100);
+  const writes = vi.spyOn(Storage.prototype, "setItem").mockImplementation(denied);
+  const old = await playbackWindow("/");
+  const oldRequest = bridge.pending.splice(0);
+  old.setSeekInterval(7);
+  old.setSeekInterval(8);
+  const player = await playbackWindow("/?window=player");
+  bridge.deliver();
+  old.setSeekInterval(9);
+  const late = bridge.pending.splice(0);
+  bridge.closeWindow(0);
+
+  const main = await playbackWindow("/");
+  bridge.deliver();
+  bridge.deliver();
+  player.setSeekInterval(42);
+  bridge.pending.push(...oldRequest, ...late);
+  bridge.deliver();
+  expect([main.seekInterval.value, player.seekInterval.value]).toEqual([42, 42]);
+  expect(writes).toHaveBeenCalledTimes(4);
+  expect(bridge.pending).toHaveLength(0);
+  main.setSeekInterval(55);
+  bridge.deliver();
+  expect(player.seekInterval.value).toBe(55);
+});
+
+it("accepts the live peer's response even when a stale request reached the new listener first", async () => {
+  Object.defineProperty(window, "localStorage", { configurable: true, get: denied });
+  await playbackWindow("/");
+  const stale = bridge.pending.splice(0);
+  bridge.closeWindow(0);
+  const main = await playbackWindow("/");
+  bridge.deliver();
+  main.setSeekInterval(41);
+  const player = await playbackWindow("/?window=player");
+  bridge.pending.unshift(...stale);
+  bridge.deliver();
+  bridge.deliver();
+  expect(player.seekInterval.value).toBe(41);
+  player.setSeekInterval(23);
+  bridge.deliver();
+  expect(main.seekInterval.value).toBe(23);
+});
+
+it("keeps a pre-pair edit through a replayed request and live edits overtaking the snapshot", async () => {
+  vi.spyOn(performance, "now").mockReturnValue(100);
+  const writes = vi.spyOn(Storage.prototype, "setItem").mockImplementation(denied);
+  const player = await playbackWindow("/?window=player");
+  const request = bridge.pending.splice(0);
+  player.setSeekInterval(9);
+  player.setSeekInterval(10);
+  const main = await playbackWindow("/");
+  main.setSeekInterval(42);
+  bridge.deliver();
+  expect(bridge.pending).toHaveLength(1);
+  player.setSeekInterval(11);
+  player.setResumePolicy("auto");
+  bridge.pending.reverse();
+  bridge.deliver();
+  expect([main.seekInterval.value, main.resumePolicy.value]).toEqual([42, "auto"]);
+  expect(bridge.pending).toHaveLength(1);
+  bridge.pending.unshift(...request);
+  bridge.deliver();
+  expect(player.seekInterval.value).toBe(42);
+  expect(writes).toHaveBeenCalledTimes(5);
+  expect(bridge.pending).toHaveLength(0);
+});
+
+it("resolves crossed startup edits even when both listeners start in the same clock tick", async () => {
+  vi.spyOn(performance, "now").mockReturnValue(100);
+  const player = await playbackWindow("/?window=player");
+  player.setSeekInterval(8);
+  const main = await playbackWindow("/");
+  main.setSeekInterval(9);
+  bridge.deliver();
+  bridge.deliver();
+  expect([main.seekInterval.value, player.seekInterval.value]).toEqual([9, 9]);
+  expect(bridge.pending).toHaveLength(0);
+});
+
+it("discards in-flight changes in both directions when both pages reload without storage", async () => {
+  Object.defineProperty(window, "localStorage", { configurable: true, get: denied });
+  const oldMain = await playbackWindow("/");
+  const oldPlayer = await playbackWindow("/?window=player");
+  bridge.deliver();
+  bridge.deliver();
+  oldMain.setSeekInterval(17);
+  oldPlayer.setResumePolicy("auto");
+  bridge.closeWindow(1);
+  bridge.closeWindow(0);
+  const main = await playbackWindow("/");
+  const player = await playbackWindow("/?window=player");
+  bridge.deliver();
+  bridge.deliver();
+  for (const window of [main, player]) {
+    expect([window.seekInterval.value, window.resumePolicy.value]).toEqual([15, "ask"]);
+  }
+  expect(bridge.pending).toHaveLength(0);
+});
+
+it("uses the saved setting if only the later window can read storage", async () => {
+  localStorage.setItem("pkp.seekInterval", "25");
+  const writes = vi.spyOn(Storage.prototype, "setItem");
+  const getter = vi.spyOn(Storage.prototype, "getItem").mockImplementation(denied);
+  const main = await playbackWindow("/");
+  bridge.deliver();
+  getter.mockRestore();
+  const player = await playbackWindow("/?window=player");
+  bridge.deliver();
+  bridge.deliver();
+  bridge.deliver();
+  expect([main.seekInterval.value, player.seekInterval.value]).toEqual([25, 25]);
+  expect(bridge.pending).toHaveLength(0);
+  expect(writes).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("resolves concurrent edits per setting, including the saved value (reverse=%s)", async (reverse) => {
+  vi.spyOn(Date, "now").mockReturnValue(1000);
+  const main = await playbackWindow("/");
+  bridge.deliver();
+  const player = await playbackWindow("/?window=player");
+  bridge.deliver();
+  bridge.deliver();
+  const writes = vi.spyOn(Storage.prototype, "setItem");
+  main.setSeekInterval(8);
+  player.setSeekInterval(30);
+  player.setRememberSpeed(true, 2);
+  main.setResumePolicy("auto");
+  if (reverse) bridge.pending.reverse();
+  bridge.deliver();
+  expect(bridge.pending).toHaveLength(0);
+  for (const page of [main, player]) {
+    expect([page.seekInterval.value, page.savedSpeed.value, page.resumePolicy.value]).toEqual([8, 2, "auto"]);
+  }
+  expect(localStorage.getItem("pkp.seekInterval")).toBe("8");
+  expect(writes).toHaveBeenCalledTimes(5); // Four edits and one repair of the losing write.
+  player.setSeekInterval(31);
+  bridge.deliver();
+  expect([main.seekInterval.value, player.seekInterval.value]).toEqual([31, 31]);
+});
+
+it("ignores reordered Wails duplicates and storage notifications without republishing or resaving", async () => {
+  const main = await playbackWindow("/");
+  bridge.deliver();
+  const player = await playbackWindow("/?window=player");
+  bridge.deliver();
+  bridge.deliver();
+  const writes = vi.spyOn(Storage.prototype, "setItem");
+  main.setSeekInterval(8);
+  main.setRememberSpeed(true, 1.5);
+  main.setResumePolicy("start");
+  const old = [...bridge.pending];
+  expect(old).toHaveLength(3);
+  bridge.deliver();
+  player.setSeekInterval(9);
+  player.recordSpeed(2);
+  player.setResumePolicy("auto");
+  expect(bridge.pending).toHaveLength(3);
+  bridge.deliver();
+  for (let n = 0; n < 2; n++) {
+    bridge.pending.push(...old);
+    bridge.deliver();
+    for (const [key, newValue] of [["pkp.seekInterval", "8"], ["pkp.speedPreference", '{"remember":true,"speed":1.5}'], ["pkp.resumePolicy", "start"], [null, null]]) {
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+    }
+  }
+  for (const page of [main, player]) {
+    expect([page.seekInterval.value, page.savedSpeed.value, page.resumePolicy.value]).toEqual([9, 2, "auto"]);
+    page.setSeekInterval(9);
+    page.setRememberSpeed(true, 2);
+    page.recordSpeed(2);
+    page.setResumePolicy("auto");
+  }
+  expect(writes).toHaveBeenCalledTimes(6);
+  expect(bridge.pending).toHaveLength(0);
+});
+
+it("keeps startup traffic to one request per playback window and ignores other windows", async () => {
+  await playbackWindow("/?window=viewer");
+  expect(bridge.pending).toHaveLength(0);
+  await playbackWindow("/");
+  expect(bridge.pending).toHaveLength(1);
+  bridge.deliver();
+  expect(bridge.pending).toHaveLength(0);
+  await playbackWindow("/?window=player");
+  expect(bridge.pending).toHaveLength(1);
+  bridge.pending.push(bridge.pending[0]); // Redelivery must not start another handshake.
+  bridge.deliver();
+  expect(bridge.pending).toHaveLength(1);
+  bridge.deliver();
   expect(bridge.pending).toHaveLength(0);
 });
 

@@ -30,6 +30,8 @@ export interface TransferItem {
   totalBytes: number;
   /** A stopped transfer that Resume picks up where it stopped, rather than starting over. */
   resumable: boolean;
+  /** A cancelled upload still needs remote cleanup, not a fresh transfer. */
+  cleanupPending?: boolean;
   /** Bytes per second, 0 when unknown: the server reports no rate for cloud tasks. */
   speed: number;
   /** "All Files / Videos", or "" when the destination could not be named. */
@@ -182,6 +184,10 @@ export function mergeMoving(tasks: TaskSummary[], moving: TaskSummary[]): TaskSu
   return tasks.map((t) => fresh.get(t.id) ?? t);
 }
 
+export function uploadKey(task: Pick<UploadTask, "account" | "id">): string {
+  return `upload:${task.account}:${task.id}`;
+}
+
 export function fromUpload(task: UploadTask, blocked = false): TransferItem {
   const state = transferState("upload", task.state);
   const running = state === "running";
@@ -190,7 +196,7 @@ export function fromUpload(task: UploadTask, blocked = false): TransferItem {
   // Kept with nothing sent yet, continuing is starting over: say so.
   const resumable = task.resumable && task.done > 0;
   return {
-    key: `upload:${task.account}:${task.id}`,
+    key: uploadKey(task),
     kind: "upload",
     account: task.account,
     id: task.id,
@@ -200,10 +206,12 @@ export function fromUpload(task: UploadTask, blocked = false): TransferItem {
     doneBytes: running || resumable ? task.done : 0,
     totalBytes: task.size,
     resumable,
+    cleanupPending: task.cleanupPending,
     speed: running ? task.speed : 0,
     savedTo: shownPath(task.savedTo),
     endedAt: state === "done" || groupOf(state) === "attention" ? task.updatedAt : "",
-    ...(state === "failed" ? failure(task.error, t("上传失败")) : NO_FAILURE),
+    ...(task.cleanupPending ? { reason: t("云端清理尚未完成，移除记录时会重新核对。"), rawError: "" }
+      : state === "failed" ? failure(task.error, t("上传失败")) : NO_FAILURE),
     fileGone: false,
     category: task.category,
     fileId: task.fileId,
@@ -367,7 +375,7 @@ export function batchPlan(items: TransferItem[]): BatchPlan {
     }
     if (group === "active") plan.cancel.push(item);
     else plan.remove.push(item);
-    if (group === "attention") plan.retry.push(item);
+    if (group === "attention" && !item.cleanupPending) plan.retry.push(item);
   }
   return plan;
 }

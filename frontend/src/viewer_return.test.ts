@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { nextTick } from "vue";
 import type { Account, DriveStatus, Entry, ViewerReturnRequest } from "../bindings/github.com/tonyflux/pkp/internal/services";
 
 const backend = vi.hoisted(() => {
@@ -13,7 +14,8 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => ({
   AppLockService: backend.service, MenuBarService: backend.service, NotifyService: backend.service, TelemetryService: backend.service,
 }));
 
-import { accounts, cloudAdd, closeViewer, drive, openViewer, player, popOutViewer, restoreViewer, ui, viewer } from "./store";
+import { accounts, cloudAdd, closeViewer, drive, openSavedSearch, openViewer, player, popOutViewer, resolveSavedHistoryLeave, restoreViewer, savedHistory, savedHistoryDirty, syncDraft, ui, viewer } from "./store";
+import { dropAccountSavedSearches, loadSavedSearches, saveSearch } from "./savedsearches";
 
 const status = (id: string): DriveStatus => ({
   accountId: id, configured: true, account: `${id}@example.com`, clientId: "", deviceId: id, userId: id,
@@ -45,7 +47,7 @@ beforeEach(() => {
   player.presentation = "off";
   backend.answers.set("Status", () => status(backend.state.account));
   backend.answers.set("Accounts", () => [account("a"), account("b")]);
-  backend.answers.set("SwitchAccount", (id) => { backend.state.account = String(id); return status(String(id)); });
+  backend.answers.set("SwitchViewerAccount", () => { backend.state.account = "a"; return status("a"); });
   backend.answers.set("List", () => ({ entries: [], total: 0, offset: 0, live: false, nextPageToken: "" }));
   backend.answers.set("ViewerList", () => ({ entries: request().state.siblings, total: 2, offset: 0, live: false, nextPageToken: "" }));
   backend.answers.set("Quota", () => ({ limit: 100, usage: 10, usageInTrash: 0, isUnlimited: false, breakdown: null }));
@@ -109,6 +111,47 @@ describe("detached document handoff", () => {
     expect(backend.acknowledgements).toEqual([{ id: 22, accepted: true, account: "a", file: "stepped", route: "viewer" }]);
   });
 
+  it("acknowledges the selected file without waiting for the target account's quota", async () => {
+    backend.state.account = "b";
+    drive.status = status("b");
+    const { promise, resolve: release } = (Promise as PromiseConstructor & {
+      withResolvers<T>(): { promise: Promise<T>; resolve: (value: T) => void };
+    }).withResolvers<void>();
+    const quota = vi.fn(() => promise);
+    backend.answers.set("Quota", quota);
+    const returning = restoreViewer(request(), 26);
+    try {
+      await vi.waitFor(() => expect(backend.acknowledgements).toEqual([{ id: 26, accepted: true, account: "a", file: "stepped", route: "viewer" }]));
+      expect(quota).toHaveBeenCalledOnce();
+    } finally {
+      release();
+      await returning;
+    }
+  });
+
+  it("leaves a dirty search intact when Go refuses the switch after discard approval", async () => {
+    backend.state.account = "b";
+    drive.status = status("b");
+    await nextTick(); // Let account-change watchers detach the previous search first.
+    loadSavedSearches("b");
+    openSavedSearch(saveSearch("b", "Ocean", "ocean", null, "all").id);
+    ui.query = "changed";
+    expect(savedHistoryDirty.value).toBe(true);
+    backend.answers.set("SwitchViewerAccount", () => null);
+    try {
+      const returning = restoreViewer(request(), 27);
+      await vi.waitFor(() => expect(savedHistory.dialog?.kind).toBe("leave"));
+      await resolveSavedHistoryLeave("discard");
+      await returning;
+      expect(ui.query).toBe("changed");
+      expect(savedHistoryDirty.value).toBe(true);
+      expect(backend.acknowledgements).toMatchObject([{ id: 27, account: "b", accepted: false }]);
+    } finally {
+      dropAccountSavedSearches("b");
+      ui.query = "";
+    }
+  });
+
   it("keeps the detached window when the user cancels the account switch", async () => {
     backend.state.account = "b";
     drive.status = status("b");
@@ -125,19 +168,49 @@ describe("detached document handoff", () => {
     expect(backend.acknowledgements).toEqual([{ id: 23, accepted: false, account: "b", file: "", route: "files" }]);
   });
 
-  it("does not reopen a withdrawn document after a late account switch", async () => {
+  it.each(["prompt", "commit"])("preserves the account, drafts and playback when withdrawn at %s", async (stage) => {
     backend.state.account = "b";
     drive.status = status("b");
-    backend.answers.set("OpenPending", () => false);
-    await restoreViewer(request(), 25);
-    expect(viewer.entry).toBeNull();
-    expect(backend.acknowledgements).toMatchObject([{ id: 25, accepted: false }]);
+    cloudAdd.draft = "keep this link";
+    player.presentation = "bar";
+    player.owner = "b";
+    const discard = vi.fn(async () => {});
+    syncDraft.pending = true;
+    syncDraft.discard = discard;
+    const stop = vi.fn();
+    backend.answers.set("StopPlayback", stop);
+    const commit = vi.fn(() => null);
+    backend.answers.set("SwitchViewerAccount", commit);
+    try {
+      const returning = restoreViewer(request(), 25);
+      await vi.waitFor(() => expect(accounts.dialog?.kind).toBe("leave"));
+      const dialog = accounts.dialog;
+      if (dialog?.kind !== "leave") throw new Error("expected discard confirmation");
+      if (stage === "prompt") backend.answers.set("OpenPending", () => false);
+      dialog.resolve(true);
+      await returning;
+      expect(commit).toHaveBeenCalledTimes(stage === "prompt" ? 0 : 1);
+      expect(backend.state.account).toBe("b");
+      expect(drive.status?.accountId).toBe("b");
+      expect(accounts.switching).toBe("");
+      expect(cloudAdd.draft).toBe("keep this link");
+      expect(discard).not.toHaveBeenCalled();
+      expect(stop).not.toHaveBeenCalled();
+      expect(player.presentation).toBe("bar");
+      expect(viewer.entry).toBeNull();
+      expect(backend.acknowledgements).toMatchObject([{ id: 25, accepted: false }]);
+    } finally {
+      syncDraft.pending = false;
+      syncDraft.discard = null;
+      player.owner = "";
+      player.presentation = "off";
+    }
   });
 
   it("does not accept the file when switching to its account fails", async () => {
     backend.state.account = "b";
     drive.status = status("b");
-    backend.answers.set("SwitchAccount", () => Promise.reject(new Error("account unavailable")));
+    backend.answers.set("SwitchViewerAccount", () => Promise.reject(new Error("account unavailable")));
     await restoreViewer(request(24), 24);
     expect(drive.status?.accountId).toBe("b");
     expect(viewer.entry).toBeNull();

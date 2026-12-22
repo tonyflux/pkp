@@ -46,9 +46,22 @@ func toUploadTask(account string, t upload.Task) UploadTask {
 	return UploadTask{Task: t, Category: categoryOf(drive.File{Name: t.Name}), Account: account}
 }
 
+// UploadSnapshot stamps the start of the read, not its end. Events emitted
+// while a different account's queue is being read can still be newer.
+type UploadSnapshot struct {
+	Revision uint64       `json:"revision"`
+	Tasks    []UploadTask `json:"tasks"`
+}
+
+func (d *DriveService) UploadSnapshot() UploadSnapshot {
+	return UploadSnapshot{Revision: upload.CurrentRevision(), Tasks: d.Uploads()}
+}
+
 // Uploads lists every account's upload records, each account's oldest
 // first, including the ones an earlier session left in the journal. An
 // account whose session ended still lists what it was uploading.
+//
+//wails:ignore
 func (d *DriveService) Uploads() []UploadTask {
 	out := []UploadTask{}
 	for _, s := range d.sessions() {
@@ -192,9 +205,7 @@ func (d *DriveService) UploadFiles(account string, paths []string, parentID stri
 	return out, nil
 }
 
-// CancelUpload stops one of an account's queued or running uploads; its
-// placeholder file on the server and whatever it had sent are discarded,
-// Resumable upload or not.
+// CancelUpload stops a pending upload. Only verified unfinished files are discarded.
 func (d *DriveService) CancelUpload(account, id string) error {
 	q, err := d.uploadsOf(account)
 	if err != nil {
@@ -215,13 +226,36 @@ func (d *DriveService) RetryUpload(account, id string) error {
 }
 
 // RemoveUpload drops one of an account's uploads from the list, stopping it
-// first if needed. A placeholder it kept for Resumable upload goes to the trash.
+// first if needed. A completed file stays on the drive.
 func (d *DriveService) RemoveUpload(account, id string) error {
 	q, err := d.uploadsOf(account)
 	if err != nil {
 		return err
 	}
 	return q.Remove(id)
+}
+
+// StopUploads returns one error string per id, empty for success. Keep the
+// account fixed for the entire batch, including while another account opens.
+func (d *DriveService) StopUploads(account string, ids []string, remove bool) ([]string, error) {
+	if account == "" {
+		return nil, errNoSuchAccount
+	}
+	q, err := d.uploadsOf(account)
+	if err != nil {
+		return nil, err
+	}
+	stop := q.CancelBatch
+	if remove {
+		stop = q.RemoveBatch
+	}
+	messages := make([]string, len(ids))
+	for i, err := range stop(ids) {
+		if err != nil {
+			messages[i] = err.Error()
+		}
+	}
+	return messages, nil
 }
 
 // uploadsOf is an account's working queue: an account whose session ended

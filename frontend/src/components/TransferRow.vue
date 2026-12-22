@@ -18,6 +18,7 @@ import {
   openSignIn,
   pauseDownload,
   removeTask,
+  removeUpload,
   resumeDownload,
   retryUpload,
   revealDownload,
@@ -78,7 +79,7 @@ const tile = computed(() => (props.item.category && props.item.category !== "oth
 const meta = computed(() => {
   const it = props.item;
   const parts: { text: string; shrink?: boolean; reason?: boolean }[] = [];
-  if (it.state === "failed") {
+  if (it.reason) {
     parts.push({ text: it.reason, reason: true });
   } else {
     if (group.value === "active") parts.push({ text: it.kind === "cloud" ? t("云添加") : it.kind === "download" ? t("下载到电脑") : t("本地上传") });
@@ -174,7 +175,8 @@ const meta = computed(() => {
           <button class="act" :title="t('取消上传')" @click.stop="cancelUpload(item)">{{ t("取消") }}</button>
         </template>
         <template v-else-if="item.kind === 'upload' && group === 'attention'">
-          <button v-if="item.resumable" class="act" :title="t('从中断的地方继续上传')" @click.stop="retryUpload(item)">{{ t("继续") }}</button>
+          <button v-if="item.cleanupPending" class="act" :title="t('移除时仅清理未完成的上传，已完成的文件会保留')" @click.stop="removeUpload(item)">{{ t("移除记录") }}</button>
+          <button v-else-if="item.resumable" class="act" :title="t('从中断的地方继续上传')" @click.stop="retryUpload(item)">{{ t("继续") }}</button>
           <button v-else class="act" :title="t('重新上传')" @click.stop="retryUpload(item)">{{ t("重试") }}</button>
         </template>
         <template v-else-if="item.kind === 'cloud' && item.fileGone">

@@ -125,6 +125,35 @@ func TestUploadFilesRetainsQueuedTasksWithMissingInput(t *testing.T) {
 	}
 }
 
+func TestUploadBatchIsPinnedAndReportsEachResult(t *testing.T) {
+	api := newAccountsAPI(t)
+	svc := startAccounts(t, t.TempDir(), api, &memoryVault{})
+	login := func(name string) string {
+		api.add(name, "pw", "user-"+name)
+		id := signIn(t, svc, SignInRequest{Login: name, Password: "pw"}).Account.ID
+		svc.byKey(id).queue().Open(assistantJournalTasks(t, []upload.Task{
+			{ID: "u1", Name: name, State: upload.StateDone},
+			{ID: "u2", Name: name, State: upload.StateFailed},
+		}), quiet())
+		return id
+	}
+	a, b := login("first@example.com"), login("second@example.com")
+	before := svc.UploadSnapshot()
+	if len(before.Tasks) != 4 || before.Tasks[0].Revision == 0 || before.Tasks[0].Revision > before.Revision {
+		t.Fatalf("unversioned restore: %+v", before)
+	}
+	if _, err := svc.StopUploads("", []string{"u1"}, true); err == nil {
+		t.Fatal("unscoped batch allowed to target the current account")
+	}
+	messages, err := svc.StopUploads(a, []string{"u2", "u0", "u1"}, true)
+	if err != nil || len(messages) != 3 || messages[0] != "" || messages[1] == "" || messages[2] != "" {
+		t.Fatalf("outcomes out of order: %v, %v", messages, err)
+	}
+	if left := svc.UploadSnapshot().Tasks; len(left) != 2 || left[0].Account != b || left[1].Account != b {
+		t.Fatalf("changed the wrong queue: %+v", left)
+	}
+}
+
 // The upload settings start at their defaults, keep what was chosen across a
 // restart, and never leave their range — not even from a hand-edited file.
 func TestUploadSettingsPersistWithinBounds(t *testing.T) {

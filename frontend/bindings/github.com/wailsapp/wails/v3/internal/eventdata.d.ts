@@ -30,6 +30,7 @@ declare module "@wailsio/runtime" {
             "menu:command": string;
             "menubar:open": void;
             "menubar:state": services$0.MenuBarState;
+            "menubar:withdraw": number;
             "organize:progress": services$0.OrganizeProgress;
             "player:command": services$0.PlayerCommand;
             "player:session": services$0.PlayerSession;

@@ -68,23 +68,23 @@ export default {
     ja: "前回終了時にまだダウンロード中でした。再ダウンロードすると最初からやり直します。",
     ko: "지난 종료 시 아직 다 받지 못했습니다. 다시 받으면 처음부터 시작합니다.",
   },
-  "上次退出时上传未完成，已上传的部分仍保留在云端，点击继续可续传。": {
-    tw: "上次結束時上傳未完成，已上傳的部分仍保留在雲端，點擊繼續可續傳。",
-    en: "PKP closed before this upload finished. What was uploaded is still in the cloud, so continuing picks up where it left off.",
-    ja: "前回終了時にまだアップロード中でした。送信済みの分はクラウドに残っているため、続きから再開できます。",
-    ko: "지난 종료 시 아직 다 올리지 못했습니다. 올라간 부분은 클라우드에 남아 있어 계속하면 이어 올립니다.",
+  "云端清理尚未完成，移除记录时会重新核对。": {
+    tw: "雲端清理尚未完成，移除紀錄時會重新核對。",
+    en: "Cloud cleanup is pending. Remove the record to check again.",
+    ja: "クラウドの整理が未完了です。記録の削除時に再確認します。",
+    ko: "클라우드 정리가 끝나지 않았습니다. 기록을 제거할 때 다시 확인합니다.",
   },
-  "上次退出时上传尚未完成，本次重新上传将从头开始，无法延续此前进度。": {
-    tw: "上次結束時上傳尚未完成，本次重新上傳將從頭開始，無法延續此前進度。",
-    en: "PKP closed before this upload finished. Uploading again starts from the beginning without earlier progress.",
-    ja: "前回終了時にまだアップロード中でした。再アップロードは最初からのやり直しになります。",
-    ko: "지난 종료 시 아직 다 올리지 못했습니다. 다시 올리면 이전 진행 없이 처음부터 시작합니다.",
+  "继续前会核对云端状态。已完成的文件不会重复上传，断点可用时会接着上传。": {
+    tw: "繼續前會核對雲端狀態。已完成的檔案不會重複上傳，有可用的續傳進度時會接著上傳。",
+    en: "PKP checks the drive first. It skips completed files and resumes partial uploads where possible.",
+    ja: "再開前にクラウドの状態を確認します。完了したファイルは再送せず、可能な場合は続きからアップロードします。",
+    ko: "먼저 클라우드 상태를 확인합니다. 완료된 파일은 다시 올리지 않으며 가능하면 중단한 곳부터 이어서 올립니다.",
   },
-  "已上传的部分仍保留在云端，点击继续可续传。": {
-    tw: "已上傳的部分仍保留在雲端，點擊繼續可續傳。",
-    en: "What was uploaded is still in the cloud; continuing picks up from where it left off.",
-    ja: "アップロード済みの部分はクラウドに残っているため、続きから再開できます。",
-    ko: "이미 올린 부분은 클라우드에 남아 있어 계속하면 이어서 올립니다.",
+  "若上次上传的结果尚未确认，重试时会先核对云端状态。已完成的文件不会重复上传。": {
+    tw: "若上次上傳的結果尚未確認，重試時會先核對雲端狀態。已完成的檔案不會重複上傳。",
+    en: "If the last upload was unconfirmed, PKP checks the drive before retrying and skips files that already finished.",
+    ja: "前回の結果が不明な場合は、再試行時にクラウドの状態を確認します。完了したファイルは再送しません。",
+    ko: "이전 업로드 결과가 불확실하면 재시도 전에 클라우드 상태를 확인합니다. 완료된 파일은 다시 올리지 않습니다.",
   },
   待整理建议: { tw: "待整理建議", en: "Organize suggestion", ja: "整理の提案", ko: "정리 제안" },
   建议没有生成: { tw: "建議沒有產生", en: "Couldn't build a suggestion", ja: "提案を作成できませんでした", ko: "제안을 만들지 못했습니다" },
@@ -303,19 +303,19 @@ export default {
     ja: "ダウンロード中の記録は一時停止かキャンセルしてから削除できます",
     ko: "다운로드 중인 기록은 일시정지하거나 취소해야 제거할 수 있습니다",
   },
-  "所选上传中没有处于失败、取消或中断状态的任务": {
-    tw: "所選上傳中沒有處於失敗、取消或中斷狀態的任務",
-    en: "None of the selected uploads failed, was canceled or was interrupted",
-    ja: "選択したアップロードに失敗・キャンセル・中断のものはありません",
-    ko: "선택한 업로드 중 실패·취소·중단된 것이 없습니다",
+  所选上传中没有可重试的任务: {
+    tw: "所選上傳中沒有可重試的任務",
+    en: "None of the selected uploads can be retried",
+    ja: "選択したアップロードに再試行できるものはありません",
+    ko: "선택한 업로드 중 다시 시도할 수 있는 작업이 없습니다",
   },
   已上传的部分不保留: { tw: "已上傳的部分不保留", en: "What's uploaded won't be kept", ja: "アップロード済みの部分は残りません", ko: "업로드된 부분은 유지되지 않습니다" },
   所选上传均已停止: { tw: "所選上傳均已停止", en: "All selected uploads have stopped", ja: "選択したアップロードはすべて停止しています", ko: "선택한 업로드가 모두 멈췄습니다" },
-  "只清理列表；已上传的文件不动": {
-    tw: "只清理清單；已上傳的檔案不動",
-    en: "Clears the list only; uploaded files stay",
-    ja: "リストのみ整理します。アップロードしたファイルはそのままです",
-    ko: "목록만 정리합니다. 업로드한 파일은 그대로 둡니다",
+  "移除时仅清理未完成的上传，已完成的文件会保留": {
+    tw: "移除時僅清理未完成的上傳，已完成的檔案會保留",
+    en: "Removing a record clears only unfinished uploads. Completed files stay on the drive.",
+    ja: "削除時は未完了のアップロードのみ整理し、完了したファイルは残します。",
+    ko: "기록을 제거할 때 미완료 업로드만 정리하며, 완료된 파일은 유지됩니다.",
   },
   正在上传的记录要先取消才能移除: {
     tw: "正在上傳的紀錄要先取消才能移除",

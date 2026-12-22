@@ -315,7 +315,7 @@ func (b *syncDriveBackend) mutationError(err error) error {
 		return nil
 	}
 	var api *drive.APIError
-	if errors.As(err, &api) && api.Status >= 400 && api.Status < 500 {
+	if errors.As(err, &api) && api.Status >= 400 && api.Status < 500 && api.Status != http.StatusRequestTimeout {
 		return b.classify(err)
 	}
 	if sessionEnded(err) {
@@ -495,6 +495,32 @@ func (b *syncDriveBackend) Download(ctx context.Context, node foldersync.Node, p
 	return err
 }
 
+func directUpload(request foldersync.UploadRequest) upload.DirectRequest {
+	return upload.DirectRequest{
+		ID: request.ID, Path: request.Path, ParentID: request.ParentID, Name: request.Name, Checkpoint: request.Checkpoint,
+		BeforeCreate: request.BeforeCreate,
+		SaveSlot: func(slot *drive.UploadSlot) error {
+			grant, err := json.Marshal(slot.OSS)
+			if err != nil {
+				return err
+			}
+			return request.SaveSlot(slot.File.ID, grant)
+		},
+	}
+}
+
+func (b *syncDriveBackend) RecoverUpload(request foldersync.UploadRequest) error {
+	req := directUpload(request)
+	slot, err := upload.RecoverDirect(req)
+	if err != nil {
+		return errors.Join(foldersync.ErrUnknown, err)
+	}
+	if slot == nil {
+		return nil
+	}
+	return req.SaveSlot(slot)
+}
+
 func (b *syncDriveBackend) Upload(ctx context.Context, request foldersync.UploadRequest, progress func(done, total int64)) (foldersync.Node, error) {
 	queue, err := b.s.liveQueue()
 	if err != nil {
@@ -510,22 +536,18 @@ func (b *syncDriveBackend) Upload(ctx context.Context, request foldersync.Upload
 			return foldersync.Node{}, errors.Join(foldersync.ErrUnknown, err)
 		}
 	}
-	fileID, err := queue.Send(ctx, upload.DirectRequest{
-		ID: request.ID, Path: request.Path, ParentID: request.ParentID, Name: request.Name, Checkpoint: request.Checkpoint, Slot: slot,
-		SaveSlot: func(slot *drive.UploadSlot) error {
-			grant, err := json.Marshal(slot.OSS)
-			if err != nil {
-				return err
-			}
-			return request.SaveSlot(slot.File.ID, grant)
-		},
-	}, func(task upload.Task) {
+	req := directUpload(request)
+	req.Slot = slot
+	fileID, err := queue.Send(ctx, req, func(task upload.Task) {
 		if progress != nil {
 			progress(task.Done, task.Size)
 		}
 	})
 	if err != nil {
-		return foldersync.Node{ID: fileID}, b.mutationError(err)
+		if errors.Is(err, upload.ErrUnknown) {
+			err = errors.Join(foldersync.ErrUnknown, err)
+		}
+		return foldersync.Node{ID: fileID}, b.classify(err)
 	}
 	// Sending every byte to OSS is not cloud completion. The final drive
 	// object must be complete and its downloaded bytes must match the source.

@@ -103,8 +103,8 @@ func init() {
 			Ja:    "このコンピュータで %d 件のアップロードが進行中です。終了すると中断されますが、クラウド側のタスクには影響しません。",
 			Ko:    "이 컴퓨터에서 업로드 %d개가 진행 중입니다. 종료하면 중단되지만 클라우드 작업은 그대로 유지됩니다. ",
 		},
-		"%s还没提交，退出的话不会保留。":    {Hant: "%s還沒送出，結束後不會保留。", En: "%s hasn't been submitted yet and will be lost if you quit. ", Ja: "%sはまだ送信されていないため、終了すると失われます。", Ko: "%s이(가) 아직 제출되지 않아 종료하면 사라집니다. "},
-		"仅需收起窗口时，点击「继续运行」即可。": {Hant: "僅需收起視窗時，點擊「繼續執行」即可。", En: "To just hide the window, click \"Keep running\".", Ja: "ウインドウを閉じるだけなら「実行を続ける」を選んでください。", Ko: "창만 닫으려면 ‘계속 실행’을 누르세요."},
+		"%s还没提交，退出的话不会保留。": {Hant: "%s還沒送出，結束後不會保留。", En: "%s hasn't been submitted yet and will be lost if you quit. ", Ja: "%sはまだ送信されていないため、終了すると失われます。", Ko: "%s이(가) 아직 제출되지 않아 종료하면 사라집니다. "},
+		"仍要退出 PKP 吗？":      {Hant: "仍要結束 PKP 嗎？", En: "Do you still want to quit PKP?", Ja: "それでも PKP を終了しますか？", Ko: "그래도 PKP를 종료하시겠습니까?"},
 
 		// notify.go
 		"请从「应用程序」里的 PKP.app 打开，系统才允许发通知":                   {Hant: "請從「應用程式」裡的 PKP.app 開啟，系統才允許傳送通知", En: "Open PKP.app from Applications so macOS allows notifications", Ja: "通知を許可するには、「アプリケーション」から PKP.app を開いてください", Ko: "알림을 받으려면 응용 프로그램 폴더의 PKP.app으로 실행하세요"},

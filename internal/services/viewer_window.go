@@ -12,7 +12,10 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
-const viewerReturnWait = time.Minute
+const (
+	viewerReturnWait = time.Minute
+	viewerAckWait    = 45 * time.Second // allow a main-page reload and its one startup retry
+)
 
 // ViewerWindowState is an independent snapshot, never a mirror of selection.
 type ViewerWindowState struct {
@@ -297,7 +300,9 @@ func (d *DriveService) ReturnViewerToMain(ctx context.Context, state ViewerWindo
 	req := &menuRequest{
 		MenuBarOpen: MenuBarOpen{Target: "viewer", Viewer: &ViewerReturnRequest{Account: s.key, State: state}},
 		done:        make(chan bool, 1),
+		deadline:    time.NewTimer(viewerReturnWait),
 	}
+	defer req.deadline.Stop()
 	// Registration and withdrawal must not pass each other. No UI calls
 	// under viewerMu, including asynchronous dispatch on a reentrant UI loop.
 	if !d.menu.enqueue(req) {
@@ -338,8 +343,6 @@ func (d *DriveService) ReturnViewerToMain(ctx context.Context, state ViewerWindo
 }
 
 func (d *DriveService) waitViewerReturn(ctx context.Context, id uint, req *menuRequest) (bool, error) {
-	timer := time.NewTimer(viewerReturnWait)
-	defer timer.Stop()
 	select {
 	case accepted := <-req.done:
 		return accepted, nil
@@ -349,7 +352,7 @@ func (d *DriveService) waitViewerReturn(ctx context.Context, id uint, req *menuR
 		if d.menu.cancelReturn(id, req) {
 			return false, ctx.Err()
 		}
-	case <-timer.C:
+	case <-req.deadline.C:
 		if d.menu.cancelReturn(id, req) {
 			return false, i18n.New("主窗口未确认接收，查看窗口已保留，请重试。")
 		}

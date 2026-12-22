@@ -355,9 +355,7 @@ export function CancelSignIn(): $CancellablePromise<void> {
 }
 
 /**
- * CancelUpload stops one of an account's queued or running uploads; its
- * placeholder file on the server and whatever it had sent are discarded,
- * Resumable upload or not.
+ * CancelUpload stops a pending upload. Only verified unfinished files are discarded.
  */
 export function CancelUpload(account: string, id: string): $CancellablePromise<void> {
     return $Call.ByID(394968990, account, id);
@@ -1043,7 +1041,7 @@ export function RemoveTasks(account: string, taskIDs: string[] | null, deleteFil
 
 /**
  * RemoveUpload drops one of an account's uploads from the list, stopping it
- * first if needed. A placeholder it kept for Resumable upload goes to the trash.
+ * first if needed. A completed file stays on the drive.
  */
 export function RemoveUpload(account: string, id: string): $CancellablePromise<void> {
     return $Call.ByID(697639396, account, id);
@@ -1509,6 +1507,14 @@ export function StopRemove(account: string): $CancellablePromise<void> {
 }
 
 /**
+ * StopUploads returns one error string per id, empty for success. Keep the
+ * account fixed for the entire batch, including while another account opens.
+ */
+export function StopUploads(account: string, ids: string[] | null, remove: boolean): $CancellablePromise<string[] | null> {
+    return $Call.ByID(4122225773, account, ids, remove);
+}
+
+/**
  * SuggestionReviews is an account's explicit keep-as-is decisions, oldest first.
  */
 export function SuggestionReviews(account: string): $CancellablePromise<$models.SuggestionReview[] | null> {
@@ -1709,13 +1715,8 @@ export function UploadFiles(account: string, paths: string[] | null, parentID: s
     return $Call.ByID(379961131, account, paths, parentID);
 }
 
-/**
- * Uploads lists every account's upload records, each account's oldest
- * first, including the ones an earlier session left in the journal. An
- * account whose session ended still lists what it was uploading.
- */
-export function Uploads(): $CancellablePromise<$models.UploadTask[] | null> {
-    return $Call.ByID(1532620493);
+export function UploadSnapshot(): $CancellablePromise<$models.UploadSnapshot> {
+    return $Call.ByID(3952478920);
 }
 
 /**

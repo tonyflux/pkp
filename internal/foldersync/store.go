@@ -1,6 +1,7 @@
 package foldersync
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -98,18 +99,49 @@ func atomicJSON(path string, v any) error {
 	return atomicBytes(path, b)
 }
 
+// Encoder adds a newline. Keep exactly Marshal's bytes on disk and in the
+// digest, including when an old client verifies a baseline generation.
+type compactJSON struct{ io.Writer }
+
+func (w compactJSON) Write(p []byte) (int, error) {
+	data := bytes.TrimSuffix(p, []byte("\n"))
+	n, err := w.Writer.Write(data)
+	if n == len(data) {
+		n = len(p)
+	}
+	return n, err
+}
+
+func atomicHashedJSON(path string, v any, sum *[sha256.Size]byte) error {
+	h := sha256.New()
+	err := atomicWrite(path, func(w io.Writer) error {
+		return json.NewEncoder(compactJSON{io.MultiWriter(w, h)}).Encode(v)
+	})
+	if err == nil {
+		h.Sum(sum[:0])
+	}
+	return err
+}
+
 func atomicBytes(path string, b []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	return atomicWrite(path, func(w io.Writer) error {
+		_, err := w.Write(b)
+		return err
+	})
+}
+
+func atomicWrite(path string, write func(io.Writer) error) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".sync-store-")
+	f, err := os.CreateTemp(dir, ".sync-store-")
 	if err != nil {
 		return err
 	}
 	name := f.Name()
-	defer os.Remove(name)
 	if err = f.Chmod(0600); err == nil {
-		_, err = f.Write(b)
+		err = write(f)
 	}
 	if err == nil {
 		err = f.Sync()
@@ -118,10 +150,13 @@ func atomicBytes(path string, b []byte) error {
 	if err == nil {
 		err = closeErr
 	}
-	if err != nil {
-		return err
+	if err == nil {
+		err = syncfs.DurableReplace(name, path)
 	}
-	return syncfs.DurableReplace(name, path)
+	if err != nil {
+		_ = os.Remove(name)
+	}
+	return err
 }
 
 func readJSON(path string, v any) error {
@@ -180,10 +215,16 @@ func (m *Manager) writeManifestLocked(removing *runtimePair, final bool) error {
 			v.Pairs = append(v.Pairs, r.record)
 		}
 	}
+	path := filepath.Join(m.opts.Dir, "pairs.json")
+	if removing == nil {
+		m.storeErr = atomicHashedJSON(path, v, &m.manifestHash)
+		return m.storeErr
+	}
+	// Only removal needs an independent copy for an exact retry.
 	data, err := json.Marshal(v)
 	if err == nil {
-		err = atomicBytes(filepath.Join(m.opts.Dir, "pairs.json"), data)
-		if err != nil && removing != nil {
+		err = atomicBytes(path, data)
+		if err != nil {
 			m.retry = &removalWrite{pair: removing, data: data, final: final, proof: m.removalProofLocked()}
 		}
 	}
@@ -230,11 +271,12 @@ func (m *Manager) saveBaselineLocked(r *runtimePair) error {
 	}
 	version := uid()
 	f := baselineFile{Version: version, Entries: r.record.Baseline}
-	if err := atomicJSON(filepath.Join(m.opts.Dir, r.record.Pair.ID, "baseline-"+version+".json"), f); err != nil {
+	var sum [sha256.Size]byte
+	if err := atomicHashedJSON(filepath.Join(m.opts.Dir, r.record.Pair.ID, "baseline-"+version+".json"), f, &sum); err != nil {
 		r.broken = true
 		return err
 	}
-	r.record.BaselineHash = digest(f)
+	r.record.BaselineHash = hex.EncodeToString(sum[:])
 	r.record.Version = version
 	if err := m.saveLocked(); err != nil {
 		r.broken = true
