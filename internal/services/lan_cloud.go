@@ -117,6 +117,10 @@ func (c *lanCloud) AccountIdentity(ctx context.Context, accountID string) (strin
 	return a.user, nil
 }
 
+func liveCloudEntry(f *drive.File, owner string) bool {
+	return !f.Trashed && f.DeleteTime == "" && (f.UserID == "" || f.UserID == owner)
+}
+
 func (c *lanCloud) get(ctx context.Context, a lanAccount, id string) (*drive.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -147,7 +151,7 @@ func (c *lanCloud) get(ctx context.Context, a lanAccount, id string) (*drive.Fil
 	if err := c.current(a); err != nil {
 		return nil, err
 	}
-	if f.ID != id || f.Trashed || f.DeleteTime != "" || f.UserID != "" && f.UserID != a.user {
+	if f.ID != id || !liveCloudEntry(f, a.user) {
 		return nil, errLANSource
 	}
 	f.UserID = a.user
@@ -204,7 +208,7 @@ func (c *lanCloud) prefetchPath(ctx context.Context, a lanAccount, root, id stri
 	seen := make(map[string]bool, len(files))
 	for i := range files {
 		f := &files[i]
-		if !slices.Contains(missing, f.ID) || seen[f.ID] || f.Trashed || f.DeleteTime != "" || f.UserID != "" && f.UserID != a.user || f.Kind != drive.KindFile && f.Kind != drive.KindFolder {
+		if !slices.Contains(missing, f.ID) || seen[f.ID] || !liveCloudEntry(f, a.user) || f.Kind != drive.KindFile && f.Kind != drive.KindFolder {
 			return nil
 		}
 		if !f.IsFolder() && (f.Name == "" || f.Phase == "" || f.ModifiedTime == "" && f.Hash == "" && f.MD5Checksum == "") {
@@ -249,42 +253,46 @@ func (c *lanCloud) within(ctx context.Context, a lanAccount, rootID, id string) 
 	if err := c.prefetchPath(ctx, a, rootID, id); err != nil {
 		return nil, err
 	}
-	f, err := c.get(ctx, a, id)
-	if err != nil {
-		return nil, err
-	}
-	node := f
-	seen := map[string]bool{}
 	path := make([]string, 0, 8)
-	for range 512 {
-		if seen[node.ID] {
-			return nil, errLANScope
-		}
-		seen[node.ID] = true
+	f, err := walkCloudPath(rootID, id, func(nodeID string) (*drive.File, error) {
 		if len(path) <= 64 {
-			path = append(path, node.ID)
+			path = append(path, nodeID)
 		}
-		if node.ID == rootID {
-			if !node.IsFolder() {
-				return nil, errLANScope
-			}
-			c.rememberPath(a, rootID, id, path)
-			return f, nil
-		}
-		if node.ParentID == "" {
-			if rootID == "" {
-				c.rememberPath(a, rootID, id, path)
-				return f, nil
-			}
+		return c.get(ctx, a, nodeID)
+	})
+	if err == nil {
+		c.rememberPath(a, rootID, id, path)
+	}
+	return f, err
+}
+
+// Each lookup must prove the exact live ID in the same account. An empty
+// root means the drive root, never an arbitrary missing ancestor.
+func walkCloudPath(rootID, id string, lookup func(string) (*drive.File, error)) (*drive.File, error) {
+	var target *drive.File
+	seen := map[string]bool{}
+	for range 512 {
+		if seen[id] {
 			return nil, errLANScope
 		}
-		node, err = c.get(ctx, a, node.ParentID)
+		seen[id] = true
+		node, err := lookup(id)
 		if err != nil {
 			return nil, err
 		}
-		if !node.IsFolder() {
+		if (target != nil || id == rootID) && !node.IsFolder() {
 			return nil, errLANScope
 		}
+		if target == nil {
+			target = node
+		}
+		if id == rootID || rootID == "" && node.ParentID == "" {
+			return target, nil
+		}
+		if node.ParentID == "" {
+			break
+		}
+		id = node.ParentID
 	}
 	return nil, errLANScope
 }
@@ -421,7 +429,7 @@ func (c *lanCloud) list(ctx context.Context, accountID, rootID, parentID, identi
 			return nil, "", err
 		}
 		for _, f := range page.Files {
-			if f.ID == "" || f.ParentID != parentID || f.Trashed || f.DeleteTime != "" || seen[f.ID] || f.UserID != "" && f.UserID != a.user {
+			if f.ID == "" || f.ParentID != parentID || !liveCloudEntry(&f, a.user) || seen[f.ID] {
 				return nil, "", errLANSource
 			}
 			f.UserID = a.user

@@ -26,5 +26,9 @@ func catalogOpenRoot(path string) (*os.Root, error) {
 }
 
 func catalogPublish(root *os.File, from, to string) error {
-	return unix.Renameat2(int(root.Fd()), from, int(root.Fd()), to, unix.RENAME_NOREPLACE)
+	return publishNoReplace(root, from, root, to)
+}
+
+func publishNoReplace(src *os.File, from string, dst *os.File, to string) error {
+	return unix.Renameat2(int(src.Fd()), from, int(dst.Fd()), to, unix.RENAME_NOREPLACE)
 }

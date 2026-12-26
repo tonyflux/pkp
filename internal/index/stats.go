@@ -2,6 +2,7 @@ package index
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 )
@@ -158,6 +159,39 @@ func (s *Store) Children(parentID string, limit int) ([]Row, error) {
 	out, err := collect(rows)
 	if err != nil {
 		return nil, fmt.Errorf("index: children of %s: %w", parentID, err)
+	}
+	return out, nil
+}
+
+// FolderThumbnails samples direct files for one live page. Unlike Covers,
+// this needs neither counts nor sorting, even in large folders without artwork.
+func (s *Store) FolderThumbnails(ctx context.Context, parent string, ids []string) (map[string]string, error) {
+	args := make([]any, 1, len(ids)+1)
+	args[0] = parent
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT f.id, COALESCE((
+		SELECT thumbnail_link FROM (
+			SELECT thumbnail_link, phase, delete_time FROM files
+			WHERE parent_id=f.id AND trashed=0 AND kind='drive#file' LIMIT 32
+		) WHERE thumbnail_link<>'' AND phase='PHASE_TYPE_COMPLETE' AND delete_time='' LIMIT 1
+	), '') FROM files f WHERE f.parent_id=? AND f.trashed=0 AND f.delete_time=''
+	AND f.kind='drive#folder' AND f.id IN (`+placeholders(len(ids))+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]string, len(ids))
+	for rows.Next() {
+		var id, link string
+		if err := rows.Scan(&id, &link); err != nil {
+			return nil, err
+		}
+		out[id] = link
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

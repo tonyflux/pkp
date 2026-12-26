@@ -31,6 +31,13 @@ type spaceRecord struct {
 	References      map[string]localReference `json:"references"`
 }
 
+// OpenNoFollow pins a directory or opens a file without following links in any
+// component. Callers imposing a size limit must check the handle before reading:
+// OpenLocal also fingerprints the contents on Linux.
+func OpenNoFollow(path string, directory bool) (*os.File, error) {
+	return openAbsolute(path, directory)
+}
+
 // OpenLocal opens a regular file without following any link or directory reparse.
 // The token fingerprints the opened object, not a subsequent path lookup.
 func OpenLocal(path string) (*os.File, string, error) {

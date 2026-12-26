@@ -82,6 +82,21 @@ func TestWithinAndChildren(t *testing.T) {
 	}
 }
 
+func TestFolderThumbnailsStayInLivePage(t *testing.T) {
+	s := openTemp(t)
+	image := file("f1", "a", "photo", 1)
+	image.ThumbnailLink = "photo"
+	pending := file("f2", "b", "preview", 1)
+	pending.ThumbnailLink, pending.Phase = "pending", "PHASE_TYPE_RUNNING"
+	moved := file("f3", "c", "private", 1)
+	moved.ThumbnailLink = "outside"
+	upsert(t, s, folder("a", "p", "A"), folder("b", "p", "B"), folder("c", "other", "C"), image, pending, moved)
+	got, err := s.FolderThumbnails(t.Context(), "p", []string{"a", "b", "c"})
+	if err != nil || got["a"] != "photo" || got["b"] != "" || got["c"] != "" {
+		t.Fatalf("covers: %v %v", got, err)
+	}
+}
+
 // A cover leads with pictures, then other files, then subfolders, newest
 // first in each; trashed entries are neither shown nor counted.
 func TestCovers(t *testing.T) {

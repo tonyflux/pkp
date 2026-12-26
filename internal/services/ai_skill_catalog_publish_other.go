@@ -20,5 +20,9 @@ func catalogOpenRoot(path string) (*os.Root, error) {
 }
 
 func catalogPublish(root *os.File, from, to string) error {
-	return errors.New("atomic skill installation is unavailable on this platform")
+	return publishNoReplace(root, from, root, to)
+}
+
+func publishNoReplace(src *os.File, from string, dst *os.File, to string) error {
+	return errors.ErrUnsupported
 }
