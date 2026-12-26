@@ -1,23 +1,15 @@
 <script setup lang="ts">
-// The account dialogs: Add account /
-// Sign in again, Local note, Sign out and remove, and the two questions a switch or a play
-// may ask. One modal at a time, whichever accounts.dialog names. Esc, the
-// scrim and × give the safe answer; focus stays inside and goes back to
-// where it was when the dialog opened.
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import Icon from "./Icon.vue";
-import Orbit from "./Orbit.vue";
+import { computed, nextTick, reactive, ref, watch } from "vue";
+import AssistantSheet from "./AssistantSheet.vue";
+import SignInForm from "./SignInForm.vue";
 import AccountIdentity from "./AccountIdentity.vue";
-import QRSignIn from "./QRSignIn.vue";
-import { completeQRSignIn } from "../store";
-import { WORKSPACE_QUERY, keychainName } from "../dom";
+import { WORKSPACE_QUERY } from "../dom";
 import { maskLogin } from "../format";
 import {
   accountById,
   accountLabel,
   accountName,
   accounts,
-  cancelSignIn,
   closeAccountDialog,
   cloudOf,
   currentAccount,
@@ -25,36 +17,21 @@ import {
   loadTasks,
   removeAccount,
   renameAccount,
-  submitSignIn,
   uploadActive,
-  type AccountDialog,
 } from "../store";
-import { DriveService, type SavedSignIn } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import { t } from "../i18n";
 
 const LABEL_MAX = 24;
 
 const dialog = computed(() => accounts.dialog);
-const sheet = ref<HTMLElement>();
-const loginField = ref<HTMLInputElement>();
-const passwordField = ref<HTMLInputElement>();
-const passwordShown = ref(false);
+const signin = ref<InstanceType<typeof SignInForm>>();
 const renameField = ref<HTMLInputElement>();
 
 // The account the dialog is about.
 const subject = computed(() => {
   const d = dialog.value;
   if (!d) return null;
-  switch (d.kind) {
-    case "signin":
-    case "rename":
-    case "remove":
-      return accountById(d.account);
-    case "leave":
-      return d.target ? accountById(d.target) : null;
-    case "replace":
-      return accountById(d.owner);
-  }
+  return accountById(d.kind === "replace" ? d.owner : d.kind === "leave" ? d.target : d.account);
 });
 
 const currentLabel = computed(() => accountLabel(currentAccount.value) || t("当前账号"));
@@ -75,88 +52,6 @@ const title = computed(() => {
   }
   return "";
 });
-
-/* ---------- Add account / Sign in again ---------- */
-
-const emptySaved = (): SavedSignIn => ({ supported: false, account: "", hasPassword: false, remember: false, autoSignIn: false });
-const signin = reactive({ login: "", password: "", label: "", remember: true, autoSignIn: true, pending: false, error: "" });
-const saved = ref<SavedSignIn>(emptySaved());
-const mode = ref<"qr" | "password">("qr");
-const changingMode = ref(false);
-async function setMode(value: "qr" | "password") {
-  if (value === mode.value || changingMode.value) return;
-  const d = accounts.dialog;
-  const serial = ++signinSerial;
-  changingMode.value = true;
-  if (signin.pending) await cancelSignIn();
-  changingMode.value = false;
-  if (accounts.dialog !== d || serial !== signinSerial) return;
-  signin.pending = false;
-  mode.value = value;
-  passwordShown.value = false;
-  signin.error = "";
-  void nextTick(() => document.getElementById(value === "qr" ? "account-qr-tab" : "account-password-tab")?.focus());
-}
-// Bumped whenever an answer in flight stops mattering: the form was closed,
-// or another one opened.
-let signinSerial = 0;
-
-const reauth = computed(() => dialog.value?.kind === "signin" && !!dialog.value.account);
-// The remembered password stands in for an empty field, for its own account only.
-const usesSaved = computed(
-  () => saved.value.hasPassword && !!saved.value.account && signin.login.trim() === saved.value.account,
-);
-
-function toggleRemember() {
-  signin.remember = !signin.remember;
-  if (!signin.remember) signin.autoSignIn = false;
-}
-
-function toggleAutoSignIn() {
-  signin.autoSignIn = !signin.autoSignIn;
-  if (signin.autoSignIn) signin.remember = true;
-}
-
-async function submitSignin() {
-  const d = accounts.dialog;
-  if (mode.value !== "password") return;
-  if (d?.kind !== "signin" || signin.pending) return;
-  const login = signin.login.trim();
-  const label = signin.label.trim();
-  if (!login || (!signin.password && !usesSaved.value)) {
-    signin.error = t("请填写账号和密码");
-    (login ? passwordField : loginField).value?.focus();
-    return;
-  }
-  if (!d.account && [...label].length > LABEL_MAX) {
-    signin.error = t("本机备注最多 {n} 个字", { n: LABEL_MAX });
-    return;
-  }
-  signin.error = "";
-  signin.pending = true;
-  passwordShown.value = false;
-  const serial = ++signinSerial;
-  const res = await submitSignIn({
-    login,
-    password: signin.password,
-    label: d.account ? "" : label,
-    account: d.account,
-    remember: signin.remember,
-    autoSignIn: signin.autoSignIn,
-  });
-  // Closed or replaced meanwhile: the answer is nobody's any more.
-  if (serial !== signinSerial) return;
-  signin.pending = false;
-  if (!res.failure) {
-    if (accounts.dialog === d) closeAccountDialog();
-    return;
-  }
-  if (res.failure === "cancelled") return;
-  signin.error = res.message || t("登录失败，请稍后再试");
-  signin.password = "";
-  await nextTick();
-  passwordField.value?.focus();
-}
 
 /* ---------- Local note ---------- */
 
@@ -221,7 +116,7 @@ async function confirmRemove() {
   if (ok && accounts.dialog === d) closeAccountDialog();
 }
 
-/* ---------- the two questions ---------- */
+/* ---------- confirmation ---------- */
 
 const leaveText = computed(() => {
   const d = dialog.value;
@@ -235,64 +130,25 @@ const leaveText = computed(() => {
     : t("「{what}」属于「{owner}」，不会转到新账号执行。", { what: d.what, owner: currentLabel.value });
 });
 
-function answer(go: boolean) {
-  const d = accounts.dialog;
-  if (d?.kind === "leave" || d?.kind === "replace") d.resolve(go);
-}
-
-/* ---------- opening, closing, focus ---------- */
-
-// Esc, ×, Cancel and the scrim: a sign-in in flight is called off first, and
-// its late answer ignored.
 async function dismiss() {
-  const d = accounts.dialog;
-  if (signin.pending) {
-    signinSerial += 1;
-    await cancelSignIn();
-    signin.pending = false;
-  }
-  if (accounts.dialog === d) closeAccountDialog();
+  const d = dialog.value;
+  if (signin.value) await signin.value.cancel();
+  if (dialog.value === d) closeAccountDialog();
 }
 
-function focusDefault() {
-  void nextTick(() => {
-    const el = sheet.value?.querySelector<HTMLElement>("[data-autofocus]");
-    el?.focus({ preventScroll: true });
-    if (el instanceof HTMLInputElement && el === renameField.value) el.select();
-  });
-}
-
-async function open(d: AccountDialog) {
-  signinSerial += 1;
-  mode.value = "qr";
-  passwordShown.value = false;
-  changingMode.value = false;
-  Object.assign(signin, { login: "", password: "", label: "", remember: true, autoSignIn: true, pending: false, error: "" });
-  saved.value = emptySaved();
-  Object.assign(rename, { name: "", error: "", saving: false });
-  Object.assign(removal, { removing: false, checking: false });
-  const a = subject.value;
-  if (d.kind === "rename") rename.name = a?.label || accountLabel(a);
-  if (d.kind === "signin") signin.login = d.account ? (a?.login ?? "") : "";
-  focusDefault();
-
-  if (d.kind === "signin") {
-    const s = await DriveService.SavedSignIn(d.account).catch(() => null);
-    if (!s || accounts.dialog !== d) return;
-    saved.value = s;
-    // Sign in again starts from the login remembered for that account, unless
-    // the user has typed meanwhile; Add account starts empty.
-    if (d.account && s.account && (!signin.login || signin.login === a?.login)) signin.login = s.account;
-    signin.remember = s.remember;
-    signin.autoSignIn = s.autoSignIn;
-  } else if (d.kind === "remove" && a && !a.needsPassword) {
+watch(dialog, async (d) => {
+  if (d?.kind === "rename") {
+    Object.assign(rename, { name: subject.value?.label || accountLabel(subject.value), error: "", saving: false });
+    await nextTick();
+    renameField.value?.select();
+  } else if (d?.kind === "remove") {
+    Object.assign(removal, { removing: false, checking: false });
+    if (!subject.value || subject.value.needsPassword) return;
     removal.checking = true;
-    await loadTasks(false, a.id).catch(() => undefined);
+    await loadTasks(false, d.account).catch(() => undefined);
     if (accounts.dialog === d) removal.checking = false;
   }
-}
-
-let opener: HTMLElement | null = null;
+}, { immediate: true });
 
 // The visible Switch account trigger, for when what opened the dialog is gone (a
 // row of the panel, or a page the dialog's answer replaced).
@@ -301,310 +157,64 @@ function triggerFallback(): HTMLElement | null {
   return (window.matchMedia(WORKSPACE_QUERY).matches ? shown.at(-1) : shown[0]) ?? null;
 }
 
-function restoreFocus() {
-  const from = opener;
-  opener = null;
-  void nextTick(() => {
-    if (accounts.dialog) return;
-    const target = from && from.isConnected && from !== document.body ? from : triggerFallback();
-    target?.focus({ preventScroll: true });
-  });
-}
-
-watch(
-  dialog,
-  (d, old) => {
-    if (d && !old) opener = document.activeElement as HTMLElement | null;
-    if (d && d !== old) void open(d);
-    if (!d && old) restoreFocus();
-  },
-  { flush: "pre", immediate: true },
-);
-
-function focusables(): HTMLElement[] {
-  const found = sheet.value?.querySelectorAll<HTMLElement>(
-    'button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])',
-  );
-  return found ? Array.from(found) : [];
-}
-
-function onKeydown(event: KeyboardEvent) {
-  if (event.key !== "Tab") return;
-  const items = focusables();
-  if (!items.length) return;
-  const first = items[0];
-  const last = items[items.length - 1];
-  const active = document.activeElement;
-  if (event.shiftKey && (active === first || !sheet.value?.contains(active))) {
-    event.preventDefault();
-    last.focus();
-  } else if (!event.shiftKey && active === last) {
-    event.preventDefault();
-    first.focus();
-  }
-}
-
-// The dialog owns Esc ahead of everything behind it.
-function onEscape(event: KeyboardEvent) {
-  if (event.key !== "Escape" || !accounts.dialog) return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  dismiss();
-}
-
-// Focus that wanders out (a click on the page behind) comes back in.
-function onFocusIn(event: FocusEvent) {
-  if (!accounts.dialog || !sheet.value) return;
-  if (sheet.value.contains(event.target as Node)) return;
-  (focusables()[0] ?? sheet.value).focus({ preventScroll: true });
-}
-
-// A press that starts and ends on the scrim closes; a drag out of a field
-// does not.
-let pressedScrim = false;
-function onScrimDown(event: PointerEvent) {
-  pressedScrim = event.target === event.currentTarget;
-}
-function onScrimClick(event: MouseEvent) {
-  if (pressedScrim && event.target === event.currentTarget) dismiss();
-  pressedScrim = false;
-}
-
-onMounted(() => {
-  window.addEventListener("keydown", onEscape, true);
-  document.addEventListener("focusin", onFocusIn);
-});
-onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onEscape, true);
-  document.removeEventListener("focusin", onFocusIn);
-});
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="dialog" class="scrim account-scrim" @pointerdown="onScrimDown" @click="onScrimClick">
-      <section
-        ref="sheet"
-        class="sheet glass glass-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="account-dialog-title"
-        tabindex="-1"
-        @keydown="onKeydown"
-      >
-        <header>
-          <h2 id="account-dialog-title">{{ title }}</h2>
-          <button type="button" class="quiet icon close" :title="t('关闭')" :aria-label="t('关闭')" @click="dismiss">
-            <Icon name="close" :size="16" />
-          </button>
-        </header>
-
-        <!-- Add account / Sign in again -->
-        <form v-if="dialog.kind === 'signin'" class="body" novalidate @submit.prevent="submitSignin">
-          <p class="lead">
-            {{ reauth ? t("重新登录此账号即可恢复使用，原有任务仍归属该账号。") : t("添加更多 PikPak 账号，统一管理多个云盘空间。") }}
-          </p>
-          <div class="signin-tabs" role="tablist" :aria-label="t('登录方式')" @keydown.left.prevent="setMode(mode === 'qr' ? 'password' : 'qr')" @keydown.right.prevent="setMode(mode === 'qr' ? 'password' : 'qr')">
-            <button id="account-qr-tab" type="button" role="tab" :aria-selected="mode === 'qr'" aria-controls="account-qr-panel" :tabindex="mode === 'qr' ? 0 : -1" @click="setMode('qr')">{{ t("扫码登录") }}</button>
-            <button id="account-password-tab" type="button" role="tab" :aria-selected="mode === 'password'" aria-controls="account-password-panel" :tabindex="mode === 'password' ? 0 : -1" @click="setMode('password')">{{ t("密码登录") }}</button>
-          </div>
-          <div v-if="mode === 'qr'" id="account-qr-panel" role="tabpanel" aria-labelledby="account-qr-tab">
-            <QRSignIn :key="dialog.account" :account="dialog.account" @complete="completeQRSignIn" />
-            <p v-if="!reauth" class="foot">{{ t("登录后可在账号菜单中添加本机备注") }}</p>
-            <div class="actions"><button type="button" @click="dismiss">{{ t("取消") }}</button></div>
-          </div>
-          <div v-else id="account-password-panel" class="password-panel" role="tabpanel" aria-labelledby="account-password-tab">
-          <label class="field">
-            <span>{{ t("账号（邮箱或手机号）") }}</span>
-            <input
-              ref="loginField"
-              v-model="signin.login"
-              autocomplete="username"
-              spellcheck="false"
-              placeholder="you@example.com"
-              :data-autofocus="reauth ? undefined : ''"
-            />
-          </label>
-          <div class="field">
-            <label for="account-signin-password">{{ t("密码") }}</label>
-            <div class="pw-field">
-              <input
-                id="account-signin-password"
-                ref="passwordField"
-                v-model="signin.password"
-                :type="passwordShown ? 'text' : 'password'"
-                autocomplete="current-password"
-                autocapitalize="off"
-                spellcheck="false"
-                :placeholder="usesSaved ? t('已记住密码，可直接登录') : ''"
-                :data-autofocus="reauth ? '' : undefined"
-              />
-              <button
-                type="button"
-                class="pw-eye"
-                :aria-label="passwordShown ? t('隐藏密码') : t('显示密码')"
-                :aria-pressed="passwordShown"
-                @mousedown.prevent
-                @click="passwordShown = !passwordShown"
-              >
-                <Icon :name="passwordShown ? 'eyeOff' : 'eye'" :size="18" />
-              </button>
-            </div>
-          </div>
-          <label v-if="!reauth" class="field">
-            <span>{{ t("本机备注") }} <small>{{ t("可选") }}</small></span>
-            <input v-model="signin.label" :maxlength="LABEL_MAX" :placeholder="t('例如：影视收藏')" />
-          </label>
-
-          <div v-if="saved.supported" class="choices">
-            <button
-              type="button"
-              class="choice"
-              :class="{ on: signin.remember }"
-              role="checkbox"
-              :aria-checked="signin.remember"
-              :title="t('账号信息仅保存在本地，密码将加密存入系统{keychain}', { keychain: keychainName })"
-              @click="toggleRemember"
-            >
-              <i class="box"><Icon v-if="signin.remember" name="check" :size="12" /></i>
-              {{ t("记住账号密码") }}
-            </button>
-            <button
-              type="button"
-              class="choice"
-              :class="{ on: signin.autoSignIn }"
-              role="checkbox"
-              :aria-checked="signin.autoSignIn"
-              :title="t('登录失效时用记住的密码自动登录')"
-              @click="toggleAutoSignIn"
-            >
-              <i class="box"><Icon v-if="signin.autoSignIn" name="check" :size="12" /></i>
-              {{ t("自动登录") }}
-            </button>
-          </div>
-
-          <p class="error" :class="{ shown: !!signin.error }" role="alert">{{ signin.error }}</p>
-
-          <div class="actions">
-            <button type="button" @click="dismiss">{{ t("取消") }}</button>
-            <button type="submit" class="primary" :class="{ working: signin.pending }" :disabled="signin.pending">
-              <Orbit v-if="signin.pending" :size="15" :label="t('正在登录')" />
-              {{ signin.pending ? t("正在登录…") : reauth ? t("重新登录") : t("登录并添加") }}
-            </button>
-          </div>
-          </div>
-          <p class="foot">{{ t("登录成功后切换到此账号；同一账号不会重复添加。") }}</p>
-        </form>
-
-        <!-- Local note -->
-        <form v-else-if="dialog.kind === 'rename'" class="body" novalidate @submit.prevent="saveRename">
-          <p class="lead">{{ t("仅修改在本机显示的名称，不影响 PikPak 账号昵称。") }}</p>
-          <label class="field">
-            <span>{{ t("本机备注") }}</span>
-            <input ref="renameField" v-model="rename.name" :maxlength="LABEL_MAX" required data-autofocus />
-          </label>
-          <small v-if="subject" class="login">{{ maskLogin(subject.login) }}</small>
-          <p class="error" :class="{ shown: !!rename.error }" role="alert">{{ rename.error }}</p>
-          <div class="actions">
-            <button type="button" @click="dismiss">{{ t("取消") }}</button>
-            <button type="submit" class="primary" :class="{ working: rename.saving }" :disabled="rename.saving">
-              {{ t("保存备注") }}
-            </button>
-          </div>
-        </form>
-
-        <!-- Sign out and remove -->
-        <div v-else-if="dialog.kind === 'remove'" class="body">
-          <AccountIdentity class="owner" :account="subject" />
-          <p class="lead">{{ localText }}</p>
-          <p class="note">{{ t("该账号的同步任务也将一并取消，已同步完成的本地与云端文件均会保留。") }}</p>
-          <p v-if="cloudNote" class="note" role="status">{{ cloudNote }}</p>
-          <p class="foot">{{ t("仅在本机移除登录状态，不会删除云盘文件或取消已有分享。") }}</p>
-          <div class="actions">
-            <button type="button" data-autofocus @click="dismiss">{{ t("保留账号") }}</button>
-            <button
-              type="button"
-              class="danger"
-              :class="{ working: removal.removing }"
-              :disabled="removal.removing"
-              @click="confirmRemove"
-            >
-              {{ removal.removing ? t("正在移除…") : t("退出并移除") }}
-            </button>
-          </div>
-        </div>
-
-        <!-- An unsubmitted sheet belongs to the account on screen. -->
-        <div v-else-if="dialog.kind === 'leave'" class="body">
-          <p class="lead">{{ leaveText }}</p>
-          <div class="actions">
-            <button type="button" data-autofocus @click="answer(false)">{{ t("留在当前账号") }}</button>
-            <button type="button" class="danger" @click="answer(true)">{{ t("放弃并切换") }}</button>
-          </div>
-        </div>
-
-        <!-- Another account's video is playing. -->
-        <div v-else-if="dialog.kind === 'replace'" class="body">
-          <p class="lead">
-            {{ t("将停止「{from}」的播放并保存进度，再播放「{to}」的视频。", { from: accountLabel(subject) || t("原账号"), to: currentLabel }) }}
-          </p>
-          <div class="actions">
-            <button type="button" data-autofocus @click="answer(false)">{{ t("继续原视频") }}</button>
-            <button type="button" class="primary" @click="answer(true)">{{ t("播放此视频") }}</button>
-          </div>
-        </div>
-      </section>
+  <AssistantSheet v-if="dialog" :key="dialog.kind + ':' + subject?.id" class="account-scrim"
+    labelledby="account-dialog-title" :focus-fallback="triggerFallback" @close="dismiss">
+    <h2 id="account-dialog-title">{{ title }}</h2>
+    <div v-if="dialog.kind === 'signin'" class="body">
+      <p class="lead">{{ dialog.account ? t("重新登录此账号即可恢复使用，原有任务仍归属该账号。") : t("添加更多 PikPak 账号，统一管理多个云盘空间。") }}</p>
+      <SignInForm ref="signin" :account="dialog.account" :keep-current="!!dialog.shortcut" @cancel="dismiss" />
+      <p class="foot">{{ dialog.shortcut ? t("登录后继续打开快捷方式，不切换浏览账号。") : t("登录成功后切换到此账号；同一账号不会重复添加。") }}</p>
     </div>
-  </Teleport>
+
+    <form v-else-if="dialog.kind === 'rename'" class="body" novalidate @submit.prevent="saveRename">
+      <p class="lead">{{ t("仅修改在本机显示的名称，不影响 PikPak 账号昵称。") }}</p>
+      <label class="field">
+        <span>{{ t("本机备注") }}</span>
+        <input ref="renameField" v-model="rename.name" :maxlength="LABEL_MAX" required data-autofocus />
+      </label>
+      <small v-if="subject" class="login">{{ maskLogin(subject.login) }}</small>
+      <p class="error" :class="{ shown: !!rename.error }" role="alert">{{ rename.error }}</p>
+      <div class="actions">
+        <button type="button" @click="dismiss">{{ t("取消") }}</button>
+        <button type="submit" class="primary" :class="{ working: rename.saving }" :disabled="rename.saving">{{ t("保存备注") }}</button>
+      </div>
+    </form>
+    <div v-else-if="dialog.kind === 'remove'" class="body">
+      <AccountIdentity class="owner" :account="subject" />
+      <p class="lead">{{ localText }}</p>
+      <p class="note">{{ t("该账号的同步任务也将一并取消，已同步完成的本地与云端文件均会保留。") }}</p>
+      <p v-if="cloudNote" class="note" role="status">{{ cloudNote }}</p>
+      <p class="foot">{{ t("仅在本机移除登录状态，不会删除云盘文件或取消已有分享。") }}</p>
+      <div class="actions">
+        <button type="button" data-autofocus @click="dismiss">{{ t("保留账号") }}</button>
+        <button type="button" class="danger" :class="{ working: removal.removing }" :disabled="removal.removing" @click="confirmRemove">
+          {{ removal.removing ? t("正在移除…") : t("退出并移除") }}
+        </button>
+      </div>
+    </div>
+    <div v-else class="body">
+      <p v-if="dialog.kind === 'leave'" class="lead">{{ leaveText }}</p>
+      <p v-else class="lead">{{ t("将停止「{from}」的播放并保存进度，再播放「{to}」的视频。", { from: accountLabel(subject) || t("原账号"), to: accountName(dialog.target) }) }}</p>
+      <div class="actions">
+        <button type="button" data-autofocus @click="dialog.resolve(false)">{{ dialog.kind === 'leave' ? t("留在当前账号") : t("继续原视频") }}</button>
+        <button type="button" :class="dialog.kind === 'leave' ? 'danger' : 'primary'" @click="dialog.resolve(true)">{{ dialog.kind === 'leave' ? t("放弃并切换") : t("播放此视频") }}</button>
+      </div>
+    </div>
+  </AssistantSheet>
 </template>
 
+<style>
+.account-scrim.ai-scrim { z-index: 50; animation-duration: 0.16s; }
+.account-scrim .ai-sheet { width: min(480px, calc(100vw - 32px)); gap: 14px; padding: 24px; border-radius: 28px; animation-duration: 0.16s; scrollbar-width: thin; }
+.account-scrim #account-dialog-title { margin: 0; padding-right: 44px; font-size: 22px; font-weight: 700; overflow-wrap: anywhere; }
+.account-scrim .ai-sheet-close { top: 18px; right: 16px; width: 40px; height: 40px; }
+@media (prefers-reduced-motion: reduce) { .account-scrim.ai-scrim, .account-scrim .ai-sheet { animation: none; } }
+</style>
+
 <style scoped>
-.signin-tabs { display: flex; padding: 3px; border-radius: 10px; background: var(--accent-soft); }
-.signin-tabs button { flex: 1; padding: 9px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--fg-dim); font-size: 13px; }
-.signin-tabs button[aria-selected="true"] { background: var(--primary); color: var(--on-primary); box-shadow: none; }
-.password-panel { display: flex; flex-direction: column; gap: 14px; }
-/* Above every other sheet: its questions come up over them. */
-.account-scrim {
-  z-index: 50;
-  padding: 16px;
-  animation-duration: 0.16s;
-}
-
-.sheet {
-  width: min(480px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
-  overflow-y: auto;
-  scrollbar-width: thin;
-  gap: 14px;
-  padding: 24px;
-  border-radius: 28px;
-  animation-duration: 0.16s;
-}
-
-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-h2 {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-  text-wrap: balance;
-}
-
-.close {
-  flex: none;
-  width: 40px;
-  height: 40px;
-  min-height: 40px;
-  margin: -6px -8px 0 0;
-}
-
 .body {
   display: flex;
   flex-direction: column;
@@ -632,92 +242,11 @@ h2 {
   color: var(--fg);
 }
 
-.field > span small {
-  font-weight: 500;
-  color: var(--fg-dim);
-}
-
-.field input {
-  height: 44px;
-  font-size: 15px;
-}
-
-.pw-field {
-  position: relative;
-  display: flex;
-}
-
-.pw-field input {
-  flex: 1;
-  min-width: 0;
-  padding-right: 44px;
-}
-
-.pw-eye {
-  position: absolute;
-  right: 2px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 36px;
-  min-height: 34px;
-  padding: 0;
-  border-color: transparent;
-  background: transparent;
-  color: var(--fg-dim);
-}
-
-.pw-eye:active:not(:disabled) {
-  transform: translateY(-50%);
-}
-
+.field input { height: 44px; font-size: 15px; }
 .login {
   margin-top: -6px;
   font-size: 13px;
   color: var(--fg-dim);
-}
-
-.choices {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 18px;
-}
-
-/* As on the sign-in page: a box and its words, not a pill. */
-.choice {
-  min-height: 40px;
-  padding: 0;
-  gap: 8px;
-  border: none;
-  border-radius: 6px;
-  background: none;
-  color: var(--fg-dim);
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.choice:hover:not(:disabled) {
-  background: none;
-  color: var(--fg);
-}
-
-.choice.on {
-  color: var(--fg);
-}
-
-.box {
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 5px;
-  border: 1.5px solid var(--line-strong);
-  color: var(--on-primary);
-  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
-}
-
-.choice.on .box {
-  border-color: transparent;
-  background: var(--primary) border-box;
 }
 
 .error {
@@ -753,6 +282,7 @@ h2 {
 
 .foot {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: 12px;
   color: var(--fg-dim);
   text-wrap: pretty;
@@ -774,10 +304,4 @@ h2 {
   font-weight: 600;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .account-scrim,
-  .sheet {
-    animation: none;
-  }
-}
 </style>

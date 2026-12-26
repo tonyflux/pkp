@@ -13,9 +13,10 @@ import Icon from "./Icon.vue";
 import { inSelectMenu } from "../dom";
 import { t } from "../i18n";
 
-const props = withDefaults(defineProps<{ labelledby: string; dismissable?: boolean; wide?: boolean }>(), { dismissable: true, wide: false });
+const props = withDefaults(defineProps<{ labelledby: string; dismissable?: boolean; wide?: boolean; focusFallback?: () => HTMLElement | null }>(), { dismissable: true, wide: false });
 const emit = defineEmits<{ (e: "close"): void }>();
 
+defineOptions({ inheritAttrs: false });
 const sheetId = Symbol();
 const isTop = () => sheetStack[sheetStack.length - 1] === sheetId;
 const panel = ref<HTMLElement>();
@@ -50,7 +51,7 @@ function onKeydown(event: KeyboardEvent) {
 
 // The sheet owns Esc ahead of the page behind it; an open select menu inside keeps its own.
 function onEscape(event: KeyboardEvent) {
-  if (!isTop() || event.key !== "Escape" || inSelectMenu(event)) return;
+  if (!isTop() || event.key !== "Escape" || inSelectMenu(event) || document.documentElement.hasAttribute("data-locked")) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   close();
@@ -58,7 +59,7 @@ function onEscape(event: KeyboardEvent) {
 
 // Focus that wanders out (a click on the scrim, a stray Tab from the page) comes back in.
 function onFocusIn(event: FocusEvent) {
-  if (!isTop() || !panel.value) return;
+  if (!isTop() || !panel.value || document.documentElement.hasAttribute("data-locked")) return;
   const target = event.target as HTMLElement | null;
   if (target && (panel.value.contains(target) || target.closest("[data-select-list]"))) return;
   (focusables()[0] ?? panel.value).focus({ preventScroll: true });
@@ -80,6 +81,7 @@ onMounted(async () => {
   window.addEventListener("keydown", onEscape, true);
   document.addEventListener("focusin", onFocusIn);
   await nextTick();
+  if (!isTop() || document.documentElement.hasAttribute("data-locked")) return;
   const start = panel.value?.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)") ?? focusables()[0] ?? panel.value;
   start?.focus({ preventScroll: true });
 });
@@ -94,16 +96,16 @@ onBeforeUnmount(() => {
   // sheet that came up in its place has focus already and keeps it.
   const back = opener;
   void nextTick(() => {
-    if (document.activeElement && document.activeElement !== document.body) return;
-    if (back?.isConnected && !back.matches(":disabled")) back.focus({ preventScroll: true });
-    else document.getElementById("ai-prompt")?.focus({ preventScroll: true });
+    if (document.documentElement.hasAttribute("data-locked") || (document.activeElement && document.activeElement !== document.body)) return;
+    if (back?.isConnected && back !== document.body && !back.matches(":disabled")) back.focus({ preventScroll: true });
+    else (props.focusFallback ? props.focusFallback() : document.getElementById("ai-prompt"))?.focus({ preventScroll: true });
   });
 });
 </script>
 
 <template>
   <Teleport to="body">
-    <div class="scrim ai-scrim" @pointerdown="onScrimDown" @click="onScrimClick">
+    <div class="scrim ai-scrim" :class="$attrs.class" @pointerdown="onScrimDown" @click="onScrimClick">
       <section
         ref="panel"
         class="sheet glass glass-sheet ai-sheet"

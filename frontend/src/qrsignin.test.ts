@@ -210,7 +210,7 @@ describe("QR sign-in expiration", () => {
     view.account.value = "successor";
     await settle();
     expect(backend.cancel).toHaveBeenCalledExactlyOnceWith("qr-current");
-    expect(backend.begin).toHaveBeenLastCalledWith({ account: "successor", label: "" });
+    expect(backend.begin).toHaveBeenLastCalledWith(expect.objectContaining({ account: "successor", label: "" }));
     await vi.advanceTimersByTimeAsync(1000);
     expect(backend.poll).toHaveBeenLastCalledWith("qr-successor");
 

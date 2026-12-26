@@ -517,11 +517,10 @@ export function entryKey(entry: Entry): string {
  *   replace  another account's video is playing: stop it and play this one?
  */
 export type AccountDialog =
-  | { kind: "signin"; account: string }
+  | { kind: "signin"; account: string; shortcut?: (success: boolean) => void }
   | { kind: "rename"; account: string }
   | { kind: "remove"; account: string }
-  | { kind: "leave"; target: string; what: string; delivery?: number; resolve: (go: boolean) => void }
-  | { kind: "replace"; owner: string; resolve: (go: boolean) => void };
+  | (Question & { resolve: (go: boolean) => void });
 
 export const accounts = reactive({
   // Every account on this computer, in the order added.
@@ -1928,12 +1927,14 @@ function unsubmitted(skipSearch = false): string {
  * closing it is No. (The executor form: the project's TypeScript 4.9 has no
  * typings for Promise.withResolvers, and macOS 12's WebKit may lack it.)
  */
-type Question = { kind: "leave"; target: string; what: string; delivery?: number } | { kind: "replace"; owner: string };
+type Question =
+  | { kind: "leave"; target: string; what: string; delivery?: number }
+  | { kind: "replace"; owner: string; target: string };
 function ask(question: Question): Promise<boolean> {
   return new Promise((resolve) => {
     const answer = (go: boolean) => {
       const d = accounts.dialog;
-      if ((d?.kind === "leave" || d?.kind === "replace") && d.resolve === answer) accounts.dialog = null;
+      if (d && "resolve" in d && d.resolve === answer) accounts.dialog = null;
       resolve(go);
     };
     accounts.dialog = { ...question, resolve: answer };
@@ -2086,8 +2087,11 @@ export async function openSignIn(account = "") {
 /** closeAccountDialog closes the dialog without an answer; a question counts as No. */
 export function closeAccountDialog() {
   const d = accounts.dialog;
-  if (d && (d.kind === "leave" || d.kind === "replace")) d.resolve(false);
-  else accounts.dialog = null;
+  if (d && "resolve" in d) d.resolve(false);
+  else {
+    accounts.dialog = null;
+    if (d?.kind === "signin") d.shortcut?.(false);
+  }
 }
 
 /** PikPak's own sign-up page, opened in the browser: PKP has no sign-up form. */
@@ -2126,7 +2130,22 @@ async function applySignInResult(res: SignInResult): Promise<SignInResult> {
   externalAccountChanges++;
   try {
     const from = currentId.value;
-    if (accounts.dialog?.kind === "signin") accounts.dialog = null;
+    const login = accounts.dialog?.kind === "signin" ? accounts.dialog : null;
+    if (login) accounts.dialog = null;
+    if (login?.shortcut || (res.account.id && res.account.id !== res.status.accountId)) {
+      void loadUploads();
+      try {
+        if (login?.account === from && res.status.accountId === from) {
+          if (!drive.status?.configured && ui.route === "files" && places.has(from)) restorePlace(from, false);
+          drive.status = res.status;
+          void loadAccountData();
+        }
+        await loadAccounts();
+      } finally {
+        login?.shortcut?.(res.account.id === login.account);
+      }
+      return res;
+    }
     const id = res.status.accountId;
     // Re-login installs a different queue. Reconcile parked records even when
     // their successful cleanup won't emit another visible state.

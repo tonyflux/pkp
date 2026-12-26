@@ -6,7 +6,7 @@ import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
 import { t } from "../i18n";
 
-const props = withDefaults(defineProps<{ account?: string; label?: string; networkLink?: boolean }>(), { account: "", label: "" });
+const props = withDefaults(defineProps<{ account?: string; label?: string; networkLink?: boolean; keepCurrent?: boolean }>(), { account: "", label: "" });
 const emit = defineEmits<{ complete: [result: SignInResult]; network: [] }>();
 const state = ref("loading");
 const image = ref("");
@@ -95,7 +95,7 @@ async function begin() {
   image.value = "";
   deadline.value = 0;
   try {
-    const result = await DriveService.BeginQRSignIn({ account: props.account, label: props.label.trim() });
+    const result = await DriveService.BeginQRSignIn({ account: props.account, label: props.label.trim(), keepCurrent: props.keepCurrent });
     if (serial !== generation) { cancel(result.id); return; }
     session = result.id;
     state.value = result.state;
