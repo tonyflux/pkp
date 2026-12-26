@@ -1,0 +1,958 @@
+package services
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tonyflux/pkp/internal/drive"
+	"github.com/tonyflux/pkp/internal/i18n"
+	"github.com/tonyflux/pkp/internal/netproxy"
+	"github.com/tonyflux/pkp/internal/upload"
+)
+
+const (
+	licenseFileName    = "license.json"
+	licenseDocLimit    = 16 * 1024
+	licenseAPIResponse = 64 * 1024
+)
+
+var (
+	errLicenseAccount       = i18n.New("请选择许可证所属账号")
+	errLicenseCodeRequired  = i18n.New("请输入有效的激活码")
+	errLicenseIdentity      = i18n.New("账号身份发生变化，请重新登录后再试")
+	errLicenseNotConfigured = i18n.New("当前构建未配置许可证校验服务或公钥")
+	errLicenseInvalid       = i18n.New("云端或本地 PKP 许可证无效，签名校验未通过")
+	errLicenseOwner         = i18n.New("PKP 许可证绑定的 PikPak 账号与当前账号不符")
+	errLicenseExpired       = i18n.New("PKP 许可证已过期")
+	errLicenseRevoked       = i18n.New("PKP 许可证已被吊销")
+	errLicenseDeviceLimit   = i18n.New("已达到该许可证的最大激活设备数上限")
+	errLicenseInvalidCode   = i18n.New("激活码无效")
+	errLicenseCodeUsed      = i18n.New("激活码已被使用")
+	errLicenseCodeExpired   = i18n.New("激活码已过期")
+	errLicenseRateLimited   = i18n.New("请求过于频繁，请稍后再试")
+	errLicenseConflict      = i18n.New("云端 PKP 许可证文件存在冲突，请先在 PikPak 中核对")
+	errLicenseUnconfirmed   = i18n.New("云端 PKP 许可证尚未确认完成，请稍后重新检查")
+)
+
+func (d *DriveService) licenseConfigured() bool {
+	return d.licenseAPI != "" && len(d.licenseKey) == ed25519.PublicKeySize
+}
+
+// LicenseDocument is the signed roaming credential stored at /.pkp/license.json
+// and cached per account in license-<key>.json.
+type LicenseDocument struct {
+	Version      int      `json:"version"`
+	LicenseID    string   `json:"licenseId"`
+	PikPakUserID string   `json:"pikpakUserId"`
+	Tier         string   `json:"tier"`
+	Features     []string `json:"features"`
+	IssuedAt     string   `json:"issuedAt"`
+	ExpiresAt    string   `json:"expiresAt"`
+	RoamToken    string   `json:"roamToken"`
+	Signature    string   `json:"signature"`
+}
+
+// LicenseStatus describes one PikPak account's verified PKP license state.
+type LicenseStatus struct {
+	AccountID    string   `json:"accountId"`
+	UserID       string   `json:"userId"`
+	Active       bool     `json:"active"`
+	Source       string   `json:"source"`
+	LicenseID    string   `json:"licenseId"`
+	Tier         string   `json:"tier"`
+	Features     []string `json:"features"`
+	IssuedAt     string   `json:"issuedAt"`
+	ExpiresAt    string   `json:"expiresAt"`
+	VerifiedMode string   `json:"verifiedMode"`
+	CloudSaved   bool     `json:"cloudSaved"`
+	CloudError   string   `json:"cloudError,omitempty"`
+	DeviceCount  int      `json:"deviceCount"`
+	MaxDevices   int      `json:"maxDevices"`
+}
+
+type licenseAPIError struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
+}
+
+type licenseActivateResponse struct {
+	License     LicenseDocument `json:"license"`
+	DeviceCount int             `json:"deviceCount"`
+	MaxDevices  int             `json:"maxDevices"`
+}
+
+type licenseVerifyResponse struct {
+	Valid       bool     `json:"valid"`
+	Tier        string   `json:"tier"`
+	Features    []string `json:"features"`
+	ExpiresAt   string   `json:"expiresAt"`
+	DeviceCount int      `json:"deviceCount"`
+	MaxDevices  int      `json:"maxDevices"`
+}
+
+type cloudOp struct {
+	d          *DriveService
+	s          *accountSession
+	client     *drive.Client
+	user       string
+	generation uint64
+}
+
+func (op *cloudOp) live(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	op.d.mu.RLock()
+	present := op.d.byKeyLocked(op.s.key)
+	op.s.mu.RLock()
+	client, tokens, user, expired := op.s.client, op.s.tokens, op.s.rec.UserID, op.s.needsPassword
+	generation := op.s.licenseGeneration
+	op.s.mu.RUnlock()
+	op.d.mu.RUnlock()
+	if present == nil {
+		return errNoSuchAccount
+	}
+	if expired {
+		return drive.ErrPasswordRequired
+	}
+	if present != op.s || client != op.client || tokens == nil || user == "" || user != op.user || generation != op.generation {
+		return errLicenseIdentity
+	}
+	token, err := tokens.Current()
+	if err != nil {
+		return err
+	}
+	if token.UserID == "" || token.UserID != op.user {
+		return errLicenseIdentity
+	}
+	return ctx.Err()
+}
+
+func (op *cloudOp) validate(file *drive.File, parent, name string) error {
+	if file == nil || file.ID == "" || file.ParentID != parent || file.Name != name || file.Trashed {
+		return errLicenseConflict
+	}
+	if file.UserID != "" && file.UserID != op.user {
+		return errLicenseOwner
+	}
+	return nil
+}
+
+func (op *cloudOp) find(ctx context.Context, parent, name string) (*drive.File, error) {
+	params := drive.ListFilesParams{ParentID: parent, Filters: drive.OnlyLive(), Limit: drive.MaxListLimit, Order: drive.OrderNameAsc}
+	seen := map[string]bool{}
+	var match *drive.File
+	for {
+		if err := op.live(ctx); err != nil {
+			return nil, err
+		}
+		page, err := op.client.ListFiles(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range page.Files {
+			if file.Name != name {
+				continue
+			}
+			if match != nil {
+				return nil, errLicenseConflict
+			}
+			if err := op.validate(&file, parent, name); err != nil {
+				return nil, err
+			}
+			match = &file
+		}
+		if page.NextPageToken == "" {
+			return match, nil
+		}
+		if seen[page.NextPageToken] {
+			return nil, errLicenseConflict
+		}
+		seen[page.NextPageToken] = true
+		params.PageToken = page.NextPageToken
+	}
+}
+
+func (op *cloudOp) read(ctx context.Context, id, parent, name string) ([]byte, error) {
+	if err := op.live(ctx); err != nil {
+		return nil, err
+	}
+	file, err := op.client.GetFile(ctx, id, drive.GetFileParams{Usage: drive.UsageFetch})
+	if err != nil {
+		return nil, err
+	}
+	if err := op.validate(file, parent, name); err != nil {
+		return nil, err
+	}
+	if file.ID != id || file.Kind != drive.KindFile {
+		return nil, errLicenseConflict
+	}
+	if file.Phase != drive.PhaseComplete || file.ContentLink() == "" {
+		return nil, errLicenseUnconfirmed
+	}
+	if err := op.live(ctx); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, file.ContentLink(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := netproxy.Client().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errLicenseUnconfirmed
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, licenseDocLimit+1))
+	if err != nil {
+		return nil, errors.Join(errLicenseUnconfirmed, err)
+	}
+	if len(data) > licenseDocLimit {
+		return nil, errLicenseInvalid
+	}
+	return data, nil
+}
+
+func (op *cloudOp) ensureRootFolder(ctx context.Context) (string, error) {
+	dir, err := op.find(ctx, "", ".pkp")
+	if err != nil {
+		return "", err
+	}
+	if dir != nil {
+		if dir.Kind != drive.KindFolder {
+			return "", errLicenseConflict
+		}
+		return dir.ID, nil
+	}
+	if err := op.live(ctx); err != nil {
+		return "", err
+	}
+	_, createErr := op.client.EnsureFolder(ctx, "", ".pkp")
+	if createErr == nil {
+		requestSync(op.s)
+	} else if sessionEnded(createErr) {
+		return "", createErr
+	}
+	dir, err = op.find(ctx, "", ".pkp")
+	if err != nil {
+		return "", errors.Join(err, createErr)
+	}
+	if dir == nil {
+		return "", errors.Join(errLicenseUnconfirmed, createErr)
+	}
+	if dir.Kind != drive.KindFolder {
+		return "", errLicenseConflict
+	}
+	return dir.ID, nil
+}
+
+func (op *cloudOp) uploadStaged(ctx context.Context, folder, prefix string, data []byte) (string, error) {
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", err
+	}
+	name := prefix + hex.EncodeToString(random[:]) + ".tmp"
+	if err := op.live(ctx); err != nil {
+		return "", err
+	}
+	slot, err := op.client.CreateUpload(ctx, drive.UploadParams{ParentID: folder, Name: name, Size: int64(len(data))})
+	if err != nil {
+		if sessionEnded(err) {
+			return "", err
+		}
+		return "", errors.Join(errLicenseUnconfirmed, err)
+	}
+	requestSync(op.s)
+	if err := op.validate(&slot.File, folder, name); err != nil {
+		return "", err
+	}
+	grant := slot.OSS
+	if slot.File.Kind != drive.KindFile || grant == nil || grant.Endpoint == "" || grant.Bucket == "" || grant.Key == "" || grant.AccessKeyID == "" || grant.AccessKeySecret == "" || grant.SecurityToken == "" {
+		return "", errLicenseUnconfirmed
+	}
+	if err := op.live(ctx); err != nil {
+		return "", err
+	}
+	if err := upload.PutBytes(ctx, *grant, data); err != nil {
+		return "", err
+	}
+	ticker := time.NewTicker(taskPoll)
+	defer ticker.Stop()
+	for {
+		if err := op.live(ctx); err != nil {
+			return "", err
+		}
+		file, err := op.client.GetFile(ctx, slot.File.ID, drive.GetFileParams{})
+		if err != nil {
+			return "", err
+		}
+		if err := op.validate(file, folder, name); err != nil {
+			return "", err
+		}
+		if file.ID != slot.File.ID || file.Kind != drive.KindFile {
+			return "", errLicenseConflict
+		}
+		if file.Phase == drive.PhaseComplete {
+			break
+		}
+		if file.Phase == drive.PhaseError {
+			return "", errLicenseUnconfirmed
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-ticker.C:
+		}
+	}
+	stored, err := op.read(ctx, slot.File.ID, folder, name)
+	if err != nil {
+		return "", err
+	}
+	if !bytes.Equal(stored, data) {
+		return "", errLicenseInvalid
+	}
+	return slot.File.ID, nil
+}
+
+func normalizeLicenseFeatures(features []string) ([]string, error) {
+	seen := make(map[string]struct{}, len(features))
+	out := make([]string, 0, len(features))
+	for _, raw := range features {
+		f := strings.TrimSpace(raw)
+		if f == "" || strings.ContainsAny(f, "\n\r,") {
+			return nil, errLicenseInvalid
+		}
+		if _, ok := seen[f]; ok {
+			continue
+		}
+		seen[f] = struct{}{}
+		out = append(out, f)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func canonicalLicensePayload(doc LicenseDocument) ([]byte, error) {
+	if doc.Version != 1 {
+		return nil, errLicenseInvalid
+	}
+	fields := []string{doc.LicenseID, doc.PikPakUserID, doc.Tier, doc.IssuedAt, doc.ExpiresAt, doc.RoamToken}
+	for _, f := range fields {
+		if f == "" || strings.ContainsAny(f, "\n\r") {
+			return nil, errLicenseInvalid
+		}
+	}
+	features, err := normalizeLicenseFeatures(doc.Features)
+	if err != nil {
+		return nil, err
+	}
+	payload := strings.Join([]string{
+		"pkp-license-v1",
+		strconv.Itoa(doc.Version),
+		doc.LicenseID,
+		doc.PikPakUserID,
+		doc.Tier,
+		strings.Join(features, ","),
+		doc.IssuedAt,
+		doc.ExpiresAt,
+		doc.RoamToken,
+	}, "\n")
+	return []byte(payload), nil
+}
+
+func verifyLicenseDocument(doc LicenseDocument, expectedUserID string, pub ed25519.PublicKey, now time.Time) error {
+	if len(pub) != ed25519.PublicKeySize {
+		return errLicenseNotConfigured
+	}
+	if expectedUserID == "" || doc.PikPakUserID == "" {
+		return errLicenseInvalid
+	}
+	if doc.PikPakUserID != expectedUserID {
+		return errLicenseOwner
+	}
+	payload, err := canonicalLicensePayload(doc)
+	if err != nil {
+		return err
+	}
+	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(doc.Signature))
+	if err != nil || len(sig) != ed25519.SignatureSize || !ed25519.Verify(pub, payload, sig) {
+		return errLicenseInvalid
+	}
+	issuedAt, err := time.Parse(time.RFC3339Nano, doc.IssuedAt)
+	if err != nil {
+		return errLicenseInvalid
+	}
+	expiresAt, err := time.Parse(time.RFC3339Nano, doc.ExpiresAt)
+	if err != nil || !expiresAt.After(issuedAt) {
+		return errLicenseInvalid
+	}
+	if !now.Before(expiresAt) {
+		return errLicenseExpired
+	}
+	return nil
+}
+
+func (d *DriveService) licenseHTTPClient() *http.Client {
+	if d.licenseHTTP != nil {
+		return d.licenseHTTP
+	}
+	return netproxy.Client()
+}
+
+func (d *DriveService) licenseClock() time.Time {
+	if d.licenseNow != nil {
+		return d.licenseNow()
+	}
+	return time.Now()
+}
+
+func (d *DriveService) licensePath(key string) (string, bool) {
+	if d.configErr != nil || key == "" {
+		return "", false
+	}
+	return d.accountFile(key, "license-", ".json"), true
+}
+
+func (d *DriveService) readLocalLicense(key string) (*LicenseDocument, error) {
+	path, ok := d.licensePath(key)
+	if !ok {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var doc LicenseDocument
+	if len(bytes.TrimSpace(data)) == 0 || json.Unmarshal(data, &doc) != nil {
+		return nil, errLicenseInvalid
+	}
+	return &doc, nil
+}
+
+func (d *DriveService) writeLocalLicense(key string, doc LicenseDocument) error {
+	path, ok := d.licensePath(key)
+	if !ok {
+		return nil
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func (d *DriveService) removeLocalLicense(key string) {
+	if path, ok := d.licensePath(key); ok {
+		_ = os.Remove(path)
+		_ = os.Remove(path + ".tmp")
+	}
+}
+
+func (d *DriveService) licenseDeviceID() (string, error) {
+	if d.configErr != nil {
+		return "", d.configErr
+	}
+	d.accountsMu.Lock()
+	defer d.accountsMu.Unlock()
+	path := filepath.Join(d.configDir, "license-device")
+	if raw, err := os.ReadFile(path); err == nil {
+		id := strings.TrimSpace(string(raw))
+		if len(id) >= 16 && len(id) <= 64 {
+			return id, nil
+		}
+	}
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	id := "dev_" + hex.EncodeToString(b[:])
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(id), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func mapLicenseServerError(code string) error {
+	switch code {
+	case "invalid_code":
+		return errLicenseInvalidCode
+	case "code_used":
+		return errLicenseCodeUsed
+	case "code_expired":
+		return errLicenseCodeExpired
+	case "license_revoked":
+		return errLicenseRevoked
+	case "license_expired":
+		return errLicenseExpired
+	case "owner_mismatch":
+		return errLicenseOwner
+	case "device_limit":
+		return errLicenseDeviceLimit
+	case "rate_limited":
+		return errLicenseRateLimited
+	case "invalid_token":
+		return errLicenseInvalid
+	default:
+		return errLicenseInvalid
+	}
+}
+
+func (d *DriveService) postLicenseJSON(ctx context.Context, path string, reqBody, out any) (int, string, error) {
+	raw, err := json.Marshal(reqBody)
+	if err != nil {
+		return 0, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.licenseAPI+path, bytes.NewReader(raw))
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := d.licenseHTTPClient().Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, licenseAPIResponse))
+	if err != nil {
+		return resp.StatusCode, "", err
+	}
+	if resp.StatusCode/100 != 2 {
+		var apiErr licenseAPIError
+		_ = json.Unmarshal(body, &apiErr)
+		return resp.StatusCode, apiErr.Error, fmt.Errorf("license server HTTP %d (%s)", resp.StatusCode, apiErr.Error)
+	}
+	if out != nil {
+		if err := json.Unmarshal(body, out); err != nil {
+			return resp.StatusCode, "", err
+		}
+	}
+	return resp.StatusCode, "", nil
+}
+
+func (d *DriveService) verifyLicenseOnline(ctx context.Context, op *cloudOp, doc LicenseDocument, account, source string, cloudSaved bool) (LicenseStatus, error) {
+	if err := verifyLicenseDocument(doc, op.user, d.licenseKey, d.licenseClock()); err != nil {
+		return LicenseStatus{}, err
+	}
+	if err := op.live(ctx); err != nil {
+		return LicenseStatus{}, err
+	}
+	features, _ := normalizeLicenseFeatures(doc.Features)
+	tier := doc.Tier
+	expiresAt := doc.ExpiresAt
+	verifiedMode := "offline"
+	var deviceCount, maxDevices int
+
+	if d.licenseAPI != "" {
+		deviceID, devErr := d.licenseDeviceID()
+		if devErr != nil {
+			return LicenseStatus{}, devErr
+		}
+		var res licenseVerifyResponse
+		code, errCode, postErr := d.postLicenseJSON(ctx, "/v1/license/verify", map[string]string{
+			"licenseId":    doc.LicenseID,
+			"pikpakUserId": op.user,
+			"roamToken":    doc.RoamToken,
+			"deviceId":     deviceID,
+		}, &res)
+		if postErr == nil && res.Valid {
+			verifiedMode = "online"
+			deviceCount = res.DeviceCount
+			maxDevices = res.MaxDevices
+			if res.Tier != "" {
+				tier = res.Tier
+			}
+			if res.ExpiresAt != "" {
+				expiresAt = res.ExpiresAt
+			}
+			if len(res.Features) > 0 {
+				if normalized, nErr := normalizeLicenseFeatures(res.Features); nErr == nil {
+					features = normalized
+				}
+			}
+		} else if code != http.StatusTooManyRequests && errCode != "rate_limited" && code >= 400 && code < 500 && errCode != "" {
+			if source == "local" && (errCode == "license_revoked" || errCode == "license_expired" || errCode == "invalid_token" || errCode == "owner_mismatch") {
+				d.removeLocalLicense(op.s.key)
+			}
+			return LicenseStatus{}, mapLicenseServerError(errCode)
+		}
+	}
+
+	if source == "cloud" {
+		if writeErr := d.writeLocalLicense(op.s.key, doc); writeErr != nil {
+			d.log.Warn("license: failed to update local cache", "error", writeErr)
+		}
+	}
+
+	return LicenseStatus{
+		AccountID:    account,
+		UserID:       op.user,
+		Active:       true,
+		Source:       source,
+		LicenseID:    doc.LicenseID,
+		Tier:         tier,
+		Features:     features,
+		IssuedAt:     doc.IssuedAt,
+		ExpiresAt:    expiresAt,
+		VerifiedMode: verifiedMode,
+		CloudSaved:   cloudSaved,
+		DeviceCount:  deviceCount,
+		MaxDevices:   maxDevices,
+	}, nil
+}
+
+// CheckLicense inspects the account's /.pkp/license.json (read-only on PikPak)
+// and falls back to the local license cache, verifying the Ed25519 signature,
+// PikPak user_id binding, expiry, and optionally online device/revocation state.
+// Free users with no license experience zero cloud writes.
+func (d *DriveService) CheckLicense(ctx context.Context, account string) (LicenseStatus, error) {
+	if account == "" {
+		return LicenseStatus{}, errLicenseAccount
+	}
+	s, err := d.sessionFor(account)
+	if err != nil {
+		return LicenseStatus{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, driveTimeout)
+	defer cancel()
+	s.licenseMu.Lock()
+	defer s.licenseMu.Unlock()
+
+	var status LicenseStatus
+	err = d.doIn(ctx, s, func(ctx context.Context, client *drive.Client) error {
+		s.mu.RLock()
+		op := cloudOp{d: d, s: s, client: client, user: s.rec.UserID, generation: s.licenseGeneration}
+		s.mu.RUnlock()
+		if err := op.live(ctx); err != nil {
+			return err
+		}
+
+		var cloudDoc *LicenseDocument
+		dir, err := op.find(ctx, "", ".pkp")
+		if err != nil {
+			return err
+		}
+		if dir != nil {
+			if dir.Kind != drive.KindFolder {
+				return errLicenseConflict
+			}
+			file, err := op.find(ctx, dir.ID, licenseFileName)
+			if err != nil {
+				return err
+			}
+			if file != nil {
+				if file.Kind != drive.KindFile {
+					return errLicenseConflict
+				}
+				if file.Phase != drive.PhaseComplete {
+					return errLicenseUnconfirmed
+				}
+				raw, err := op.read(ctx, file.ID, dir.ID, licenseFileName)
+				if err != nil {
+					return err
+				}
+				var parsed LicenseDocument
+				if len(bytes.TrimSpace(raw)) == 0 || json.Unmarshal(raw, &parsed) != nil {
+					return errLicenseInvalid
+				}
+				cloudDoc = &parsed
+			}
+		}
+
+		if cloudDoc != nil {
+			st, cloudErr := d.verifyLicenseOnline(ctx, &op, *cloudDoc, account, "cloud", true)
+			if cloudErr == nil {
+				status = st
+				return nil
+			}
+			// If a stale cloud credential failed (e.g. rotated roamToken whose upload failed),
+			// fall back to a distinct valid local credential before rejecting the user.
+			if localDoc, localReadErr := d.readLocalLicense(s.key); localReadErr == nil && localDoc != nil && localDoc.RoamToken != cloudDoc.RoamToken {
+				if localSt, localErr := d.verifyLicenseOnline(ctx, &op, *localDoc, account, "local", false); localErr == nil {
+					localSt.CloudError = cloudErr.Error()
+					status = localSt
+					return nil
+				}
+			}
+			return cloudErr
+		}
+
+		localDoc, err := d.readLocalLicense(s.key)
+		if err != nil {
+			return err
+		}
+		if localDoc == nil {
+			status = LicenseStatus{AccountID: account, UserID: op.user, Active: false}
+			return nil
+		}
+		status, err = d.verifyLicenseOnline(ctx, &op, *localDoc, account, "local", false)
+		return err
+	})
+	return status, err
+}
+
+// ActivateLicense exchanges an activation or rebind code with the PKP license
+// server, verifies the returned Ed25519 signature and user_id locally, stores
+// it locally, and optionally saves /.pkp/license.json to the account's PikPak drive.
+func (d *DriveService) ActivateLicense(ctx context.Context, account, code string, saveToCloud bool) (LicenseStatus, error) {
+	if account == "" {
+		return LicenseStatus{}, errLicenseAccount
+	}
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return LicenseStatus{}, errLicenseCodeRequired
+	}
+	if !d.licenseConfigured() {
+		return LicenseStatus{}, errLicenseNotConfigured
+	}
+	s, err := d.sessionFor(account)
+	if err != nil {
+		return LicenseStatus{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, driveTimeout)
+	defer cancel()
+	s.licenseMu.Lock()
+	defer s.licenseMu.Unlock()
+
+	var status LicenseStatus
+	err = d.doIn(ctx, s, func(ctx context.Context, client *drive.Client) error {
+		s.mu.RLock()
+		op := cloudOp{d: d, s: s, client: client, user: s.rec.UserID, generation: s.licenseGeneration}
+		s.mu.RUnlock()
+		if err := op.live(ctx); err != nil {
+			return err
+		}
+
+		deviceID, devErr := d.licenseDeviceID()
+		if devErr != nil {
+			return devErr
+		}
+		var res licenseActivateResponse
+		httpCode, errCode, postErr := d.postLicenseJSON(ctx, "/v1/license/activate", map[string]string{
+			"code":         code,
+			"pikpakUserId": op.user,
+			"deviceId":     deviceID,
+		}, &res)
+		if postErr != nil {
+			if httpCode == http.StatusTooManyRequests || errCode == "rate_limited" {
+				return errLicenseRateLimited
+			}
+			if httpCode >= 400 && httpCode < 500 && errCode != "" {
+				return mapLicenseServerError(errCode)
+			}
+			return postErr
+		}
+		if err := verifyLicenseDocument(res.License, op.user, d.licenseKey, d.licenseClock()); err != nil {
+			return err
+		}
+		if err := op.live(ctx); err != nil {
+			return err
+		}
+		if err := d.writeLocalLicense(s.key, res.License); err != nil {
+			return err
+		}
+
+		cloudSaved := false
+		source := "local"
+		cloudError := ""
+		if saveToCloud {
+			if cloudErr := op.saveLicenseCloud(ctx, res.License); cloudErr != nil {
+				// The one-time code was already redeemed and cached locally; surface
+				// partial success so the user can retry cloud sync without losing activation.
+				cloudError = cloudErr.Error()
+			} else {
+				cloudSaved = true
+				source = "cloud"
+			}
+		}
+
+		features, _ := normalizeLicenseFeatures(res.License.Features)
+		status = LicenseStatus{
+			AccountID:    account,
+			UserID:       op.user,
+			Active:       true,
+			Source:       source,
+			LicenseID:    res.License.LicenseID,
+			Tier:         res.License.Tier,
+			Features:     features,
+			IssuedAt:     res.License.IssuedAt,
+			ExpiresAt:    res.License.ExpiresAt,
+			VerifiedMode: "online",
+			CloudSaved:   cloudSaved,
+			CloudError:   cloudError,
+			DeviceCount:  res.DeviceCount,
+			MaxDevices:   res.MaxDevices,
+		}
+		return nil
+	})
+	return status, err
+}
+
+// SyncLicenseToCloud uploads the account's verified local license credential to
+// /.pkp/license.json so other devices can recover it without re-entering a code.
+func (d *DriveService) SyncLicenseToCloud(ctx context.Context, account string) (LicenseStatus, error) {
+	if account == "" {
+		return LicenseStatus{}, errLicenseAccount
+	}
+	s, err := d.sessionFor(account)
+	if err != nil {
+		return LicenseStatus{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, driveTimeout)
+	defer cancel()
+	s.licenseMu.Lock()
+	defer s.licenseMu.Unlock()
+
+	var status LicenseStatus
+	err = d.doIn(ctx, s, func(ctx context.Context, client *drive.Client) error {
+		s.mu.RLock()
+		op := cloudOp{d: d, s: s, client: client, user: s.rec.UserID, generation: s.licenseGeneration}
+		s.mu.RUnlock()
+		if err := op.live(ctx); err != nil {
+			return err
+		}
+		localDoc, err := d.readLocalLicense(s.key)
+		if err != nil {
+			return err
+		}
+		if localDoc == nil {
+			return errLicenseInvalid
+		}
+		st, err := d.verifyLicenseOnline(ctx, &op, *localDoc, account, "local", false)
+		if err != nil {
+			return err
+		}
+		if err := op.saveLicenseCloud(ctx, *localDoc); err != nil {
+			return err
+		}
+		st.Source = "cloud"
+		st.CloudSaved = true
+		st.CloudError = ""
+		status = st
+		return nil
+	})
+	return status, err
+}
+
+func (op *cloudOp) saveLicenseCloud(ctx context.Context, doc LicenseDocument) error {
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if len(data) > licenseDocLimit {
+		return errLicenseInvalid
+	}
+	folder, err := op.ensureRootFolder(ctx)
+	if err != nil {
+		return err
+	}
+	stagedID, err := op.uploadStaged(ctx, folder, ".license-", data)
+	if err != nil {
+		return err
+	}
+	existing, err := op.find(ctx, folder, licenseFileName)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		if existing.Kind != drive.KindFile {
+			return errLicenseConflict
+		}
+		if err := op.live(ctx); err != nil {
+			return err
+		}
+		taskID, trashErr := op.client.BatchTrash(ctx, []string{existing.ID})
+		if trashErr != nil {
+			return trashErr
+		}
+		if taskID != "" {
+			if err := op.waitTask(ctx, taskID); err != nil {
+				return err
+			}
+		}
+	}
+	if err := op.live(ctx); err != nil {
+		return err
+	}
+	if _, err := op.client.Rename(ctx, stagedID, licenseFileName); err != nil {
+		if sessionEnded(err) {
+			return err
+		}
+		return errors.Join(errLicenseUnconfirmed, err)
+	}
+	requestSync(op.s)
+	published, err := op.find(ctx, folder, licenseFileName)
+	if err != nil {
+		return err
+	}
+	if published == nil || published.Kind != drive.KindFile || published.Phase != drive.PhaseComplete {
+		return errLicenseUnconfirmed
+	}
+	stored, err := op.read(ctx, published.ID, folder, licenseFileName)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(stored, data) {
+		return errLicenseUnconfirmed
+	}
+	requestSync(op.s)
+	return nil
+}
+
+func (op *cloudOp) waitTask(ctx context.Context, taskID string) error {
+	ticker := time.NewTicker(taskPoll)
+	defer ticker.Stop()
+	for {
+		if err := op.live(ctx); err != nil {
+			return err
+		}
+		task, err := op.client.GetTask(ctx, taskID)
+		if err != nil {
+			return err
+		}
+		if task.Done() {
+			if task.Phase != drive.PhaseComplete {
+				return errLicenseUnconfirmed
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}

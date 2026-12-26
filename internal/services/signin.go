@@ -208,7 +208,7 @@ func (d *DriveService) finishSignIn(trial *drive.TokenManager, tok drive.Token, 
 		}
 	}
 	s.mu.Lock()
-	s.cloudConfigGeneration++
+	s.licenseGeneration++
 	s.mu.Unlock()
 	d.refreshProfile(s)
 	d.emitAccounts()

@@ -892,12 +892,6 @@ export interface Chapter {
     "time": number;
 }
 
-export interface CloudConfigStatus {
-    "accountId": string;
-    "userId": string;
-    "initialized": boolean;
-}
-
 /**
  * ConnectedApp groups the sessions of one client: "mcp", "pat", "cli",
  * "webdav" or "third_party".
@@ -1092,6 +1086,7 @@ export interface DriveStatus {
      * account is known, the password is not: the UI asks for it in place.
      */
     "needsPassword": boolean;
+    "licenseConfigured"?: boolean;
 }
 
 /**
@@ -1743,6 +1738,26 @@ export interface LibraryPage {
     "total": number;
     "next": string;
     "files": LibraryFile[] | null;
+}
+
+/**
+ * LicenseStatus describes one PikPak account's verified PKP license state.
+ */
+export interface LicenseStatus {
+    "accountId": string;
+    "userId": string;
+    "active": boolean;
+    "source": string;
+    "licenseId": string;
+    "tier": string;
+    "features": string[] | null;
+    "issuedAt": string;
+    "expiresAt": string;
+    "verifiedMode": string;
+    "cloudSaved": boolean;
+    "cloudError"?: string;
+    "deviceCount": number;
+    "maxDevices": number;
 }
 
 /**

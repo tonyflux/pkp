@@ -12,8 +12,10 @@ package main
 
 import (
 	"cmp"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"log"
@@ -91,6 +93,36 @@ func subsrelayAPI() string {
 // version is the app version, set by the Makefile from Info.plist
 // (-X main.version=…); a build without it reports "unknown".
 var version string
+
+// licensePublicKey is the base64-encoded 32-byte Ed25519 public key used to
+// verify signed /.pkp/license.json roaming documents (-X main.licensePublicKey=…).
+var licensePublicKey string
+
+func licenseAPI() string {
+	if api, ok := os.LookupEnv("PKP_LICENSE_API"); ok {
+		return api
+	}
+	if releaseBuild {
+		return defaultTelemetryAPI
+	}
+	return ""
+}
+
+func parseLicensePublicKey() ed25519.PublicKey {
+	raw := os.Getenv("PKP_LICENSE_PUBLIC_KEY")
+	if raw == "" {
+		raw = licensePublicKey
+	}
+	if raw == "" {
+		return nil
+	}
+	key, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		slog.Warn("license: invalid Ed25519 public key configured")
+		return nil
+	}
+	return ed25519.PublicKey(key)
+}
 
 func telemetryAPI() string {
 	if api := os.Getenv("PKP_TELEMETRY_API"); api != "" || !releaseBuild {
@@ -179,10 +211,12 @@ func main() {
 	library := services.NewDriveService(services.DriveOptions{
 		// The default profile is drive.AndroidProfile; see THIRD_PARTY.md for
 		// public comparison evidence and the maintainer's reuse confirmation.
-		ConfigDir:    os.Getenv("PKP_CONFIG_DIR"),
-		APIBaseURL:   os.Getenv("PKP_DRIVE_API"),
-		AuthBaseURL:  os.Getenv("PKP_AUTH_API"),
-		SubsrelayURL: subsrelayAPI(),
+		ConfigDir:        os.Getenv("PKP_CONFIG_DIR"),
+		APIBaseURL:       os.Getenv("PKP_DRIVE_API"),
+		AuthBaseURL:      os.Getenv("PKP_AUTH_API"),
+		SubsrelayURL:     subsrelayAPI(),
+		LicenseAPIURL:    licenseAPI(),
+		LicensePublicKey: parseLicensePublicKey(),
 	}, player)
 	// UI Language before anything Go says reaches the user.
 	library.ApplyLanguage()

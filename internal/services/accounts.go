@@ -157,10 +157,10 @@ type accountSession struct {
 	// a password, a closed one that only lists the records.
 	downloads *download.Queue
 	plays     *playLog
-	// cloudConfigMu serializes explicit cloud metadata operations for this session.
-	cloudConfigMu sync.Mutex
-	// cloudConfigGeneration also fences re-logins that reuse the client.
-	cloudConfigGeneration uint64
+	// licenseMu serializes explicit .pkp/license.json cloud operations for this session.
+	licenseMu sync.Mutex
+	// licenseGeneration also fences re-logins that reuse the client.
+	licenseGeneration uint64
 }
 
 func (s *accountSession) record() accountRecord {
@@ -447,6 +447,7 @@ func (d *DriveService) removeAccountFiles(key string) {
 		d.accountFile(key, "index-", ".sqlite-wal"),
 		d.accountFile(key, "index-", ".sqlite-shm"),
 		d.accountFile(key, "plays-", ".json"),
+		d.accountFile(key, "license-", ".json"),
 		d.accountFile(key, "uploads-", ".json"),
 		d.accountFile(key, "downloads-", ".json"),
 		d.organizePath(key),

@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -95,6 +96,12 @@ type DriveOptions struct {
 	TMDBBaseURL string
 	TMDBHTTP    *http.Client
 
+	// LicenseAPIURL, LicensePublicKey, and LicenseHTTP configure paid roaming
+	// license verification and activation.
+	LicenseAPIURL    string
+	LicensePublicKey ed25519.PublicKey
+	LicenseHTTP      *http.Client
+
 	Logger *slog.Logger
 }
 
@@ -115,7 +122,8 @@ type DriveStatus struct {
 	ConfigDir   string `json:"configDir"`
 	// NeedsPassword marks an account on screen whose session died. The
 	// account is known, the password is not: the UI asks for it in place.
-	NeedsPassword bool `json:"needsPassword"`
+	NeedsPassword     bool `json:"needsPassword"`
+	LicenseConfigured bool `json:"licenseConfigured,omitempty"`
 }
 
 // Entry is one row of the file browser.
@@ -344,6 +352,12 @@ type DriveService struct {
 	lan                *LANService
 	connectivityWake   chan struct{}
 	linkPreview        linkPreviewCache
+
+	onSignIn    func()
+	licenseAPI  string
+	licenseKey  ed25519.PublicKey
+	licenseHTTP *http.Client
+	licenseNow  func() time.Time
 }
 
 // indexSession is one account's index together with the goroutine that
@@ -369,7 +383,17 @@ func NewDriveService(opts DriveOptions, player *PlayerService) *DriveService {
 	if log == nil {
 		log = slog.Default()
 	}
-	d := &DriveService{opts: opts, log: log, player: player, vault: opts.Passwords, tmdb: newTMDBState(opts)}
+	d := &DriveService{
+		opts:        opts,
+		log:         log,
+		player:      player,
+		vault:       opts.Passwords,
+		tmdb:        newTMDBState(opts),
+		licenseAPI:  strings.TrimRight(opts.LicenseAPIURL, "/"),
+		licenseKey:  append(ed25519.PublicKey(nil), opts.LicensePublicKey...),
+		licenseHTTP: opts.LicenseHTTP,
+		licenseNow:  time.Now,
+	}
 	if d.vault == nil {
 		d.vault = newSystemVault()
 	}
@@ -439,9 +463,10 @@ func (d *DriveService) ServiceStartup(ctx context.Context, _ application.Service
 // Status describes the account on screen.
 func (d *DriveService) Status() DriveStatus {
 	status := DriveStatus{
-		ClientID:   d.profile().ClientID,
-		APIBaseURL: d.apiBaseURL(),
-		ConfigDir:  d.configDir,
+		LicenseConfigured: d.licenseConfigured(),
+		ClientID:          d.profile().ClientID,
+		APIBaseURL:        d.apiBaseURL(),
+		ConfigDir:         d.configDir,
 	}
 	s, err := d.active()
 	if err != nil {

@@ -37,7 +37,6 @@ import type {
   AudioDetails,
   ConversationInfo,
   ConnectedApp,
-  CloudConfigStatus,
   CreatedShare,
   DownloadTask,
   DriveStatus,
@@ -54,6 +53,7 @@ import type {
   FileBatchProgress,
   FolderChoice,
   IndexProgress,
+  LicenseStatus,
   ListRequest,
   LocalSettings,
   InboxChanged,
@@ -1422,8 +1422,8 @@ export async function loadAccounts() {
   if (!list || !status || seen !== epoch) return;
   const before = accounts.list;
   accounts.list = list;
-  for (const id of Object.keys(cloudConfigs)) {
-    if (!list.some((a) => a.id === id && !a.needsPassword)) delete cloudConfigs[id];
+  for (const id of Object.keys(accountLicenses)) {
+    if (!list.some((a) => a.id === id && !a.needsPassword)) delete accountLicenses[id];
   }
   let scopeReset = false;
   if (list.length <= 1 && ui.scope === "accounts") {
@@ -2215,7 +2215,7 @@ export async function removeAccount(id: string): Promise<boolean> {
     accountPhases.delete(id);
     delete transfers.cloud[id];
     delete memberships[id];
-    delete cloudConfigs[id];
+    delete accountLicenses[id];
     drive.uploads = drive.uploads.filter((t) => t.account !== id);
     drive.downloads = drive.downloads.filter((t) => t.account !== id);
     if (!onScreen) {
@@ -2383,38 +2383,74 @@ export async function loadMembership(account = currentId.value) {
   }
 }
 
-export interface CloudConfigRead {
-  value: CloudConfigStatus | null;
-  pending: "" | "read" | "initialize";
+export interface AccountLicenseRead {
+  value: LicenseStatus | null;
+  pending: "" | "check" | "activate" | "sync";
   error: string;
 }
 
-/** Explicit, row-scoped reads survive SettingsView unmounts and account switches. */
-export const cloudConfigs = reactive<Record<string, CloudConfigRead>>({});
+export const pendingLicenseCode = ref("");
+export const accountLicenses = reactive<Record<string, AccountLicenseRead>>({});
 
-export async function loadCloudConfig(account: string): Promise<void> {
-  await cloudConfigRequest(account, "read");
-}
-
-export async function initializeCloudConfig(account: string): Promise<void> {
-  await cloudConfigRequest(account, "initialize");
-}
-
-async function cloudConfigRequest(account: string, operation: "read" | "initialize"): Promise<void> {
+export async function checkLicense(account: string): Promise<void> {
   if (!account || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return;
-  cloudConfigs[account] ??= { value: null, pending: "", error: "" };
-  const read = cloudConfigs[account];
-  if (read.pending || (operation === "initialize" && read.value?.initialized !== false)) return;
-  read.pending = operation;
+  accountLicenses[account] ??= { value: null, pending: "", error: "" };
+  const read = accountLicenses[account];
+  if (read.pending) return;
+  read.pending = "check";
   read.error = "";
   try {
-    const value = await (operation === "read" ? DriveService.CloudConfig(account) : DriveService.InitializeCloudConfig(account));
-    if (cloudConfigs[account] !== read || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return;
+    const value = await DriveService.CheckLicense(account);
+    if (accountLicenses[account] !== read || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return;
     read.value = value;
   } catch (err) {
-    if (cloudConfigs[account] !== read || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return;
+    if (accountLicenses[account] !== read || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return;
     read.value = null;
     read.error = errorText(err);
+  } finally {
+    read.pending = "";
+  }
+}
+
+export async function activateLicense(account: string, code: string, saveToCloud = true): Promise<boolean> {
+  const trimmed = code.trim();
+  if (!trimmed || !account || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return false;
+  accountLicenses[account] ??= { value: null, pending: "", error: "" };
+  const read = accountLicenses[account];
+  if (read.pending) return false;
+  read.pending = "activate";
+  read.error = "";
+  try {
+    const value = await DriveService.ActivateLicense(account, trimmed, saveToCloud);
+    if (accountLicenses[account] !== read || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return false;
+    read.value = value;
+    if (pendingLicenseCode.value === trimmed) pendingLicenseCode.value = "";
+    return true;
+  } catch (err) {
+    if (accountLicenses[account] !== read || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return false;
+    read.error = errorText(err);
+    return false;
+  } finally {
+    read.pending = "";
+  }
+}
+
+export async function syncLicenseToCloud(account: string): Promise<boolean> {
+  if (!account || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return false;
+  accountLicenses[account] ??= { value: null, pending: "", error: "" };
+  const read = accountLicenses[account];
+  if (read.pending) return false;
+  read.pending = "sync";
+  read.error = "";
+  try {
+    const value = await DriveService.SyncLicenseToCloud(account);
+    if (accountLicenses[account] !== read || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return false;
+    read.value = value;
+    return true;
+  } catch (err) {
+    if (accountLicenses[account] !== read || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return false;
+    read.error = errorText(err);
+    return false;
   } finally {
     read.pending = "";
   }

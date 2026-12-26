@@ -59,6 +59,10 @@ Development deployments may override the subtitle endpoint with `PKP_SUBSRELAY_A
 
 TMDB title-matching requests are sent to the TMDB API only after users configure their own TMDB credentials. They do not use shared developer credentials or a PKP TMDB proxy. Requests include the title query used for matching, the language, and credentials; no requests are made to TMDB when it is not configured. Matching information returned by TMDB, such as titles, is not sent directly as model context, but content that has become part of users’ directory names may still be sent as part of paths.
 
+## Optional PKP Licenses
+
+Standard releases disable licensing by default. With a configured service and verification key, activation sends the activation code, actual PikPak user ID and device ID to the license service. Online verification also uses the license ID and roaming token. Credentials are cached locally per account and written to `/.pkp/license.json` in PikPak if you choose cloud roaming. Do not share this file. These operations are independent of usage statistics.
+
 ## Usage Statistics
 
 The Privacy entry on the sign-in page also exposes the statistics switch without authorizing a PikPak account. Got it and dismissal still only close the notice.

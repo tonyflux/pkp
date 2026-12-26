@@ -221,6 +221,15 @@ export function AcknowledgeRecent(account: string, through: number): $Cancellabl
 }
 
 /**
+ * ActivateLicense exchanges an activation or rebind code with the PKP license
+ * server, verifies the returned Ed25519 signature and user_id locally, stores
+ * it locally, and optionally saves /.pkp/license.json to the account's PikPak drive.
+ */
+export function ActivateLicense(account: string, code: string, saveToCloud: boolean): $CancellablePromise<$models.LicenseStatus> {
+    return $Call.ByID(4114383683, account, code, saveToCloud);
+}
+
+/**
  * ActiveTasks lists an account's offline downloads that are still pending
  * or running, every page of them: what the transfer list polls while a task
  * is moving. The server filters by phase, so this is one short page (65 ms
@@ -362,6 +371,16 @@ export function CancelUpload(account: string, id: string): $CancellablePromise<v
 }
 
 /**
+ * CheckLicense inspects the account's /.pkp/license.json (read-only on PikPak)
+ * and falls back to the local license cache, verifying the Ed25519 signature,
+ * PikPak user_id binding, expiry, and optionally online device/revocation state.
+ * Free users with no license experience zero cloud writes.
+ */
+export function CheckLicense(account: string): $CancellablePromise<$models.LicenseStatus> {
+    return $Call.ByID(2032441854, account);
+}
+
+/**
  * ClearPlays forgets PKP's play record of the account on screen and hides
  * cloud play events at or before now on this computer. Files are not deleted,
  * and the cloud log other clients read is left as it is.
@@ -375,13 +394,6 @@ export function ClearPlays(): $CancellablePromise<void> {
  */
 export function ClosePreview(url: string): $CancellablePromise<void> {
     return $Call.ByID(3884202629, url);
-}
-
-/**
- * CloudConfig checks one saved account without writing anything to its drive.
- */
-export function CloudConfig(account: string): $CancellablePromise<$models.CloudConfigStatus> {
-    return $Call.ByID(267580952, account);
 }
 
 /**
@@ -585,13 +597,6 @@ export function ForgetProxyPassword(): $CancellablePromise<$models.ProxySettings
  */
 export function IndexProgress(): $CancellablePromise<$models.IndexProgress> {
     return $Call.ByID(4017443844);
-}
-
-/**
- * InitializeCloudConfig is an explicit opt-in; existing metadata is never rewritten.
- */
-export function InitializeCloudConfig(account: string): $CancellablePromise<$models.CloudConfigStatus> {
-    return $Call.ByID(818551630, account);
 }
 
 /**
@@ -1556,6 +1561,14 @@ export function SyncFolders(account: string, parentID: string): $CancellableProm
 
 export function SyncKeepBoth(pairID: string, issueID: string): $CancellablePromise<void> {
     return $Call.ByID(1977138996, pairID, issueID);
+}
+
+/**
+ * SyncLicenseToCloud uploads the account's verified local license credential to
+ * /.pkp/license.json so other devices can recover it without re-entering a code.
+ */
+export function SyncLicenseToCloud(account: string): $CancellablePromise<$models.LicenseStatus> {
+    return $Call.ByID(1022205309, account);
 }
 
 /**

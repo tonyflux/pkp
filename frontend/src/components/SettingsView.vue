@@ -40,26 +40,27 @@ import {
   PARALLEL_DOWNLOAD_CHOICES,
   PARALLEL_UPLOAD_CHOICES,
   accountLabel,
+  accountLicenses,
   accounts,
+  activateLicense,
   aiSettings,
   applyAIPreset,
+  checkLicense,
   clearWallpaper,
-  cloudConfigs,
   connections,
   currentAccount,
   currentId,
   drive,
   forgetProxyPassword,
   indexText,
-  initializeCloudConfig,
   loadAISettings,
   loadConnections,
-  loadCloudConfig,
   loadMembership,
   loadProxySettings,
   loadTransferSettings,
   openSignIn,
   openTMDBSite,
+  pendingLicenseCode,
   pickDownloadDir,
   pickWallpaper,
   proxySettings,
@@ -99,6 +100,7 @@ import {
   skins,
   sorts,
   switchAccount,
+  syncLicenseToCloud,
   testAIConnection,
   testProxy,
   testTMDB,
@@ -120,6 +122,23 @@ const extensionTab = ref<"skills" | "mcp">("skills");
 const extensionInstalling = ref(false);
 const panel = ref<Panel>("");
 const main = ref<HTMLElement>();
+const licenseCodes = reactive<Record<string, string>>({});
+const licenseSaveCloud = reactive<Record<string, boolean>>({});
+watch(
+  [pendingLicenseCode, currentId],
+  ([code, id]) => {
+    if (code && id) {
+      licenseCodes[id] = code;
+      pendingLicenseCode.value = "";
+    }
+  },
+  { immediate: true },
+);
+async function submitLicenseActivation(accountId: string) {
+  const code = licenseCodes[accountId] ?? "";
+  const ok = await activateLicense(accountId, code, licenseSaveCloud[accountId] ?? true);
+  if (ok) licenseCodes[accountId] = "";
+}
 const systemReduceTransparency = useMedia("(prefers-reduced-transparency: reduce)");
 // The three cards whose island is AccessIsland.
 const access = computed(() => (panel.value === "mcp" || panel.value === "pat" || panel.value === "apps" ? panel.value : null));
@@ -962,12 +981,13 @@ onBeforeUnmount(() => {
                 </label>
                 <div class="row-actions">
                   <button
+                    v-if="drive.status?.licenseConfigured"
                     class="pill"
-                    :disabled="a.needsPassword || !!cloudConfigs[a.id]?.pending"
-                    :aria-label="t('「{account}」的 PKP 云端配置', { account: accountLabel(a) })"
-                    @click="loadCloudConfig(a.id)"
+                    :disabled="a.needsPassword || !!accountLicenses[a.id]?.pending"
+                    :aria-label="t('「{account}」的 PKP 许可证', { account: accountLabel(a) })"
+                    @click="checkLicense(a.id)"
                   >
-                    {{ t("PKP 云端配置") }}
+                    {{ t("PKP 许可证") }}
                   </button>
                   <button
                     v-if="!a.needsPassword && a.id !== currentId"
@@ -998,30 +1018,64 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <div
-                v-if="cloudConfigs[a.id] && !a.needsPassword"
-                class="cloud-config"
+                v-if="drive.status?.licenseConfigured && accountLicenses[a.id] && !a.needsPassword"
+                class="cloud-config license-panel"
                 role="status"
-                :aria-label="t('「{account}」的 PKP 云端配置', { account: accountLabel(a) })"
-                :aria-busy="!!cloudConfigs[a.id].pending"
+                :aria-label="t('「{account}」的 PKP 许可证', { account: accountLabel(a) })"
+                :aria-busy="!!accountLicenses[a.id].pending"
               >
-                <span v-if="cloudConfigs[a.id].pending">
-                  {{ cloudConfigs[a.id].pending === "read" ? t("正在检查…") : t("正在启用…") }}
+                <span v-if="accountLicenses[a.id].pending">
+                  {{
+                    accountLicenses[a.id].pending === "check"
+                      ? t("正在验证许可证…")
+                      : accountLicenses[a.id].pending === "sync"
+                        ? t("正在同步到云盘…")
+                        : t("正在激活许可证…")
+                  }}
                 </span>
-                <template v-else-if="cloudConfigs[a.id].error">
-                  <span role="alert">{{ cloudConfigs[a.id].error }}</span>
-                  <button class="pill" @click="loadCloudConfig(a.id)">{{ t("重新检查") }}</button>
-                </template>
-                <template v-else-if="cloudConfigs[a.id].value">
-                  <template v-if="cloudConfigs[a.id].value?.initialized">
-                    <strong>{{ t("已初始化") }}</strong>
-                    <span>{{ t("PikPak 用户 ID：{id}", { id: cloudConfigs[a.id].value?.userId ?? "" }) }}</span>
+                <template v-else>
+                  <span v-if="accountLicenses[a.id].error" role="alert">{{ accountLicenses[a.id].error }}</span>
+                  <template v-if="accountLicenses[a.id].value?.active">
+                    <strong>{{ t("已激活（{tier}）", { tier: accountLicenses[a.id].value?.tier ?? "" }) }}</strong>
+                    <span>{{ t("PikPak 用户 ID：{id}", { id: accountLicenses[a.id].value?.userId ?? "" }) }}</span>
+                    <span>{{ accountLicenses[a.id].value?.verifiedMode === "online" ? t("在线验证") : t("离线签名验证") }}</span>
+                    <span>{{ accountLicenses[a.id].value?.cloudSaved ? t("已启用云端漫游") : t("仅本机保存") }}</span>
+                    <span v-if="accountLicenses[a.id].value?.expiresAt">{{ t("有效期至：{date}", { date: accountLicenses[a.id].value?.expiresAt ?? "" }) }}</span>
+                    <span v-if="accountLicenses[a.id].value?.cloudError" role="alert">{{ accountLicenses[a.id].value?.cloudError }}</span>
+                    <button v-if="!accountLicenses[a.id].value?.cloudSaved" class="pill" @click="syncLicenseToCloud(a.id)">{{ t("同步到云盘") }}</button>
+                    <button class="pill" @click="checkLicense(a.id)">{{ t("刷新状态") }}</button>
                   </template>
                   <template v-else>
-                    <strong>{{ t("未初始化") }}</strong>
-                    <button class="pill" @click="initializeCloudConfig(a.id)">{{ t("启用云端配置") }}</button>
+                    <strong>{{ t("未激活（免费版）") }}</strong>
+                    <button class="pill" @click="checkLicense(a.id)">{{ t("重新验证") }}</button>
+                    <form class="license-form" @submit.prevent="submitLicenseActivation(a.id)">
+                      <input
+                        v-model="licenseCodes[a.id]"
+                        class="license-input"
+                        type="text"
+                        autocomplete="off"
+                        :aria-label="t('「{account}」的激活码', { account: accountLabel(a) })"
+                        :placeholder="t('输入激活码（如 PKP-…）')"
+                      />
+                      <label class="license-roam">
+                        <input
+                          type="checkbox"
+                          :checked="licenseSaveCloud[a.id] ?? true"
+                          @change="licenseSaveCloud[a.id] = ($event.target as HTMLInputElement).checked"
+                        />
+                        <span>{{ t("保存漫游凭证到 /.pkp/license.json") }}</span>
+                      </label>
+                      <button
+                        class="pill"
+                        type="submit"
+                        :disabled="!(licenseCodes[a.id] ?? '').trim() || !!accountLicenses[a.id].pending"
+                      >
+                        {{ t("激活许可证") }}
+                      </button>
+                    </form>
                   </template>
                 </template>
-                <p>{{ t("将在此 PikPak 账号的根目录创建 /.pkp/account.json，仅保存配置版本和账号 ID，不同步密码、令牌或本机设置，也不代表已获得付费权限。") }}</p>
+                <p>{{ t("免费用户不会在云盘创建 .pkp 目录。激活后若勾选云端漫游，将写入带 Ed25519 签名与当前 PikPak 用户 ID 绑定的 /.pkp/license.json，用于其他设备无感恢复。") }}</p>
               </div>
             </li>
           </ul>
@@ -2310,6 +2364,34 @@ onBeforeUnmount(() => {
   flex-basis: 100%;
   margin: 0;
   line-height: 1.6;
+}
+
+.license-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  flex: 1 1 100%;
+}
+
+.license-input {
+  min-width: 210px;
+  flex: 1 1 210px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--well);
+  color: var(--fg);
+  font: inherit;
+}
+
+.license-roam {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
 }
 
 .toggle-line {
