@@ -11,6 +11,7 @@ export default {
   "播放会话同步超时": { tw: "播放階段同步逾時", en: "Playback session synchronization timed out", ja: "再生セッションの同期がタイムアウトしました", ko: "재생 세션 동기화 시간 초과" },
   "无法打开查看窗口：{error}": { tw: "無法開啟檢視視窗：{error}", en: "Could not open viewer window: {error}", ja: "表示ウィンドウを開けません：{error}", ko: "보기 창을 열 수 없습니다: {error}" },
   "关闭窗口并继续播放": { tw: "關閉視窗並繼續播放", en: "Close window and keep playing", ja: "ウィンドウを閉じて再生を続ける", ko: "창을 닫고 계속 재생" },
+  "关闭窗口并停止播放": { tw: "關閉視窗並停止播放", en: "Close window and stop playback", ja: "ウィンドウを閉じて再生を停止", ko: "창을 닫고 재생 중지" },
   "当前文件夹": { tw: "目前資料夾", en: "Current folder", ja: "現在のフォルダ", ko: "현재 폴더" },
   // tracks.ts
   强制: { tw: "強制", en: "forced", ja: "強制", ko: "강제" },

@@ -66,6 +66,7 @@ import type {
   OrganizeRecord,
   PlayerCommand,
   PlayerSession,
+  PlayerTrack,
   PlayerState,
   LanguageState,
   SubtitleStyle,
@@ -240,6 +241,8 @@ export const inViewerWindow = new URLSearchParams(location.search).get("window")
 
 // Stamped by the desktop host. A replaced document cannot claim its successor's queue.
 export const mainPage = inPlayerWindow ? 0 : Number(document.documentElement.dataset.pkpPage || 0);
+// Standalone browser pages have no native placement handshake.
+export const workspaceActive = ref(!mainPage);
 
 export type Route = "files" | "transfers" | "player" | "shares" | "settings" | "viewer" | "assistant" | "cleanup" | "sync" | "history" | "lan";
 export type LibraryView = "all" | "recent" | "starred" | "trash";
@@ -496,13 +499,14 @@ export const drive = reactive({
 export const aggregateRefresh = ref(0);
 
 /** A queue item can retain its owner without changing ordinary Entry callers. */
-export type OwnedEntry = Entry & { account?: string };
+export type OwnedEntry = Entry & { account?: string; shortcut?: boolean };
+type Track = PlayerTrack & { shortcut?: boolean };
 
-export function entryAccount(entry: Entry): string {
-  return (entry as OwnedEntry).account || currentId.value;
+export function entryAccount(entry: PlayerTrack): string {
+  return entry.account || currentId.value;
 }
 
-export function entryKey(entry: Entry): string {
+export function entryKey(entry: PlayerTrack): string {
   return JSON.stringify([entryAccount(entry), entry.id]);
 }
 
@@ -572,10 +576,12 @@ export type Presentation = "off" | "immersive" | "bar" | "window";
 
 export const player = reactive({
   state: { ...emptyPlayerState },
-  playlist: [] as Entry[],
+  playlist: [] as Track[],
   index: -1,
   mode: (preferences.getItem("pkp.playMode") as PlayMode | null) ?? "sequential",
   presentation: "off" as Presentation,
+  // Belongs to this popout, not the track: a manual popout after returning home keeps playing.
+  stopOnClose: false,
   // The route the immersive player returns to.
   returnRoute: "files" as Route,
   // The owner of the file currently playing; aggregate queues may span accounts.
@@ -1377,7 +1383,7 @@ export async function refreshStatus() {
 // The avatar comes from a separate call: Status() is offline. The picture
 // the account list kept stands in until it answers.
 watch(
-  () => (drive.status?.configured ? drive.status.accountId : ""),
+  () => (workspaceActive.value && drive.status?.configured ? drive.status.accountId : ""),
   async (id) => {
     drive.avatar = currentAccount.value?.avatar ?? "";
     if (!id) return;
@@ -1437,12 +1443,13 @@ export async function loadAccounts() {
   }
   // An account removed and added again in this run is back.
   for (const a of list) removedAccounts.delete(a.id);
-  if (scopeReset && !enteringAccount && status.configured && status.accountId === currentId.value && ui.view === "all") {
+  if (workspaceActive.value && scopeReset && !enteringAccount && status.configured && status.accountId === currentId.value && ui.view === "all") {
     void reload(true);
   }
   if (!inPlayerWindow && !inMenuBarWindow && !inEdgeDockWindow) {
     for (const a of list) if (a.id !== status.accountId) void loadInbox(a.id);
   }
+  if (shortcutReview.value && !list.some((a) => a.id === shortcutReview.value?.account && !a.needsPassword)) shortcutReview.value.resolve(false);
   if (player.owner && player.presentation !== "off") {
     const owner = list.find((a) => a.id === player.owner);
     if (!owner || owner.needsPassword) void ownerLost(before.find((a) => a.id === player.owner) ?? null, !owner);
@@ -1589,7 +1596,7 @@ async function enterAccount(status: DriveStatus, opts: { fresh?: boolean; messag
     await loadAccounts();
     if (screen !== epoch || accounts.switching) return;
     if (opts.message) notify(opts.message, opts.tone ?? "success");
-    if (status.configured) {
+    if (status.configured && workspaceActive.value) {
       // The viewer brings its own file and siblings. Don't hold its acknowledgement
       // behind the file browser's network requests.
       const loaded = loadAccountData();
@@ -1777,6 +1784,80 @@ export function openPikPakShare(value: string): boolean {
   return true;
 }
 
+// An unfamiliar location needs an explicit decision, not a modal account switch.
+type ShortcutDecision = boolean | "remember";
+export const shortcutReview = ref<{ account: string; name: string; path: string; canRemember: boolean; resolve: (open: ShortcutDecision) => void } | null>(null);
+
+function raiseMain() {
+  void MenuBarService.Open("app", "", "").catch(() => undefined);
+}
+
+async function openShortcutEntry(account: string, entry: Entry): Promise<OpenOutcome> {
+  if (menuBlocked.value) return "cancelled";
+  const owner = accountById(account);
+  if (!owner || owner.needsPassword) throw new Error(t("需要重新登录"));
+  const source = entry.folder ? accountName(account) : `${accountName(account)} · ${t("快捷方式")}`;
+  if (entry.playable) {
+    const item: OwnedEntry = { ...entry, account, path: source, shortcut: true };
+    return play(item);
+  }
+  await DriveService.OpenViewerWindow(account, {
+    windowId: 0, entry, siblings: null, sort: "name", asc: true, source, comic: false,
+  });
+  return "opened";
+}
+
+function shortcutError(message: string) {
+  raiseMain();
+  if (ui.route === "player") collapsePlayer();
+  notify(message, "error");
+}
+
+async function deliverShortcut(item: ExternalOpen): Promise<OpenOutcome | "retry"> {
+  try {
+    let target = item.windowId
+      ? await DriveService.ShortcutChild(item.windowId, item.parentId ?? "", item.value)
+      : await DriveService.ResolveShortcut(item.value);
+    if (menuBlocked.value || externalAccountChanges) return "retry";
+    if (!target.entry.id) {
+      raiseMain();
+      const account = target.account;
+      if (!accountById(account)) throw new Error(t("需要重新登录"));
+      const signedIn = await new Promise<boolean>((shortcut) => { accounts.dialog = { kind: "signin", account, shortcut }; });
+      if (!signedIn) return "cancelled";
+      target = await DriveService.ResolveShortcut(item.value);
+      if (target.account !== account || !target.entry.id) throw new Error(t("需要重新登录"));
+    }
+    if (menuBlocked.value || externalAccountChanges) return "retry";
+    const { account, entry } = target;
+    if (target.confirm) {
+      raiseMain();
+      const approval = target.remember;
+      // The supported macOS 12 WebKit predates Promise.withResolvers.
+      const accepted = await new Promise<ShortcutDecision>((resolve) => {
+        const path = item.value.startsWith("--pkp-shortcut=") ? t("未知来源") : item.value;
+        shortcutReview.value = { account, name: entry.name, path, canRemember: !!approval, resolve };
+      });
+      shortcutReview.value = null;
+      if (!accepted) return "cancelled";
+      if (menuBlocked.value || externalAccountChanges) return "retry";
+      // Never follow a swapped reference after the user confirmed a different target.
+      target = accepted === "remember" && approval
+        ? await DriveService.RememberShortcut(item.value, approval)
+        : await DriveService.ResolveShortcut(item.value);
+      if (target.account !== account || target.entry.id !== entry.id || target.entry.name !== entry.name) throw new Error(t("快捷方式目标已变化，请重新打开"));
+    }
+    if (menuBlocked.value || externalAccountChanges) return "retry";
+    const result = await openShortcutEntry(account, target.entry);
+    if (result === "failed") shortcutError(ui.message || t("无法播放"));
+    return result !== "opened" && appLocked.value ? "retry" : result;
+  } catch (err) {
+    if (appLocked.value) return "retry";
+    shortcutError(t("无法读取外部打开请求：{error}", { error: errorText(err) }));
+    return "failed";
+  }
+}
+
 async function refreshExternalOpen(resume = true): Promise<void> {
   if (resume) externalOpen.paused = false;
   const serial = ++externalRead;
@@ -1784,9 +1865,10 @@ async function refreshExternalOpen(resume = true): Promise<void> {
     const pending = await ExternalOpenService.Pending();
     if (serial !== externalRead) return;
     externalOpen.pending = pending ?? [];
-    if (externalOpen.pending.length && !externalOpen.paused && canOpenExternal()) {
+    if (externalOpen.pending.length && ui.bootError) raiseMain();
+    if (!externalOpen.paused && canOpenExternal() && externalOpen.pending.some((p) => p.kind !== "shortcut")) {
       if (ui.route === "player") collapsePlayer();
-      if (externalOpen.pending.some((p) => p.kind !== "share") && !shareImport.open) ui.cloudAddOpen = true;
+      if (externalOpen.pending.some((p) => p.kind === "magnet" || p.kind === "torrent") && !shareImport.open) ui.cloudAddOpen = true;
       else if (shareImport.url) shareImport.open = true;
     }
     await stageExternalOpen();
@@ -1797,15 +1879,20 @@ async function refreshExternalOpen(resume = true): Promise<void> {
 }
 
 function externalAlreadyStaged(item: ExternalOpen): boolean {
+  if (item.kind === "activate") return pendingLicenseCode.value === item.value;
   if (item.kind === "share") return shareImport.url === item.value;
   if (item.kind === "magnet") return cloudAdd.draft.split("\n").some((line) => line.trim() === item.value);
   return item.kind === "torrent" && cloudAdd.torrent?.path === item.value;
 }
 
 async function stageExternalOpen(): Promise<void> {
-  if (externalOpen.paused || externalStaging || !canOpenExternal() || cloudAdd.submitting || cloudAdd.reading || shareImportBusy()) return;
-  // A duplicate delivery is acknowledged without replacing edits or selections.
+  if (externalStaging || menuBlocked.value || externalAccountChanges || resumePrompt.value) return;
+  // A shortcut uses its own account, even if the browser account has expired.
+  const canStage = !externalOpen.paused && canOpenExternal() && !cloudAdd.submitting && !cloudAdd.reading && !shareImportBusy();
   const item = externalOpen.pending.find((p) => {
+    if (p.kind === "shortcut") return !!currentAccount.value;
+    if (!canStage) return false;
+    if (p.kind === "activate") return true;
     if (p.kind === "share") return externalAlreadyStaged(p) || !shareImport.url;
     if (shareImport.open) return false;
     if (externalAlreadyStaged(p)) return true;
@@ -1816,7 +1903,21 @@ async function stageExternalOpen(): Promise<void> {
   let handled = false;
   let interrupted = false;
   try {
-    if (item.kind === "share") {
+    let contentOpened = false;
+    if (item.kind === "shortcut") {
+      const result = await deliverShortcut(item);
+      if (result === "retry") { interrupted = true; return; }
+      contentOpened = result === "opened" && !item.windowId && !menuBlocked.value && !unsubmitted() &&
+        (player.presentation === "off" || player.presentation === "window");
+    } else if (item.kind === "activate") {
+      if (drive.status?.licenseConfigured) {
+        pendingLicenseCode.value = item.value;
+        if (ui.route === "player") collapsePlayer();
+        ui.route = "settings";
+        settingsFocus.tab = "accounts";
+        if (currentId.value) void checkLicense(currentId.value);
+      }
+    } else if (item.kind === "share") {
       if (!openPikPakShare(item.value)) return;
     } else {
       if (!cloudAdd.draft.trim() && !cloudAdd.torrent) {
@@ -1844,7 +1945,7 @@ async function stageExternalOpen(): Promise<void> {
     }
     // An unreadable torrent was reported by run(); it must not block the
     // remaining opens. A changed account, by contrast, keeps the request.
-    await ExternalOpenService.Ack(item.id);
+    await ExternalOpenService.Ack(item.id, contentOpened);
     ++externalRead;
     externalOpen.pending = externalOpen.pending.filter((p) => p.id !== item.id);
     handled = true;
@@ -1865,6 +1966,7 @@ export async function watchExternalOpen(): Promise<void> {
     externalListening = true;
     Events.On("external:open", () => {
       ++clipboardShareRead;
+      if (shortcutReview.value || accounts.dialog || savedHistory.dialog || (resumePrompt.value && !resumePromptInPlayer.value)) raiseMain();
       void refreshExternalOpen();
     });
     const foreground = () => {
@@ -1881,9 +1983,9 @@ export async function watchExternalOpen(): Promise<void> {
       if (shareLink(value) && openPikPakShare(value)) event.preventDefault();
     });
     watch(
-      () => accounts.dialog,
-      (dialog) => {
-        if (!dialog && canOpenExternal()) void refreshExternalOpen(false);
+      [menuBlocked, resumePrompt],
+      ([blocked, prompt]) => {
+        if (!blocked && !prompt && externalOpen.pending.length) void stageExternalOpen();
       },
     );
     watch(
@@ -2027,14 +2129,6 @@ async function pauseOwner(): Promise<string> {
   // Never Saved for a position that is not on disk.
   if (saved === null) return t("已暂停「{name}」的播放，但进度未能保存至本机", { name });
   return saved ? t("已暂停「{name}」的播放，进度已保存", { name }) : t("已暂停「{name}」的播放", { name });
-}
-
-/**
- * askReplace asks before a video of the account on screen replaces another
- * account's video that is playing: one session, one sound.
- */
-function askReplace(owner: string): Promise<boolean> {
-  return ask({ kind: "replace", owner });
 }
 
 /** returnToOwner is Return to Owning Account on the bar of another account's video. */
@@ -2499,7 +2593,7 @@ function refreshQuotaSoon() {
  */
 let playsSerial = 0;
 export async function loadPlays() {
-  if (playHistory.clearing) return;
+  if (!workspaceActive.value || playHistory.clearing) return;
   const account = accountKey();
   const serial = ++playsSerial;
   try {
@@ -8794,7 +8888,7 @@ function invalidateInboxLoad(account: string): number {
 
 /** Reads arrivals and checks their suggestions without asking a model or resolving them. */
 export async function loadInbox(account = currentId.value) {
-  if (!account || removedAccounts.has(account)) return;
+  if (!workspaceActive.value || !account || removedAccounts.has(account)) return;
   const serial = invalidateInboxLoad(account);
   let list: Arrival[];
   try {
@@ -8981,7 +9075,7 @@ export async function dismissArrivals(arrivals: Arrival[]): Promise<boolean> {
 
 // The assistant's lists follow the page and the account on screen.
 watch(
-  () => [ui.route, currentId.value] as const,
+  () => [ui.route, workspaceActive.value ? currentId.value : ""] as const,
   ([route, id], before) => {
     if (inPlayerWindow || inMenuBarWindow || inEdgeDockWindow || !id) return;
     if (id !== before?.[1]) void loadInbox(id);
@@ -9673,6 +9767,8 @@ export const viewer = reactive({
 
 let viewerSerial = 0;
 let viewerFolderSerial = 0;
+let viewerFolderDeferred = false;
+let viewerFolderRead: Promise<void> | undefined;
 
 function viewerImageVersion(entry: Entry) {
   return `${entry.modifiedTime}:${entry.size}`;
@@ -9751,12 +9847,30 @@ export async function openViewer(entry: Entry, siblings?: Entry[]): Promise<bool
 }
 
 /** Read every folder page, independently of file-page filters and selection. */
-export async function loadViewerFolder() {
+export function loadViewerFolder() {
+  viewerFolderDeferred = false;
+  return viewerFolderRead = readViewerFolder();
+}
+
+// MarkdownImage has already decoded and restricted the name to a sibling raster.
+export async function resolveMarkdownImage(name: string) {
+  const entry = viewer.entry;
+  if (!entry || viewer.kind !== "markdown" || /[\\/\x00-\x1f]/.test(name) || /\.svg$/i.test(name)) return null;
+  if (viewerFolderDeferred || viewer.folderError) await loadViewerFolder();
+  else if (viewer.folderLoading) await viewerFolderRead;
+  if (viewer.entry !== entry) return null;
+  const image = viewer.siblings.find(file => file.preview === "image" && file.name === name && file.parentId === entry.parentId);
+  return image ? DriveService.PreviewFile(image.id) : null;
+}
+
+async function readViewerFolder() {
   const serial = ++viewerFolderSerial;
   const parentId = viewer.folderId;
   const rows = new Map<string, Entry>();
   let offset = 0;
   let pageToken = "";
+  const seen = new Set<string>();
+  const lazy = !viewer.navigation && viewer.kind === "markdown";
   viewer.folderLoading = true;
   viewer.folderError = "";
   try {
@@ -9769,11 +9883,15 @@ export async function loadViewerFolder() {
       const entries = page.entries ?? [];
       for (const row of entries) if (!row.folder && row.preview) rows.set(row.id, row);
       if (viewer.entry && !rows.has(viewer.entry.id)) rows.set(viewer.entry.id, viewer.entry);
-      viewer.siblings = sortEntries([...rows.values()], viewer.sort, viewer.asc);
       offset = page.offset + entries.length;
       const next = page.nextPageToken;
-      if (page.live ? !next : offset >= page.total || entries.length === 0) break;
-      if (page.live && next === pageToken) throw new Error(t("文件列表未能继续加载"));
+      const done = page.live ? !next : offset >= page.total || entries.length === 0;
+      if (done || !lazy || viewer.navigation) viewer.siblings = sortEntries([...rows.values()], viewer.sort, viewer.asc);
+      if (done) break;
+      if (page.live) {
+        if (seen.has(next)) throw new Error(t("文件列表未能继续加载"));
+        seen.add(next);
+      }
       pageToken = next;
     } while (serial === viewerFolderSerial);
   } catch (err) {
@@ -9785,6 +9903,7 @@ export async function loadViewerFolder() {
 
 export function toggleViewerNavigation() {
   viewer.navigation = !viewer.navigation;
+  if (viewer.navigation && viewerFolderDeferred) void loadViewerFolder();
   preferences.setItem("pkp.viewerNavigation", viewer.navigation ? "1" : "0");
 }
 
@@ -9803,7 +9922,7 @@ export async function popOutViewer() {
   viewer.detaching = true;
   try {
     const opened = await run(t("在独立窗口查看"), async () => {
-      await DriveService.OpenViewerWindow(state);
+      await DriveService.OpenViewerWindow(account, state);
       return true;
     });
     // A delayed reply must not close a different file the user opened meanwhile.
@@ -9828,13 +9947,16 @@ function applyViewerSnapshot(state: ViewerWindowState) {
   viewer.entry = state.entry;
   viewer.comic = state.comic ?? false;
   viewer.kind = viewerKind(state.entry);
-  viewer.siblings = state.siblings ?? [];
+  // Standalone shortcuts have no browser snapshot. Fetch siblings only
+  // if the user opens the list, not on every PDF or text preview.
+  viewerFolderDeferred = state.siblings === null && !viewer.navigation;
+  viewer.siblings = state.siblings ?? [state.entry];
   viewer.folderId = state.entry.parentId;
   viewer.source = state.source;
   viewer.sort = state.sort as SortKey;
   viewer.asc = state.asc;
   ui.route = "viewer";
-  void loadViewerFolder();
+  if (!viewerFolderDeferred) void loadViewerFolder();
   void loadViewer(false);
 }
 
@@ -9869,7 +9991,10 @@ export async function bootstrapViewerWindow() {
   document.documentElement.dataset.theme = ui.theme;
   document.documentElement.dataset.skin = ui.skin;
   applyTransparency();
-  applyViewerSnapshot(await DriveService.ViewerWindow());
+  const state = await DriveService.ViewerWindow();
+  if (state.entry.folder) return state;
+  applyViewerSnapshot(state);
+  return null;
 }
 
 /** Navigation reuses loaded images; an explicit retry always reads a fresh URL. */
@@ -10414,7 +10539,7 @@ function withdrawMenuOpen(id: number) {
 }
 
 async function drainMenuOpens() {
-  if (!menuPageReady || menuBlocked.value) return;
+  if (!menuPageReady || !workspaceActive.value || menuBlocked.value) return;
   if (menuPull) { menuPull.again = true; return; }
   const pull = { again: false };
   menuPull = pull;
@@ -11138,7 +11263,7 @@ export async function downloadEntries(entries: Entry[], account = currentId.valu
   return submission.finished;
 }
 
-const downloadItem = (e: Entry) => ({ id: e.id, name: e.name, size: e.size, folder: e.folder, parentId: e.parentId });
+const downloadItem = (e: PlayerTrack) => ({ id: e.id, name: e.name, size: e.size, folder: e.folder, parentId: e.parentId });
 
 /**
  * downloadPlaying saves the video playing into the download folder, queued
@@ -11149,7 +11274,9 @@ const downloadItem = (e: Entry) => ({ id: e.id, name: e.name, size: e.size, fold
 export async function downloadPlaying(): Promise<string> {
   const entry = nowPlaying.value;
   if (!entry) return "";
-  const added = await DriveService.DownloadFiles(playingOwner.value?.id ?? "", [downloadItem(entry)]);
+  const owner = entry.account || playingOwner.value?.id;
+  if (!owner) throw new Error(t("需要重新登录"));
+  const added = await DriveService.DownloadFiles(owner, [downloadItem(entry)]);
   for (const task of added ?? []) applyDownload(task);
   return entry.name;
 }
@@ -11460,6 +11587,8 @@ let promptID = 0;
 let promptAnswer: ((answer: ResumeAnswer) => void) | null = null;
 let playbackRequestFromQueue = false;
 let nativePlayback: Promise<void> | null = null;
+// Until PLAY commits, a newer request inherits both the popout and its rollback.
+let temporaryWindow: "bar" | "off" | undefined;
 
 // Serialize native opens and stops; a dispatched load can still change mpv when superseded.
 function trackNativePlayback<T>(operation: Promise<T>): Promise<T> {
@@ -11480,7 +11609,11 @@ export function answerResumePrompt(answer: ResumeAnswer) {
   promptAnswer?.(answer);
 }
 
-function askResume(name: string, position: number, error = false): Promise<ResumeAnswer> {
+function askResume(entry: Track, position: number, error = false): Promise<ResumeAnswer> {
+  if (entry.shortcut) {
+    resumePromptInPlayer.value = player.presentation === "window";
+    if (!resumePromptInPlayer.value) raiseMain();
+  }
   promptAnswer?.("cancel");
   // Promise.withResolvers is unavailable on the project's supported WebKit versions.
   return new Promise((resolve) => {
@@ -11489,17 +11622,24 @@ function askResume(name: string, position: number, error = false): Promise<Resum
       resumePrompt.value = null;
       resolve(answer);
     };
-    resumePrompt.value = { id: ++promptID, name, position, error };
+    resumePrompt.value = { id: ++promptID, name: entry.name, position, error };
   });
 }
 
-function beginPlaybackRequest(fromQueue = false) {
+function beginPlaybackRequest(kind: "play" | "queue" | "cancel" = "cancel") {
   promptAnswer?.("cancel");
-  playbackRequestFromQueue = fromQueue;
-  return ++playRequest;
+  playbackRequestFromQueue = kind === "queue";
+  const request = ++playRequest;
+  if (kind !== "play" && temporaryWindow) {
+    if (!nativePlayback) void rollbackWindow();
+    else void nativePlayback.then(() => {
+      if (request === playRequest && temporaryWindow) void rollbackWindow();
+    });
+  }
+  return request;
 }
 
-async function resolvePlaybackStart(account: string, entry: Entry, request: number, explicit?: number, automatic = false): Promise<number | null> {
+async function resolvePlaybackStart(account: string, entry: Track, request: number, explicit?: number, automatic = false): Promise<number | null> {
   const continueExplicitly = explicit !== undefined && explicit > 0;
   if (explicit === 0) return 0;
   if (!continueExplicitly && resumePolicy.value === "start") return 0;
@@ -11517,7 +11657,7 @@ async function resolvePlaybackStart(account: string, entry: Entry, request: numb
       const current = player.owner === account && player.playlist[player.index]?.id === entry.id && !player.state.loading ? player.state : null;
       const candidate = current && record ? current : record;
       const position = candidate && Number.isFinite(candidate.position) && candidate.position >= 5 && !playFinished(candidate.position, candidate.duration) ? candidate.position : 0;
-      const answer = await askResume(entry.name, position, true);
+      const answer = await askResume(entry, position, true);
       if (answer === "retry") continue;
       return answer === "start" ? 0 : answer === "resume" && position > 0 ? position : null;
     }
@@ -11525,7 +11665,7 @@ async function resolvePlaybackStart(account: string, entry: Entry, request: numb
     if (!record || !record.available || !Number.isFinite(record.position) || record.position < 5 || playFinished(record.position, record.duration)) return 0;
     if (continueExplicitly || resumePolicy.value === "auto" || (automatic && resumePolicy.value === "ask")) return record.position;
     if (resumePolicy.value === "start") return 0;
-    const answer = await askResume(entry.name, record.position);
+    const answer = await askResume(entry, record.position);
     return answer === "resume" ? record.position : answer === "start" ? 0 : null;
   }
 }
@@ -11539,91 +11679,169 @@ async function resolvePlaybackStart(account: string, entry: Entry, request: numb
  * the queue; previewing or selecting other files never does. Each item keeps
  * its own account; replacing another account's video asks first.
  */
-export async function play(entry: Entry, queue?: Entry[], startAt?: number): Promise<OpenOutcome> {
+export async function play(entry: OwnedEntry, queue?: Entry[], startAt?: number): Promise<OpenOutcome> {
   resumePromptInPlayer.value = false;
-  const request = beginPlaybackRequest();
+  const request = beginPlaybackRequest("play");
+  try {
+    return await openTrack(entry, request, queue, startAt);
+  } finally {
+    if (request === playRequest && temporaryWindow) await rollbackWindow();
+  }
+}
+
+async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], startAt?: number): Promise<OpenOutcome> {
   const account = entryAccount(entry);
+  const { shortcut } = entry;
   const screen = currentId.value;
-  if (nativePlayback) {
+  function unavailable() {
+    const owner = accountById(account);
+    return request !== playRequest || currentId.value !== screen || accounts.switching || appLocked.value || !owner || owner.needsPassword;
+  }
+  while (nativePlayback) {
     await nativePlayback;
     if (request !== playRequest) return "cancelled";
   }
   if (player.presentation !== "off" && player.owner && player.owner !== account) {
     const owner = player.owner;
-    if (!(await askReplace(owner))) return "cancelled";
+    if (shortcut) raiseMain();
+    if (accounts.dialog || !(await ask({ kind: "replace", owner, target: account })) || unavailable()) return "cancelled";
     const saved = await DriveService.SavePlayback().catch(() => null);
     if (saved === null) notify(t("无法保存「{name}」的播放进度", { name: accountName(owner) }), "error");
   }
-  if (request !== playRequest || !account || currentId.value !== screen || accounts.switching || !accountById(account) || accountById(account)?.needsPassword) return "cancelled";
-  const selectedStart = await resolvePlaybackStart(account, entry, request, startAt);
-  if (selectedStart === null || request !== playRequest || currentId.value !== screen || accounts.switching || !accountById(account) || accountById(account)?.needsPassword) return "cancelled";
-  // A queue is of one kind: music plays on into music
-  // in the same folder, a video into the videos beside it.
+  if (unavailable()) return "cancelled";
   const audio = entry.category === "audio";
-  const list = (queue ?? visibleFiles.value).filter((e) => e.playable && (e.category === "audio") === audio).map((e) => ({ ...e, account: entryAccount(e) }));
-  const previous = { owner: player.owner, playlist: player.playlist, index: player.index, source: player.source };
-  const previousView = { presentation: player.presentation, returnRoute: player.returnRoute };
-  const previousRoute = ui.route;
-  const pendingPlaylist = reactive(list.length ? list : [{ ...entry, account }]);
-  const restore = () => {
-    if (player.playlist !== pendingPlaylist) return;
-    Object.assign(player, previous, previousView);
-    if (ui.route === "player") ui.route = previousRoute;
-  };
-  player.playlist = pendingPlaylist;
-  player.index = Math.max(0, player.playlist.findIndex((e) => entryKey(e) === entryKey(entry)));
-  player.source = playSource(entry);
-  if (player.presentation === "off" || player.presentation === "bar") showImmersive();
-  // The host reports the stage rectangle on mount, and the native surface
-  // has to exist before mpv initialises its video output.
-  await nextTick();
-  if (request !== playRequest) { restore(); return "cancelled"; }
-  if (currentId.value !== screen || accounts.switching) {
-    restore();
-    return "cancelled";
+  const detached = player.presentation === "window" || (shortcut && player.presentation !== "immersive");
+  const windowAudio = nowPlaying.value ? nowPlaying.value.category === "audio" : audio;
+  if (detached) {
+    if (player.presentation !== "window") {
+      if (player.presentation === "off") player.returnRoute = ui.route;
+      temporaryWindow = player.presentation === "bar" ? "bar" : "off";
+      player.presentation = "window";
+    }
+    // A minimised window must be restored before it can ask for progress.
+    const opened = await trackNativePlayback(showPlayerWindow(windowAudio));
+    if (request !== playRequest) return "cancelled";
+    if (!opened) return opened === false ? "cancelled" : "failed";
+    if (unavailable() || player.presentation !== "window") return "cancelled";
   }
-  if (player.presentation === "window") {
-    const opened = await run(t("独立窗口播放"), async () => {
-      await PlayerService.OpenWindow(audio);
-      return true;
-    });
-    if (!opened || currentId.value !== screen || accounts.switching) {
-      restore();
-      return opened ? "cancelled" : "failed";
+  const position = await resolvePlaybackStart(account, entry, request, startAt);
+  if (position === null || unavailable() || (detached && player.presentation !== "window")) return "cancelled";
+  const list = shortcut ? [entry] : (queue ?? visibleFiles.value)
+    .filter(e => e.playable && (e.category === "audio") === audio)
+    .map(e => ({ ...e, account: entryAccount(e) }));
+  const playlist = markRaw(list.length ? list : [{ ...entry, account }]);
+  const source = playSource(entry);
+  const index = Math.max(0, playlist.findIndex(e => e.id === entry.id && entryAccount(e) === account));
+  let rollback: (() => void) | undefined;
+  if (!shortcut && !detached) {
+    // Only the embedded stage needs a provisional playlist before mpv starts.
+    const previous = { playlist: player.playlist, index: player.index, source: player.source, presentation: player.presentation, returnRoute: player.returnRoute };
+    const route = ui.route;
+    rollback = () => {
+      if (player.playlist !== playlist) return;
+      Object.assign(player, previous);
+      if (ui.route === "player") ui.route = route;
+    };
+    Object.assign(player, { playlist, index, source });
+    if (player.presentation !== "immersive") showImmersive();
+    await nextTick();
+    if (unavailable()) {
+      rollback();
+      return "cancelled";
     }
   }
-
-  if (request !== playRequest || currentId.value !== screen || accounts.switching) { restore(); return "cancelled"; }
-
-  const opened = await trackNativePlayback(run(t("播放"), async () => {
-    const speed = rememberSpeed.value ? savedSpeed.value : 1;
-    if (selectedStart > 0) await DriveService.ResumeFileAtSpeed(account, entry.id, selectedStart, speed);
-    else await DriveService.PlayFileAtSpeed(account, entry.id, speed);
-    return true as const;
-  }));
-  if (request !== playRequest && currentId.value === screen && !accounts.switching) {
-    if (opened && player.playlist === pendingPlaylist) player.owner = account;
-    else if (!opened) restore();
-    return "cancelled";
-  }
-  if (!opened) {
-    restore();
-    return "failed";
-  }
-  if (currentId.value !== screen || accounts.switching) {
-    if (previousView.presentation === "off" || player.presentation === "off") {
-      Object.assign(player, { owner: "", playlist: [], index: -1, source: "", presentation: "off", returnRoute: previousView.returnRoute });
-      if (ui.route === "player") ui.route = previousRoute;
-      void PlayerService.StopPlayback().catch(() => undefined);
-    } else {
-      restore();
-      void stopPlayback();
-    }
-    return "cancelled";
-  }
-  player.owner = account;
+  // An already-dispatched load changes mpv even if superseded. Finish the
+  // commit or its compensating stop before the next request touches mpv.
+  const result = await trackNativePlayback(commit(position));
+  if (request !== playRequest) return "cancelled";
+  if (result !== "opened") return result;
+  if (shortcut) void loadShortcutPlaylist(account, entry, playlist);
   await applyRememberedVolume();
-  return "opened";
+  return request === playRequest ? "opened" : "cancelled";
+
+  async function commit(at: number): Promise<OpenOutcome> {
+    if (!await startTrack(account, entry, at)) {
+      rollback?.();
+      return "failed";
+    }
+    if (currentId.value !== screen || accounts.switching || appLocked.value || (detached && player.presentation === "off")) {
+      rollback?.();
+      await run(t("停止"), () => PlayerService.StopPlayback());
+      return "cancelled";
+    }
+    // The old bar survived a close during PLAY, but mpv has now replaced its track.
+    if (detached && shortcut && player.presentation === "bar") {
+      await stopSession();
+      return "cancelled";
+    }
+    temporaryWindow = undefined;
+    cancelShortcutRead();
+    Object.assign(player, { owner: account, playlist, index, source });
+    player.stopOnClose = !!shortcut && (player.presentation === "window" || (!detached && request === playRequest));
+    if (player.presentation === "window" && playerWindowID && audio !== windowAudio) {
+      const opened = await showPlayerWindow(audio);
+      if (!opened) return opened === false ? "cancelled" : "failed";
+    } else if (shortcut && !detached && request === playRequest) {
+      await popOut();
+      if (player.presentation !== "window") return "failed";
+    }
+    return "opened";
+  }
+}
+
+async function rollbackWindow() {
+  const before = temporaryWindow;
+  temporaryWindow = undefined;
+  if (!before || player.presentation !== "window") return;
+  player.presentation = before;
+  if (!playerWindowID) return;
+  playerWindowID = 0;
+  await trackNativePlayback(run(t("回到主窗口"), () => PlayerService.CloseWindow()));
+}
+
+let shortcutRead: ReturnType<typeof DriveService.ShortcutPlaylist> | undefined;
+
+function cancelShortcutRead() {
+  void shortcutRead?.cancel();
+  shortcutRead = undefined;
+}
+
+// Load only IDs, names and sizes; never clone the opening file's thumbnail,
+// media properties or preview URLs onto another item. Publish once, not per page.
+async function loadShortcutPlaylist(account: string, entry: Entry, initial: Track[]) {
+  const read = DriveService.ShortcutPlaylist(account, entry.parentId, entry.category);
+  shortcutRead = read;
+  try {
+    const rows = await read;
+    if (!rows?.length || read !== shortcutRead || player.playlist !== initial || player.owner !== account || appLocked.value) return;
+    const seen = new Set([entry.id]);
+    const list: Track[] = [entry];
+    for (const { id, name, size } of rows) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      list.push({ id, name, size, account, shortcut: true, category: entry.category, parentId: entry.parentId, folder: false, duration: 0 });
+    }
+    if (list.length === 1) return;
+    const natural = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    list.sort((a, b) => natural.compare(a.name, b.name) || a.id.localeCompare(b.id));
+    player.index = list.indexOf(entry);
+    player.playlist = markRaw(list);
+  } catch {
+    // Listing is optional: keep the successfully opened track on network errors.
+    if (read === shortcutRead && player.playlist === initial) notify(t("文件列表未能继续加载"), "info");
+  } finally {
+    if (shortcutRead === read) shortcutRead = undefined;
+  }
+}
+
+function startTrack(account: string, entry: Track, position: number) {
+  return run(t("播放"), async () => {
+    const speed = rememberSpeed.value ? savedSpeed.value : 1;
+    if (entry.shortcut) await DriveService.PlayShortcut(account, entry.id, entry.parentId, entry.category, position, speed);
+    else if (position > 0) await DriveService.ResumeFileAtSpeed(account, entry.id, position, speed);
+    else await DriveService.PlayFileAtSpeed(account, entry.id, speed);
+    return true;
+  });
 }
 
 /** playSource names where a play starts from, for Playback Source: a search hit's own path, the folder on screen, or "". */
@@ -11638,6 +11856,7 @@ function playSource(entry: Entry): string {
 function showImmersive() {
   captureRecentOverlayPlace();
   if (ui.route !== "player") player.returnRoute = ui.route;
+  player.stopOnClose = false;
   player.presentation = "immersive";
   ui.route = "player";
 }
@@ -11656,30 +11875,58 @@ export function collapsePlayer() {
   void loadPlays();
 }
 
-/** stopPlayback is the only action that ends the session. */
 export async function stopPlayback() {
   if (inPlayerWindow) return sendPlayerCommand({ name: "stop", index: 0 });
-  const request = beginPlaybackRequest();
-  if (nativePlayback) {
-    await nativePlayback;
-    if (request !== playRequest) return;
-  }
-  // The session is dropped only once mpv has stopped; otherwise the bar
-  // would vanish while the sound carried on.
-  const ok = await trackNativePlayback(run(t("停止"), async () => {
+  temporaryWindow = undefined;
+  beginPlaybackRequest();
+  // Finish any dispatched load, then stop before a new open can read the saved position.
+  const pending = nativePlayback;
+  await trackNativePlayback(pending ? pending.then(stopSession) : stopSession());
+}
+
+async function stopSession() {
+  if (player.presentation === "off") return;
+  // StopPlayback records the owning account's last position and revokes the stream.
+  const ok = await run(t("停止"), async () => {
     await PlayerService.StopPlayback();
+    if (player.presentation === "window" && playerWindowID) {
+      playerWindowID = 0;
+      await PlayerService.CloseWindow().catch(() => undefined);
+    }
     return true;
-  }));
-  if (!ok) return;
-  if (player.presentation === "window") await PlayerService.CloseWindow().catch(() => undefined);
+  });
+  if (!ok) {
+    // Keep controls available if the OS already closed the window but mpv didn't stop.
+    if (player.presentation === "window" && !playerWindowID) {
+      player.stopOnClose = false;
+      player.presentation = "bar";
+    }
+    return;
+  }
+  cancelShortcutRead();
+  skipAdvanceOnce = false;
+  player.stopOnClose = false;
   player.presentation = "off";
   player.playlist = [];
   player.index = -1;
   player.owner = "";
+  player.source = "";
   if (ui.route === "player") ui.route = player.returnRoute;
   if (ui.fullscreen) void setFullscreen(false);
   // Where it stopped is now the newest Continue Playing.
   void loadPlays();
+}
+
+// Wails delivers close events asynchronously, sometimes after the next open.
+let playerWindowID = 0;
+let lastClosedWindow = 0;
+function showPlayerWindow(audio: boolean) {
+  return run(t("独立窗口播放"), async () => {
+    const id = await PlayerService.OpenWindow(audio);
+    if (id <= lastClosedWindow) return false;
+    playerWindowID = id;
+    return true;
+  });
 }
 
 /**
@@ -11689,28 +11936,25 @@ export async function stopPlayback() {
  */
 export async function popOut() {
   if (inPlayerWindow || player.presentation === "off") return;
-  if (player.presentation === "window") {
-    await run(t("显示播放窗口"), () => PlayerService.OpenWindow(nowPlaying.value?.category === "audio"));
+  const before = player.presentation;
+  if (before !== "window") {
+    if (ui.route === "player") ui.route = player.returnRoute;
+    if (ui.fullscreen) void setFullscreen(false);
+    player.presentation = "window";
+    await nextTick();
+  }
+  const opened = await showPlayerWindow(nowPlaying.value?.category === "audio");
+  if (opened) return;
+  if (opened === false && before !== "window") {
+    if (player.stopOnClose) void stopPlayback();
+    else player.presentation = "bar";
     return;
   }
-  const before = player.presentation;
-  if (ui.route === "player") ui.route = player.returnRoute;
-  if (ui.fullscreen) void setFullscreen(false);
-  player.presentation = "window";
-  // The immersive page leaves first, hiding the picture here.
-  await nextTick();
-  const ok = await run(t("独立窗口播放"), async () => {
-    await PlayerService.OpenWindow(nowPlaying.value?.category === "audio");
-    return true;
-  });
-  if (ok) return;
   if (before === "immersive") showImmersive();
-  else player.presentation = "bar";
+  else if (before === "bar") player.presentation = "bar";
 }
 
-// Set while the separate window is closing to bring the picture back here
-// (Back to Main Window), as opposed to the window's own close button, which leaves
-// the session in the bar.
+// An explicit return always takes precedence over the window's close action.
 let restoreOnClose = false;
 
 /**
@@ -11720,33 +11964,50 @@ let restoreOnClose = false;
  */
 export async function returnToMain() {
   if (inPlayerWindow) {
-    await run(t("回到主窗口"), () => Events.Emit(PlayerCommandEvent, { name: "restore", index: 0 }));
+    await run(t("回到主窗口"), () => MenuBarService.Open("player", "", ""));
     return;
   }
+  const id = playerWindowID;
   restoreOnClose = true;
-  const ok = await run(t("回到主窗口"), async () => {
+  const ok = await trackNativePlayback(run(t("回到主窗口"), async () => {
     await PlayerService.CloseWindow();
     return true;
-  });
-  if (ok) playerWindowClosed();
+  }));
+  if (ok) playerWindowClosed(id);
   else restoreOnClose = false;
 }
 
-/** playerWindowClosed takes the session back from a separate window that went away. */
-function playerWindowClosed() {
+function playerWindowClosed(id: number) {
+  lastClosedWindow = Math.max(id, lastClosedWindow);
+  if (id !== playerWindowID) return;
+  playerWindowID = 0;
   if (player.presentation !== "window") return;
+  temporaryWindow = undefined;
   if (restoreOnClose) showImmersive();
-  else player.presentation = "bar";
+  else if (player.stopOnClose) void stopPlayback();
+  else {
+    // A pending shortcut lookup must not prompt in the main window after X.
+    if (!playbackRequestFromQueue || !nowPlaying.value) beginPlaybackRequest();
+    else if (resumePromptInPlayer.value) promptAnswer?.("cancel");
+    player.presentation = nowPlaying.value ? "bar" : "off";
+  }
   resumePromptInPlayer.value = false;
   restoreOnClose = false;
 }
 
-/** publishSession hands the separate window what it shows of the session. */
-function publishSession() {
-  if (player.presentation !== "window") return;
+// A mode, position or resume decision doesn't change thousands of queue rows.
+// Every newly mounted player explicitly requests one full snapshot.
+let sentPlaylist: Track[] | undefined;
+function publishSession(sync = false) {
+  if (player.presentation !== "window") {
+    sentPlaylist = undefined;
+    return;
+  }
   const owner = accountById(player.owner) ?? { id: "", login: "", label: "", nickname: "", avatar: "", current: false, needsPassword: false, usedAt: "", aiConsent: false, aiContentConsent: false };
-  const session: PlayerSession = { playlist: player.playlist, index: player.index, mode: player.mode, owner, source: player.source, resumePrompt: resumePrompt.value, resumePromptInPlayer: resumePromptInPlayer.value };
-  void Events.Emit(PlayerSessionEvent, session);
+  const playlist = sync || sentPlaylist !== player.playlist ? player.playlist : null;
+  sentPlaylist = player.playlist;
+  const session: PlayerSession = { playlist, index: player.index, mode: player.mode, owner, source: player.source, stopOnClose: player.stopOnClose, resumePrompt: resumePrompt.value, resumePromptInPlayer: resumePromptInPlayer.value };
+  void Events.Emit(PlayerSessionEvent, session).catch(() => { sentPlaylist = undefined; });
 }
 
 function sendPlayerCommand(command: PlayerCommand) {
@@ -11757,7 +12018,7 @@ function sendPlayerCommand(command: PlayerCommand) {
 function onPlayerCommand(command: PlayerCommand) {
   switch (command.name) {
     case "sync":
-      publishSession();
+      publishSession(true);
       break;
     case "playAt":
       void playAt(command.index, false, true);
@@ -11776,9 +12037,6 @@ function onPlayerCommand(command: PlayerCommand) {
       break;
     case "mode":
       if (command.mode) setPlayMode(command.mode as PlayMode);
-      break;
-    case "restore":
-      void returnToMain();
       break;
     case "resume:resume":
     case "resume:start":
@@ -11802,32 +12060,28 @@ async function applyRememberedVolume() {
   }
 }
 
-export const nowPlaying = computed<Entry | null>(() => player.playlist[player.index] ?? null);
+export const nowPlaying = computed<Track | null>(() => player.playlist[player.index] ?? null);
 
 export async function playAt(index: number, automatic = false, fromPlayerWindow = false) {
   if (inPlayerWindow) return sendPlayerCommand({ name: "playAt", index });
   const entry = player.playlist[index];
   if (!entry) return;
-  const owner = (entry as OwnedEntry).account || player.owner;
+  const owner = entry.account || player.owner;
   if (!owner || !accountById(owner) || accountById(owner)?.needsPassword) {
     notify(t("需要重新登录"), "error");
     return;
   }
-  const request = beginPlaybackRequest(true);
+  const request = beginPlaybackRequest("queue");
   resumePromptInPlayer.value = (fromPlayerWindow || automatic) && player.presentation === "window";
-  if (nativePlayback) {
+  while (nativePlayback) {
     await nativePlayback;
     if (request !== playRequest) return;
   }
+  if (player.playlist[index] !== entry) return;
   const startAt = await resolvePlaybackStart(owner, entry, request, automatic && index === player.index ? 0 : undefined, automatic);
   if (startAt === null || request !== playRequest || player.playlist[index] !== entry || (accounts.switching && !accounts.keepPlaying) || !accountById(owner) || accountById(owner)?.needsPassword) return;
-  const opened = await trackNativePlayback(run(t("播放"), async () => {
-    const speed = rememberSpeed.value ? savedSpeed.value : 1;
-    if (startAt > 0) await DriveService.ResumeFileAtSpeed(owner, entry.id, startAt, speed);
-    else await DriveService.PlayFileAtSpeed(owner, entry.id, speed);
-    return true as const;
-  }));
-  if (opened === undefined || player.playlist[index] !== entry) return;
+  if (!await trackNativePlayback(startTrack(owner, entry, startAt)) || player.playlist[index] !== entry) return;
+  temporaryWindow = undefined;
   player.index = index;
   player.owner = owner;
   await applyRememberedVolume();
@@ -11873,7 +12127,7 @@ export function pickShuffle(n: number, current: number, random = Math.random): n
 }
 
 // What the end of the current file leads to, for the "up next" notice.
-export const nextUp = computed<Entry | null>(() => {
+export const nextUp = computed<Track | null>(() => {
   switch (player.mode) {
     case "sequential":
       return player.playlist[player.index + 1] ?? null;
@@ -11884,10 +12138,17 @@ export const nextUp = computed<Entry | null>(() => {
   }
 });
 
-function advanceAfterEnd() {
+async function advanceAfterEnd() {
   if (skipAdvanceOnce) {
     skipAdvanceOnce = false;
     return;
+  }
+  // A short track can end before its siblings arrive. Don't advance after a
+  // later open, a seek, a lock or a stop overtakes this EOF.
+  if (shortcutRead && (player.mode === "sequential" || player.mode === "shuffle")) {
+    const request = playRequest;
+    await shortcutRead.catch(() => undefined);
+    if (request !== playRequest || !player.state.eof || appLocked.value) return;
   }
   switch (player.mode) {
     case "sequential":
@@ -11905,11 +12166,19 @@ function advanceAfterEnd() {
 }
 
 watch([currentId, () => accounts.switching], () => {
+  ui.shortcutExport?.discard();
   if (!inPlayerWindow && (!playbackRequestFromQueue || !accounts.keepPlaying)) beginPlaybackRequest();
 }, { flush: "sync" });
 
 watch(appLocked, (locked) => {
-  if (locked && !inPlayerWindow) beginPlaybackRequest();
+  if (locked && !inPlayerWindow) {
+    beginPlaybackRequest();
+    cancelShortcutRead();
+    shortcutReview.value?.resolve(false);
+    // Go stops submitted work on lock; keep its receipt for this account.
+    if (ui.shortcutExport?.id) ui.shortcutExport.stopping = true;
+    else ui.shortcutExport?.discard();
+  }
 }, { flush: "sync" });
 
 export function setPlayMode(mode: PlayMode) {
@@ -12066,6 +12335,24 @@ export function openTMDBSite(): void {
 /* ---------------- bootstrap ---------------- */
 
 let listening = false;
+let workspaceStarted = false;
+
+// The main renderer owns account and playback coordination even when hidden.
+// Subscribe before reading snapshots, once, on the first actual workspace open.
+async function startWorkspace() {
+  workspaceActive.value = true;
+  if (!menuPageReady || workspaceStarted) return;
+  workspaceStarted = true;
+  Events.On(IndexProgressEvent, (event: { data: IndexProgress }) => applyIndexProgress(event.data));
+  Events.On(UploadStateEvent, (event: { data: UploadTask }) => applyUpload(event.data));
+  Events.On(DownloadStateEvent, (event: { data: DownloadTask }) => applyDownload(event.data));
+  Events.On(InboxChangedEvent, (event: { data: InboxChanged }) => void loadInbox(event.data.account));
+  void loadUploads();
+  void loadDownloads();
+  if (drive.status?.configured) {
+    await Promise.all([reload(), loadQuota(), loadTasks(), loadIndexProgress(), loadPlays()]);
+  }
+}
 
 export async function bootstrap() {
   document.documentElement.dataset.theme = ui.theme;
@@ -12083,20 +12370,17 @@ export async function bootstrap() {
       player.state = event.data;
       if (player.state.eof && !eofHandled) {
         eofHandled = true;
-        advanceAfterEnd();
+        void advanceAfterEnd();
       }
       if (!player.state.eof) eofHandled = false;
     });
-    Events.On(IndexProgressEvent, (event: { data: IndexProgress }) => applyIndexProgress(event.data));
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && recentOnScreen.value && indexReady.value) void refreshRecentPage();
     });
-    Events.On(UploadStateEvent, (event: { data: UploadTask }) => applyUpload(event.data));
-    Events.On(DownloadStateEvent, (event: { data: DownloadTask }) => applyDownload(event.data));
     // The separate player window: requests from its page, its closing, and
     // keeping it told what the session is while it shows the picture.
     Events.On(PlayerCommandEvent, (event: { data: PlayerCommand }) => onPlayerCommand(event.data));
-    Events.On(PlayerWindowClosedEvent, () => playerWindowClosed());
+    Events.On(PlayerWindowClosedEvent, ({ data }) => playerWindowClosed(data));
     // An account signed in, switched, renamed, removed or its session ended.
     Events.On(AccountsEvent, () => void loadAccounts());
     // A Film and TV Organization run or its Undo as its changes finish, for the run's account only.
@@ -12129,14 +12413,18 @@ export async function bootstrap() {
       task.processed = Math.max(task.processed, Math.min(p.done, task.items.length));
     });
     watch(
-      [() => player.playlist, () => player.index, () => player.mode, () => player.presentation, () => playingOwner.value, () => player.source, resumePrompt, resumePromptInPlayer],
+      [() => player.playlist, () => player.index, () => player.mode, () => player.presentation, () => playingOwner.value, () => player.source, () => player.stopOnClose, resumePrompt, resumePromptInPlayer],
       () => publishSession(),
     );
     // The window came back from the menu bar, desktop edge dock (or the Dock), maybe with something to show.
-    Events.On(MenuBarOpenEvent, () => void drainMenuOpens());
+    const wake = () => {
+      void startWorkspace();
+      void drainMenuOpens();
+    };
+    Events.On(MenuBarOpenEvent, wake);
     Events.On(MenuBarWithdrawEvent, ({ data }) => withdrawMenuOpen(data));
     window.addEventListener("pagehide", () => { menuPageReady = false; });
-    window.addEventListener("focus", () => void drainMenuOpens());
+    window.addEventListener("focus", wake);
     watch(menuBlocked, (blocked) => { if (!blocked) void drainMenuOpens(); });
     // Sync desktop edge dock preference toggled or dragged from the floating window.
     const applyEdgeDockPref = (
@@ -12172,10 +12460,6 @@ export async function bootstrap() {
     );
     // A turn's streamed text, matched to the request in flight by its id.
     Events.On(AIDeltaEvent, (event: { data: AIDelta }) => applyAIDelta(event.data));
-    // The inbox watcher found new arrivals (or one changed state) for an account.
-    Events.On(InboxChangedEvent, (event: { data: InboxChanged }) => {
-      void loadInbox(event.data.account);
-    });
     // Quitting asks before what is typed and not submitted is lost; Go asks, so it is told.
     watch(
       () => unsubmitted() || (externalOpen.pending.length ? t("待处理的外部打开请求") : ""),
@@ -12190,6 +12474,7 @@ export async function bootstrap() {
     status = await refreshStatus();
   } catch (err) {
     ui.bootError = err instanceof Error ? err.message : String(err);
+    if (externalOpen.pending.length) raiseMain();
     return;
   }
 
@@ -12198,18 +12483,14 @@ export async function bootstrap() {
     DriveService.LocalSettings().catch(() => null),
   ]);
   accounts.list = list ?? [];
+  if (!list && externalOpen.pending.length) raiseMain();
   if (local) accounts.keepPlaying = local.keepPlayingOnSwitch;
   menuPageReady = true;
   void drainMenuOpens();
-  // Every account's uploads and downloads: All Accounts lists them, and they keep running.
-  void loadUploads();
-  void loadDownloads();
   if (status.needsPassword) {
     notify(t("「{name}」的登录已失效，请重新登录", { name: accountName(status.accountId) }), "error");
   }
-  if (status.configured) {
-    await Promise.all([reload(), loadQuota(), loadTasks(), loadIndexProgress(), loadPlays()]);
-  }
+  if (workspaceActive.value) await startWorkspace();
 }
 
 /**
@@ -12232,17 +12513,23 @@ export async function bootstrapPlayerWindow() {
     received = () => { window.clearTimeout(timeout); resolve(); };
   });
   Events.On(PlayerSessionEvent, (event: { data: PlayerSession }) => {
-    player.playlist = event.data.playlist ?? [];
+    if (!event.data.playlist && received) return;
+    if (event.data.playlist) player.playlist = markRaw(event.data.playlist);
     player.index = event.data.index;
     player.mode = event.data.mode as PlayMode;
     player.source = event.data.source;
+    player.stopOnClose = event.data.stopOnClose;
     resumePrompt.value = event.data.resumePrompt;
     resumePromptInPlayer.value = event.data.resumePromptInPlayer;
     player.ownerInfo = event.data.owner?.id ? event.data.owner : null;
     received?.();
+    received = undefined;
   });
   sendPlayerCommand({ name: "sync", index: 0 });
   const [state] = await Promise.all([PlayerService.State(), sessionReady]);
   player.state = state;
-  if (nowPlaying.value?.category !== "audio") await PlayerService.HostVideo();
+  // A first video shortcut has no published track yet. Confirm the native
+  // host before acknowledging it, not after the main window is put away.
+  const audio = nowPlaying.value ? nowPlaying.value.category === "audio" : new URLSearchParams(location.search).has("audio");
+  if (!audio) await PlayerService.HostVideo();
 }

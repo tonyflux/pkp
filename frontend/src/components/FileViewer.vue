@@ -23,7 +23,7 @@ import { kindLabel } from "../format";
 import { WORKSPACE_QUERY, isTyping, onMac, onWindows, useMedia } from "../dom";
 import { parseMarkdown } from "../markdown";
 import { fitScale, unsupportedCopy, viewerBadge, zoomIn, zoomLabel, zoomOut, type Zoom } from "../viewer";
-import { closeViewer, drive, inViewerWindow, loadViewer, loadViewerFolder, notify, openViewer, popOutViewer, rememberViewerImage, returnViewerToMain, setTextWrap, stepViewer, toggleViewerNavigation, ui, viewer, wholeDrive, type Route } from "../store";
+import { closeViewer, drive, inViewerWindow, loadViewer, loadViewerFolder, notify, openViewer, popOutViewer, rememberViewerImage, resolveMarkdownImage, returnViewerToMain, setTextWrap, stepViewer, toggleViewerNavigation, ui, viewer, wholeDrive, type Route } from "../store";
 import type { Entry } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 
 const entry = computed(() => viewer.entry);
@@ -33,15 +33,6 @@ const rich = computed(() => ["pdf", "epub", "book", "comic", "table", "office", 
 const comicPages = computed(() => viewer.siblings.filter(file => file.preview === "image"));
 const releaseImage = (url: string) => { void DriveService.ClosePreview(url).catch(() => undefined); };
 async function resolveImage(id: string) { return DriveService.PreviewFile(id); }
-async function resolveMarkdownImage(relative: string): Promise<string | null> {
-  let name: string;
-  try { name = decodeURIComponent(relative); } catch { return null; }
-  if (/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(name) || /[\\?#\u0000-\u001f]/.test(name)) return null;
-  name = name.replace(/^\.\//, "");
-  if (name.includes("/")) return null;
-  const image = viewer.siblings.find(file => file.preview === "image" && file.name === name && !/\.svg$/i.test(name));
-  return image ? DriveService.PreviewFile(image.id) : null;
-}
 
 /* ---------- where it came from, and its neighbours ---------- */
 
@@ -250,6 +241,7 @@ const shown = computed(() => ui.route === "viewer" && (inViewerWindow || !(narro
 
 function onKey(event: KeyboardEvent) {
   if (!shown.value || event.defaultPrevented || isTyping(event)) return;
+  if (event.target instanceof Element && event.target.closest('[aria-modal="true"]')) return;
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   switch (event.key) {
     case "Escape":

@@ -247,8 +247,7 @@ function minimiseWindow() {
   void Window.Minimise().catch(() => undefined);
 }
 
-// As the window's own close button would: the picture goes home, the
-// session stays in the main window's bar.
+const closeLabel = computed(() => player.stopOnClose ? t("关闭窗口并停止播放") : t("关闭（视频回到主窗口的播放条）"));
 function closeWindow() {
   void Window.Close().catch(() => undefined);
 }
@@ -705,7 +704,7 @@ onBeforeUnmount(() => {
             <button class="icon ghost" :title="t('最小化')" :aria-label="t('最小化')" @click="minimiseWindow">
               <Icon name="minus" :size="17" />
             </button>
-            <button class="icon ghost caption-close" :title="t('关闭（视频回到主窗口的播放条）')" :aria-label="t('关闭')" @click="closeWindow">
+            <button class="icon ghost caption-close" :title="closeLabel" :aria-label="closeLabel" @click="closeWindow">
               <Icon name="close" :size="17" />
             </button>
           </template>

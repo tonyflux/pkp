@@ -27,6 +27,8 @@ import type { OfflineResult, TorrentFile } from "../../bindings/github.com/tonyf
 import { t } from "../i18n";
 import { shareLink } from "../sharelink";
 
+const waiting = computed(() => externalOpen.pending.reduce((n, p) => n + Number(p.kind === "magnet" || p.kind === "torrent"), 0));
+
 // Draft text survives closing and reopening the sheet: losing a pasted batch
 // to a stray click is the most annoying failure this panel can have. It lives
 // in the store so switching accounts can ask before discarding it.
@@ -255,8 +257,8 @@ async function submitTorrent() {
           </button>
         </div>
 
-        <p v-if="externalOpen.pending.length && !cloudAdd.reading" class="pending" role="status">
-          {{ t("仍有 {n} 项在队列中，请先提交或清空当前批次后再继续。", { n: externalOpen.pending.length }) }}
+        <p v-if="waiting && !cloudAdd.reading" class="pending" role="status">
+          {{ t("仍有 {n} 项在队列中，请先提交或清空当前批次后再继续。", { n: waiting }) }}
         </p>
 
         <!-- The entry well is a recessed near-opaque surface. -->

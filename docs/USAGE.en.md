@@ -20,6 +20,28 @@ The application or system “Reduce transparency” setting overrides this contr
 
 “Settings → General → Desktop edge notch” controls a separate desktop overlay. After an account is signed in, it sits against the left or right edge of its display (adjustable via drag or its context menu) and remains available when switching applications or closing the main window to the menu bar. Click a status ring to open its page; hover or expand for details and quick actions, collapse it, or hide it. Re-enable it in Settings after hiding. Quitting PKP closes it. Positioning and always-on-top behavior on other platforms depend on the window system.
 
+## Local shortcuts
+
+On the Files page, right-click one or more files or folders and choose **Create shortcut**. Pick the desktop or another local folder. PKP creates one shortcut per item without overwriting existing files or downloading originals. Icons distinguish folders, images, videos, audio, documents, archives and other files without exposing photos or video frames.
+
+You can rename a shortcut in its original folder. Keep the `.pkp` or `.lnk` extension. This does not change the cloud item's name or the shortcut's target. If you already renamed a shortcut created by an older version, check the account, target and path on first open, then choose **Set as original and open**. **Open** alone does not remember the new location.
+
+Choose **Cancel** in the progress indicator to stop. Canceling, switching accounts or locking PKP stops further work and keeps shortcuts already created. PKP also stops on rate limits, repeated network errors, a changed destination or a 10-minute batch timeout. The result counts created, failed and unprocessed items separately. Retry only the missing items to avoid numbered duplicates.
+
+- Windows creates native `.lnk` files that launch PKP directly. PKP shows the destination after saving and refreshes the desktop when you save there. If an icon is still missing, press `F5` on the desktop instead of creating another shortcut. Existing `.pkp` files still open; recreate them to get type icons. PKP asks for confirmation if Windows cannot identify the shortcut location.
+- Linux keeps `.pkp` with a type suffix such as `Movie.mkv.video.pkp`. The deb and rpm packages install MIME types and icons. Standalone AppImage icons depend on host desktop integration.
+- macOS keeps `.pkp`. Open an older shortcut in its original location to add its Finder icon. PKP preserves custom icons, and shortcuts still work on disks that do not support them.
+
+Double-click a folder shortcut to open a separate, read-only window. List and grid views load cloud thumbnails on demand and show type icons when thumbnails are unavailable. Click to select, double-click or press Enter to open, use the arrow keys to move, and press `⌘↑` (`Alt+↑` on Windows/Linux) to go up. Click a column to sort, or press `⌘F` / `Ctrl+F` to filter the current page. Large folders load one page at a time, without syncing. Opening a file keeps your place in the folder.
+
+Double-click a shortcut to open its contents directly. If PKP is closed or running in the background, the main window stays hidden. An open main window is tucked away once the content opens, keeping your place. It stays open for pending edits, embedded playback or full screen. Use the Dock or system tray to bring it back. Videos and music open in the separate player with your resume preference. After playback starts, the queue fills with playable siblings of the same type in natural filename order. Documents and images open in the separate viewer.
+
+Closing a player opened from a shortcut saves your position and stops playback without leaving a playback bar in the main window. Transfers and sync continue in the background. To keep playing, minimize the player or choose **Play in main window**. Closing a player you popped out manually still returns it to the bottom playback bar.
+
+PKP uses the original account without changing the account you are browsing. The main window opens if you need to unlock PKP, sign back in, confirm replacing playback from another account, or handle an error. After moving or copying a shortcut, check the account, file name and local path in the main window’s banner, then choose **Open** or **Cancel**. If there is no association, use **Open With** and select the installed PKP app. AppImage needs desktop integration or a shortcut path passed as an argument.
+
+A shortcut identifies the resource by a random local key, not a credential or download link. Windows `.lnk` files also store local application and icon paths. Desktop sync may expose names and paths. Avoid shared folders and never run untrusted `.lnk` files. Deleting a shortcut does not delete anything in the cloud. Removing the account clears the local records; create new shortcuts if you add it again. These files are unrelated to the `.pkp` folder on your drive.
+
 ## Accounts and Files
 
 Sign in with your own PikPak account. QR sign-in is selected by default: scan the code with the PikPak app and confirm on your phone to enter your drive. Refresh an expired code to try again. Adding accounts and reauthentication also support QR sign-in; when reauthenticating, select the matching account on your phone. QR codes contain temporary authorization information; do not publish screenshots or forward them.

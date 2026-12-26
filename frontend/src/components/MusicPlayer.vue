@@ -20,7 +20,7 @@ import { Window } from "@wailsio/runtime";
 import Thumb from "./Thumb.vue";
 import { bytes, clock } from "../format";
 import { onMac, onWindows } from "../dom";
-import { modes, usePlayerKeys, useTransport } from "../transport";
+import { modes, usePlayerKeys, usePlaylistRows, useTransport } from "../transport";
 import {
   accounts,
   audioDetails,
@@ -44,7 +44,7 @@ import {
   type PlayMode,
   type Route,
 } from "../store";
-import type { AudioDetails, Entry } from "../../bindings/github.com/tonyflux/pkp/internal/services";
+import type { AudioDetails, PlayerTrack } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import { t, N_, i18n } from "../i18n";
 
 defineProps<{ windowed?: boolean }>();
@@ -53,6 +53,7 @@ const speedOpen = ref(false);
 const seekSettingsOpen = ref(false);
 
 const entry = computed(() => nowPlaying.value);
+const closeLabel = computed(() => player.stopOnClose ? t("关闭窗口并停止播放") : t("关闭窗口并继续播放"));
 const count = computed(() => player.playlist.length);
 const two = (n: number) => String(n).padStart(2, "0");
 const showOwner = computed(() => !!playingOwner.value && (accounts.list.length > 1 || playingElsewhere.value));
@@ -94,7 +95,7 @@ function stem(name: string): string {
   return dot > 0 ? name.slice(0, dot) : name;
 }
 
-function extension(e: Entry | null): string {
+function extension(e: PlayerTrack | null): string {
   if (!e) return "";
   const dot = e.name.lastIndexOf(".");
   return dot > 0 ? e.name.slice(dot + 1).toUpperCase() : "";
@@ -151,25 +152,16 @@ function retry() {
   void playAt(player.index);
 }
 
-function queueTail(e: Entry, i: number): string {
+function queueTail(e: PlayerTrack, i: number): string {
   if (i === player.index) return hasDuration.value ? clock(state.value.duration) : "";
   return e.duration > 0 ? clock(e.duration) : "";
 }
 
-function queueMeta(e: Entry): string {
+function queueMeta(e: PlayerTrack): string {
   return [extension(e), e.size > 0 ? bytes(e.size) : ""].filter(Boolean).join(" · ");
 }
 
-// The current track scrolls into the queue's view when it changes.
-const queueList = ref<HTMLElement>();
-watch(
-  () => player.index,
-  () => {
-    requestAnimationFrame(() => {
-      queueList.value?.querySelector<HTMLElement>("[aria-current='true']")?.scrollIntoView({ block: "nearest" });
-    });
-  },
-);
+const { scroller, drawn } = usePlaylistRows();
 
 // The player's keyboard map; there is no picture to make full screen or
 // capture here.
@@ -209,7 +201,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
           <Icon name="collapse" :size="17" />
           <span>{{ t("收起并继续播放") }}</span>
         </button>
-        <button v-else-if="onWindows" class="collapse" :title="t('关闭窗口并继续播放')" :aria-label="t('关闭窗口并继续播放')" @click="Window.Close()">
+        <button v-else-if="onWindows" class="collapse" :title="closeLabel" :aria-label="closeLabel" @click="Window.Close()">
           <Icon name="close" :size="17" />
         </button>
       </div>
@@ -358,31 +350,33 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         <p class="queue-source">{{ folderName ? t("当前文件夹 · {name}", { name: folderName }) : t("播放顺序 · {mode}", { mode: modeLabel }) }}</p>
         <span class="queue-divider" aria-hidden="true" />
 
-        <ol ref="queueList">
-          <li v-for="(e, i) in player.playlist" :key="entryKey(e)">
-            <button
-              class="queue-track"
-              :class="{ active: i === player.index }"
-              :aria-current="i === player.index ? 'true' : undefined"
-              :title="e.name"
-              @click="i === player.index ? playerCommands.toggle() : playAt(i)"
-            >
-              <span class="thumb">
-                <Thumb :src="i === player.index ? cover : e.thumbnail" alt="" lazy>
-                  <Icon name="audio" :size="22" />
-                </Thumb>
-              </span>
-              <span class="queue-copy">
-                <strong>{{ i === player.index ? title : stem(e.name) }}</strong>
-                <small>{{ queueMeta(e) }}</small>
-              </span>
-              <span class="queue-tail num">
-                <span v-if="i === player.index && sounding" class="wave mini" role="img" :aria-label="t('正在播放')"><i /><i /><i /></span>
-                <template v-else>{{ queueTail(e, i) }}</template>
-              </span>
-            </button>
-          </li>
-        </ol>
+        <div ref="scroller" class="track-scroll">
+          <ol data-list="tracks" :style="drawn.style">
+            <li v-for="{ item: e, index: i, style } in drawn.rows" :key="entryKey(e)" :data-row="entryKey(e)" :style="style">
+              <button
+                class="queue-track"
+                :class="{ active: i === player.index }"
+                :aria-current="i === player.index ? 'true' : undefined"
+                :title="e.name"
+                @click="i === player.index ? playerCommands.toggle() : playAt(i)"
+              >
+                <span class="thumb">
+                  <Thumb :src="i === player.index ? cover : e.thumbnail" alt="" lazy>
+                    <Icon name="audio" :size="22" />
+                  </Thumb>
+                </span>
+                <span class="queue-copy">
+                  <strong>{{ i === player.index ? title : stem(e.name) }}</strong>
+                  <small>{{ queueMeta(e) }}</small>
+                </span>
+                <span class="queue-tail num">
+                  <span v-if="i === player.index && sounding" class="wave mini" role="img" :aria-label="t('正在播放')"><i /><i /><i /></span>
+                  <template v-else>{{ queueTail(e, i) }}</template>
+                </span>
+              </button>
+            </li>
+          </ol>
+        </div>
 
         <div class="queue-bottom">
           <span class="queue-divider" aria-hidden="true" />
@@ -1028,18 +1022,23 @@ h1 {
   background: var(--line);
 }
 
-.queue ol {
+.track-scroll {
   flex: 1;
   min-height: 0;
-  margin: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   padding: 1px;
+}
+
+.queue ol {
+  position: relative;
+  margin: 0;
+  padding: 0;
   list-style: none;
   display: flex;
   flex-direction: column;
   gap: 5px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 
 .queue-track {

@@ -4,10 +4,11 @@
  * modes and the keyboard map. Both views render the same session, so they
  * must agree on every one of these.
  */
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
+import { useRowWindows } from "./windowing";
 import { isTyping } from "./dom";
 import { useScrub } from "./scrub";
-import { cancelNextOnce, nextUp, player, playerCommands } from "./store";
+import { cancelNextOnce, entryKey, nextUp, nowPlaying, player, playerCommands } from "./store";
 import type { PlayMode } from "./store";
 import { t } from "./i18n";
 import { seekInterval } from "./seek";
@@ -18,6 +19,21 @@ export const modes: { value: PlayMode; readonly label: string; icon: string }[] 
   { value: "shuffle", get label() { return t("随机播放"); }, icon: "shuffle" },
   { value: "stop", get label() { return t("播完停止"); }, icon: "stopAfter" },
 ];
+
+// A shortcut may populate the whole folder at once, after the player mounts.
+export function usePlaylistRows() {
+  const scroller = ref<HTMLElement | null>(null);
+  const { windows, reveal } = useRowWindows({
+    scroller, lists: () => [{ id: "tracks", items: player.playlist }], key: entryKey, shape: () => "track",
+  });
+  function showCurrent() {
+    const entry = nowPlaying.value;
+    if (entry) void reveal(entryKey(entry));
+  }
+  onMounted(showCurrent);
+  watch([() => player.playlist, () => player.index], showCurrent, { flush: "post" });
+  return { scroller, drawn: computed(() => windows.value.tracks) };
+}
 
 export function useTransport() {
   const scrubEl = ref<HTMLElement>();

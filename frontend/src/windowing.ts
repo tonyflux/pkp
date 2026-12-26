@@ -228,6 +228,9 @@ export function useRowWindows<T>({ scroller, lists: listsOf, key, shape }: RowWi
       const s = shape(at.list.items[at.index]);
       // Sub-pixel: a card with a progress bar is not a whole number of px.
       const h = row.getBoundingClientRect().height;
+      // Hidden lists have no measurable height yet. Zero would collapse
+      // the whole layout and mount every row behind a hidden window.
+      if (h <= 0) continue;
       if (Math.abs(h - (measured.get(k) ?? shapes.get(s) ?? GUESS)) > 0.01) moved = true;
       measured.set(k, h);
       // A list's last row often ends differently (no divider under it).

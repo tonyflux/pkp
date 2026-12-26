@@ -18,7 +18,9 @@ let app: App;
 let host: HTMLElement;
 
 beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   setSeekInterval(15);
+  backend.details.mockResolvedValue(null);
   backend.seek.mockResolvedValue(undefined);
   backend.seekTo.mockResolvedValue(undefined);
   backend.speed.mockResolvedValue(undefined);
@@ -33,6 +35,7 @@ beforeEach(() => {
 
 afterEach(() => {
   app.unmount();
+  vi.unstubAllGlobals();
   host.remove();
   player.playlist = [];
   player.presentation = "off";
@@ -42,6 +45,18 @@ afterEach(() => {
 });
 
 describe("music window metadata", () => {
+  it("renders a bounded window at the current track when a large queue arrives", async () => {
+    app = createApp(MusicPlayer, { windowed: true });
+    app.mount(host);
+    // jsdom doesn't move the list's bounding box as its parent scrolls.
+    const list = host.querySelector<HTMLElement>('[data-list="tracks"]')!;
+    list.getBoundingClientRect = () => new DOMRect(0, -list.parentElement!.scrollTop, 320, 720000);
+    player.playlist = Array.from({ length: 10000 }, (_, i) => ({ id: String(i), name: `Track ${i}.mp3`, category: "audio" } as Entry));
+    player.index = 9730;
+    await nextTick(); await nextTick();
+    expect(host.querySelectorAll(".queue-track").length).toBeLessThan(50);
+    expect(host.querySelector(".queue-track.active")?.getAttribute("title")).toBe("Track 9730.mp3");
+  });
   it("retains complete embedded title and artist text while displaying a cover", async () => {
     const details: AudioDetails = { fileId: "music", title: "很长的歌曲标题", artist: "很长的艺术家名称", album: "专辑名称", date: "2024", cover: "data:image/png;base64,AA==" };
     backend.details.mockResolvedValue(details);

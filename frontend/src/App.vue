@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import SceneBackdrop from "./components/SceneBackdrop.vue";
 import FloatingNav from "./components/FloatingNav.vue";
 import FloatingToolbar from "./components/FloatingToolbar.vue";
@@ -36,7 +36,6 @@ import LoginView from "./components/LoginView.vue";
 import BootSplash from "./components/BootSplash.vue";
 import AccountDialogs from "./components/AccountDialogs.vue";
 import AccountScreen from "./components/AccountScreen.vue";
-import LockScreen from "./components/LockScreen.vue";
 import AppLockPasswordSheet from "./components/AppLockPasswordSheet.vue";
 import TelemetryNoticeSheet from "./components/TelemetryNoticeSheet.vue";
 import CrashFeedbackSheet from "./components/CrashFeedbackSheet.vue";
@@ -49,8 +48,8 @@ import { watchUpdates } from "./updatestore";
 import { watchConnectivity } from "./connectivity";
 import { WORKSPACE_QUERY, onMac, onWindows, useMedia } from "./dom";
 import { t } from "./i18n";
-import { installShortcuts } from "./shortcuts";
-import { accounts, appLocked, assistant, bootstrap, drive, notify, nowPlaying, openSettings, player, resumePromptInPlayer, settingsFocus, telemetry, ui, useTelemetryActivity, videoWorksShown, watchAppLock } from "./store";
+import { accountById, accounts, appLocked, assistant, drive, notify, nowPlaying, openSettings, player, resumePromptInPlayer, settingsFocus, shortcutReview, telemetry, ui, useTelemetryActivity, videoWorksShown } from "./store";
+import AccountIdentity from "./components/AccountIdentity.vue";
 import AssistantConfirmSheet from "./components/AssistantConfirmSheet.vue";
 import AssistantConnectSheet from "./components/AssistantConnectSheet.vue";
 import AssistantConsentSheet from "./components/AssistantConsentSheet.vue";
@@ -70,7 +69,7 @@ const music = computed(() => nowPlaying.value?.category === "audio");
 // picture is not up on the immersive page, the bar under the page carries
 // it, on every page. While the separate player window has the picture, the
 // same bar shows the session and brings it back.
-const bar = computed(() => !immersive.value && (player.presentation === "bar" || player.presentation === "window"));
+const bar = computed(() => !immersive.value && !!nowPlaying.value && (player.presentation === "bar" || player.presentation === "window"));
 // Nothing is known until the first Status() answers: no account, no theme
 // of content. The scene alone would be a blank window on a slow link.
 const booting = computed(() => drive.status === null);
@@ -140,16 +139,12 @@ watch(() => settingsFocus.request, () => {
 }, { flush: "post" });
 
 useTelemetryActivity();
+onBeforeUnmount(() => ui.shortcutExport?.discard());
 
-// The lock comes first: with App Lock on, PKP starts locked and bootstrap's
-// calls wait in Go until the owner unlocks.
 onMounted(() => {
-  void watchAppLock();
   void watchConnectivity();
   void watchUpdates();
-  void bootstrap();
-  void watchSync();
-  installShortcuts();
+  watchSync();
 });
 </script>
 
@@ -185,6 +180,16 @@ onMounted(() => {
 
     <main ref="stack" class="stack">
       <FloatingToolbar v-if="!immersive && ui.route !== 'lan'" />
+      <aside v-if="shortcutReview && !appLocked" class="shortcut-review" role="region" aria-labelledby="shortcut-review-title" @keydown.stop @keydown.esc="shortcutReview.resolve(false)">
+        <AccountIdentity :account="accountById(shortcutReview.account)" dense :size="28" />
+        <div aria-live="polite">
+          <strong id="shortcut-review-title">{{ shortcutReview.canRemember ? t('快捷方式已改名或移动，请核对目标') : t('打开来自其他位置的快捷方式？') }} <bdi>{{ shortcutReview.name }}</bdi></strong>
+          <small dir="ltr" :title="shortcutReview.path">{{ shortcutReview.path }}</small>
+        </div>
+        <button @click="shortcutReview.resolve(false)">{{ t('取消') }}</button>
+        <button v-if="shortcutReview.canRemember" :disabled="!!accounts.dialog || switching" @click="shortcutReview.resolve('remember')">{{ t('设为原件并打开') }}</button>
+        <button class="primary" :disabled="!!accounts.dialog || switching" @click="shortcutReview.resolve(true)">{{ t('打开') }}</button>
+      </aside>
 
       <div v-if="browsing && narrow && !covered" v-slide class="workspace glass-well" role="tablist" :aria-label="t('工作区')">
         <button
@@ -256,8 +261,6 @@ onMounted(() => {
   <CrashFeedbackSheet :active="crashSheetActive" @open-change="crashSheetOpen = $event" @sent="notify(t('崩溃报告已发送'), 'success')" />
   <UpdateNotice v-if="!booting && !appLocked && !showTelemetryNotice && !crashSheetOpen && ui.route !== 'player' && ui.route !== 'settings'" />
 
-  <!-- App Lock: replaces whatever is above, the player included. -->
-  <LockScreen v-if="appLocked" />
 </template>
 
 <style scoped>
@@ -278,6 +281,14 @@ onMounted(() => {
   gap: 0;
   padding: 0;
 }
+
+.shortcut-review {
+  display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+  background: var(--glass-panel); border-bottom: 1px solid var(--line); font-size: 13px;
+}
+.shortcut-review .account-identity { max-width: 22%; }
+.shortcut-review > div { flex: 1; min-width: 0; overflow-wrap: anywhere; max-height: 18vh; overflow: auto; }
+.shortcut-review small { display: block; color: var(--fg-dim); user-select: text; -webkit-user-select: text; }
 
 .shell.immersive {
   padding: 36px 14px 14px;

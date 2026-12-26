@@ -1,11 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, nextTick, type Component } from "vue";
-import type { AppLockState, DriveStatus, ExternalOpen, SignInResult, TorrentMeta } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import type { AppLockState, DriveStatus, Entry, ExternalOpen, SignInResult, TorrentMeta } from "../bindings/github.com/tonyflux/pkp/internal/services";
 
 const backend = vi.hoisted(() => ({
   pending: [] as ExternalOpen[],
   pendingRead: null as null | (() => Promise<ExternalOpen[]>),
+  tucked: [] as number[],
   account: "a",
+  resolve: vi.fn(),
+  remember: vi.fn(),
+  queue: vi.fn(),
+  track: vi.fn(),
+  viewer: vi.fn(),
+  children: vi.fn(),
+  child: vi.fn(),
+  send: vi.fn(),
   open: vi.fn<() => Promise<string | null>>(),
   clipboard: vi.fn<() => Promise<string>>(),
   calls: [] as string[],
@@ -21,10 +30,20 @@ vi.mock("@wailsio/runtime", () => ({
   Browser: {}, Clipboard: {}, Dialogs: { OpenFile: () => backend.open() },
 }));
 vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
-  const service = new Proxy({}, { get: (_target, name: string) => async (...args: unknown[]) => {
+  const service = new Proxy({}, { get: (_target, name: string) => name === "ShortcutPlaylist" ? backend.queue : name === "ShortcutChildren" ? backend.children : async (...args: unknown[]) => {
     backend.calls.push(name);
     if (name === "Pending") return backend.pendingRead ? backend.pendingRead() : backend.pending.map((p) => ({ ...p }));
-    if (name === "Ack") backend.pending = backend.pending.filter((p) => p.id !== args[0]);
+    if (name === "ResolveShortcut") return backend.resolve(...args);
+    if (name === "RememberShortcut") return backend.remember(...args);
+    if (name === "PlayShortcut") return backend.track(...args);
+    if (name === "OpenViewerWindow") return backend.viewer(...args);
+    if (name === "OpenWindow") return 42;
+    if (name === "ShortcutChild") return backend.child(...args);
+    if (name === "OpenFolderFile") return backend.send(...args);
+    if (name === "Ack") {
+      if (args[1]) backend.tucked.push(args[0] as number);
+      backend.pending = backend.pending.filter((p) => p.id !== args[0]);
+    }
     if (name === "ReadTorrent") return backend.read!(args[0] as string);
     if (name === "ClipboardShare") return backend.clipboard();
     if (name === "InspectShare") return { shareId: "Share_123", url: args[1], title: "Travel collection", owner: "Sample owner", status: "OK", statusText: "", fileCount: 1, entries: [], nextPageToken: "", passCodeToken: "share-capability" };
@@ -39,6 +58,8 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
 });
 
 import { accounts, appLock, assistant, clearTorrent, closeRelocate, cloudAdd, completeQRSignIn, confirmRelocate, createRelocateFolder, drive, externalOpen, loadAccounts, openAssistantFolderPicker, openPikPakShare, openShareFolderPicker, openSignIn, pickTorrent, relocate, searchRelocateFolders, switchAccount, ui, watchExternalOpen } from "./store";
+import { closeAccountDialog, playAt, player, shortcutReview } from "./store";
+import ShortcutFolder from "./components/ShortcutFolder.vue";
 import { closeShareImport, shareImport } from "./shareimport";
 import CloudAddSheet from "./components/CloudAddSheet.vue";
 import RelocateSheet from "./components/RelocateSheet.vue";
@@ -84,6 +105,7 @@ afterEach(() => {
 beforeEach(async () => {
   backend.pending = [];
   backend.pendingRead = null;
+  backend.tucked = [];
   backend.folders = [];
   backend.folderCalls = [];
   backend.folderRead = null;
@@ -92,6 +114,9 @@ beforeEach(async () => {
   assistant.busy = "";
   assistant.running = false;
   backend.account = "a";
+  for (const mock of [backend.resolve, backend.remember, backend.queue, backend.track, backend.viewer, backend.children, backend.child]) mock.mockReset();
+  backend.send.mockReset();
+  Object.assign(player, { owner: "", presentation: "off", index: -1, playlist: [], stopOnClose: false });
   backend.open.mockReset().mockResolvedValue(null);
   backend.clipboard.mockReset().mockResolvedValue("");
   vi.spyOn(document, "hasFocus").mockReturnValue(false);
@@ -115,6 +140,267 @@ beforeEach(async () => {
   await idle();
   await watchExternalOpen();
   backend.calls = [];
+});
+
+it("consumes activation links without opening settings or querying licenses when unavailable", async () => {
+  drive.status = status();
+  add({ id: 101, kind: "activate", value: "PKP-EXAMPLE-1234" });
+  await vi.waitFor(() => expect(backend.pending).toEqual([]));
+  expect(ui.route).toBe("files");
+  expect(backend.calls).not.toContain("CheckLicense");
+});
+
+describe("local PKP shortcuts", () => {
+  const item = { id: 71, kind: "shortcut", value: "/private/test/episode.pkp" };
+  const entry = { id: "two", name: "Episode 2.mkv", parentId: "folder", playable: true, category: "video" };
+  const video = { entry, account: "b", confirm: false };
+  const document = { ...video, entry: { id: "book", name: "Book.pdf", preview: "pdf" } };
+
+  it("waits for unlock and accounts, starts before siblings and keeps the original owner through auto-next", async () => {
+    const queue = deferred<unknown[]>();
+    const owners = accounts.list;
+    accounts.list = [];
+    appLock.state = { locked: true } as AppLockState;
+    drive.status = status();
+    cloudAdd.draft = "unsubmitted";
+    backend.resolve.mockResolvedValue(video);
+    backend.queue.mockReturnValue(queue.promise);
+    add(item);
+    await idle();
+    expect(backend.resolve).not.toHaveBeenCalled();
+    appLock.state = null;
+    await idle();
+    expect(backend.resolve).not.toHaveBeenCalled();
+    accounts.list = owners;
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(backend.track).toHaveBeenCalledWith("b", "two", "folder", "video", 0, 1);
+    expect(backend.queue).toHaveBeenCalledWith("b", "folder", "video");
+    expect(player.presentation).toBe("window");
+    expect(ui.route).toBe("files");
+    expect(player.playlist.map(row => row.id)).toEqual(["two"]);
+    queue.resolve([{ id: "ten", name: "Episode 10.mkv" }, { id: "one", name: "Episode 1.mkv" }, entry, entry]);
+    await idle();
+    expect(player.playlist.map(row => row.id)).toEqual(["one", "two", "ten"]);
+    expect(player.index).toBe(1);
+    await playAt(2, true);
+    expect(backend.track).toHaveBeenLastCalledWith("b", "ten", "folder", "video", 0, 1);
+    expect(backend.account).toBe("a");
+    expect(cloudAdd.draft).toBe("unsubmitted");
+    expect(ui.cloudAddOpen).toBe(false);
+    expect(backend.calls).not.toContain("QueueDownloads");
+    expect(backend.tucked).toEqual([]);
+    expect(backend.calls).not.toContain("Open");
+  });
+
+  it("discards a late queue when another owner-bound shortcut starts and doesn't reuse its media kind", async () => {
+    drive.status = status();
+    const old = deferred<unknown[]>();
+    backend.resolve.mockResolvedValueOnce(video).mockResolvedValue({ ...video, entry: { ...entry, id: "song", category: "audio", name: "song.mp3" } });
+    const cancel = vi.fn();
+    backend.queue.mockReturnValueOnce(Object.assign(old.promise, { cancel })).mockResolvedValue([{ id: "track2", name: "song2.mp3", size: 1 }]);
+    add(item);
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    add({ ...item, id: 72, value: "song.pkp" });
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(cancel).toHaveBeenCalledOnce();
+    old.resolve([{ id: "stale", name: "old.mkv" }]);
+    await idle();
+    expect(backend.queue).toHaveBeenLastCalledWith("b", "folder", "audio");
+    expect(player.playlist.map(row => row.id)).toEqual(["song", "track2"]);
+    expect(player.owner).toBe("b");
+    expect(backend.calls).not.toContain("Open");
+  });
+
+  it("leaves a detached player's old track with its owner while a cross-account replacement fails", async () => {
+    drive.status = status();
+    const opening = deferred<string>();
+    backend.resolve.mockResolvedValue(video);
+    backend.track.mockReturnValue(opening.promise);
+    Object.assign(player, { presentation: "window", owner: "a", playlist: [{ ...entry, id: "old", account: "a" }], index: 0 });
+    add(item);
+    await vi.waitFor(() => expect(accounts.dialog?.kind).toBe("replace"));
+    if (accounts.dialog?.kind !== "replace") throw Error("missing owner confirmation");
+    accounts.dialog.resolve(true);
+    await vi.waitFor(() => expect(backend.track).toHaveBeenCalledOnce());
+    expect(player.playlist[0].id).toBe("old");
+    opening.reject(new Error("offline"));
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(player.owner).toBe("a");
+    expect(player.playlist[0].id).toBe("old");
+    expect(backend.queue).not.toHaveBeenCalled();
+  });
+
+  it("retains a document until the detached viewer accepts it; a second wake doesn't create two windows", async () => {
+    drive.status = status();
+    const opened = deferred<void>();
+    backend.viewer.mockReturnValue(opened.promise);
+    backend.resolve.mockResolvedValue(document);
+    add(item);
+    await vi.waitFor(() => expect(backend.viewer).toHaveBeenCalledWith("b", expect.objectContaining({ entry: document.entry, siblings: null })));
+    emit(); await idle();
+    expect(backend.pending).toEqual([item]);
+    opened.resolve();
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(backend.viewer).toHaveBeenCalledTimes(1);
+    expect(backend.calls).not.toContain("SwitchAccount");
+    expect(backend.tucked).toEqual([item.id]);
+    expect(backend.calls).not.toContain("Open");
+  });
+
+  it.each(["cancel", "swapped", "accept"])("checks displaced references again after confirmation: %s", async action => {
+    drive.status = status();
+    backend.resolve.mockResolvedValueOnce({ ...document, confirm: true }).mockResolvedValue(action === "swapped" ? video : document);
+    add(item);
+    await vi.waitFor(() => expect(shortcutReview.value?.path).toBe(item.value));
+    expect(backend.calls).toContain("Open");
+    expect(accounts.dialog).toBeNull();
+    expect(backend.viewer).not.toHaveBeenCalled();
+    shortcutReview.value!.resolve(action !== "cancel");
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(backend.viewer).toHaveBeenCalledTimes(action === "accept" ? 1 : 0);
+    expect(backend.track).not.toHaveBeenCalled();
+    if (action === "swapped") expect(ui.message).toContain("目标已变化");
+    if (action !== "accept") expect(backend.tucked).toEqual([]);
+  });
+
+  it.each([true, false])("remembers a renamed legacy shortcut only by explicit choice: %s", async remember => {
+    drive.status = status();
+    backend.resolve.mockResolvedValue({ ...document, confirm: true, remember: "approval" });
+    backend.remember.mockResolvedValue(document);
+    add(item);
+    await vi.waitFor(() => expect(shortcutReview.value?.canRemember).toBe(true));
+    expect(backend.viewer).not.toHaveBeenCalled();
+    shortcutReview.value!.resolve(remember ? "remember" : true);
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    if (remember) expect(backend.remember).toHaveBeenCalledWith(item.value, "approval");
+    else expect(backend.remember).not.toHaveBeenCalled();
+    expect(backend.viewer).toHaveBeenCalledWith("b", expect.objectContaining({ entry: document.entry }));
+  });
+
+  it("confirms an unknown shell source without exposing the local key", async () => {
+    drive.status = status();
+    backend.resolve.mockResolvedValue({ ...document, confirm: true });
+    add({ ...item, value: "--pkp-shortcut=" + "a".repeat(32) });
+    await vi.waitFor(() => expect(shortcutReview.value?.path).toBe("未知来源"));
+    expect(shortcutReview.value?.canRemember).toBe(false);
+    shortcutReview.value!.resolve(false);
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(backend.viewer).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("restores only the original session or cancels without looping: %s", async success => {
+    drive.status = status();
+    cloudAdd.draft = "keep me";
+    backend.resolve.mockResolvedValueOnce({ account: "b", entry: {} }).mockResolvedValue(document);
+    add(item);
+    await vi.waitFor(() => expect(accounts.dialog).toMatchObject({ kind: "signin", account: "b" }));
+    expect(backend.calls).toContain("Open");
+    if (success) await completeQRSignIn({ status: status(), account: { id: "b" }, existed: true } as SignInResult);
+    else closeAccountDialog();
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(backend.viewer).toHaveBeenCalledTimes(success ? 1 : 0);
+    expect(drive.status?.accountId).toBe("a");
+    expect(cloudAdd.draft).toBe("keep me");
+  });
+
+  it("surfaces an inaccessible shortcut instead of leaving the app invisible", async () => {
+    drive.status = status();
+    backend.resolve.mockRejectedValue(new Error("此快捷方式已失效"));
+    add(item);
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(backend.calls).toContain("Open");
+    expect(ui.message).toContain("此快捷方式已失效");
+    expect(backend.viewer).not.toHaveBeenCalled();
+  });
+
+  const root = { id: "folder", name: "Books", folder: true } as Entry;
+  async function mountBrowser() {
+    const host = window.document.createElement("div");
+    window.document.body.append(host);
+    const app = createApp(ShortcutFolder, { root, owner: "Account B" });
+    app.mount(host);
+    unmounts.add(() => { app.unmount(); host.remove(); });
+    await idle();
+    return host;
+  }
+
+  it("keeps the folder window open while a selected file is routed to the owner without foregrounding main", async () => {
+    drive.status = status();
+    backend.resolve.mockResolvedValue({ ...video, entry: root });
+    backend.children.mockResolvedValueOnce({ entries: [], nextPageToken: "2" }).mockResolvedValue({ entries: [document.entry], nextPageToken: "" });
+    backend.child.mockResolvedValue(document);
+    add(item);
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(backend.viewer).toHaveBeenCalledWith("b", expect.objectContaining({ entry: root, source: "Account B" }));
+    const host = await mountBrowser();
+    expect(backend.children).toHaveBeenCalledOnce();
+    host.querySelector<HTMLButtonElement>('button[title="下一页"]')!.click(); await idle();
+    expect(backend.children.mock.lastCall?.[0]).toMatchObject({ parentId: "folder", pageToken: "2" });
+    const row = host.querySelector<HTMLElement>('[role=option]')!;
+    row.click(); await idle();
+    expect(row.getAttribute("aria-selected")).toBe("true");
+    expect(backend.send).not.toHaveBeenCalled();
+    row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await idle();
+    expect(backend.send).toHaveBeenCalledWith("folder", "book");
+    add({ id: 72, kind: "shortcut", windowId: 42, parentId: "folder", value: "book" });
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(backend.child).toHaveBeenCalledWith(42, "folder", "book");
+    expect(backend.tucked).toEqual([item.id]);
+    expect(backend.viewer).toHaveBeenLastCalledWith("b", expect.objectContaining({ entry: document.entry }));
+    expect(host.contains(row)).toBe(true);
+    expect(backend.calls).not.toContain("Open");
+    expect(drive.trail[0].id).toBe("dest");
+    expect(backend.account).toBe("a");
+  });
+
+  it("shows thumbnails without opening originals, falls back on failure and drops them while locked", async () => {
+    const thumbnail = "https://thumbnail-drive.mypikpak.com/frame.jpg";
+    const cover = "https://thumbnail-drive.mypikpak.com/cover.jpg";
+    backend.children.mockResolvedValue({ entries: [{ ...entry, thumbnail }, { ...root, thumbnail: cover }, document.entry], nextPageToken: "" });
+    const host = await mountBrowser();
+    expect(host.querySelectorAll("img")).toHaveLength(1);
+    const frame = host.querySelector("img")!;
+    expect(frame.src).toBe(thumbnail);
+    expect(frame.getAttribute("loading")).toBe("lazy");
+    frame.dispatchEvent(new Event("error")); await idle();
+    expect(host.querySelector('[title="Episode 2.mkv"] .video')).not.toBeNull();
+    expect(host.querySelector("img")).toBeNull();
+    host.querySelector<HTMLButtonElement>('button[title="网格"]')!.click(); await idle();
+    expect(host.querySelector(".cover img")?.getAttribute("src")).toBe(cover);
+    expect(backend.children).toHaveBeenCalledOnce();
+    appLock.state = { locked: true } as AppLockState; await idle();
+    expect(host.querySelector("[role=option]")).toBeNull();
+    appLock.state = null; await idle();
+    expect(host.querySelector("img")?.src).toBe(thumbnail);
+    host.querySelector<HTMLButtonElement>('button[title="列表"]')!.click(); await idle();
+    expect(backend.send).not.toHaveBeenCalled();
+    expect(backend.track).not.toHaveBeenCalled();
+  });
+
+  it("navigates in place, restores selection and ignores late results after Back", async () => {
+    const delayed = deferred<unknown>();
+    const cancel = vi.fn();
+    const nested = { id: "nested", name: "Section", folder: true };
+    backend.children.mockImplementation(({ parentId }) => parentId === "folder"
+      ? Promise.resolve({ entries: [nested, document.entry], nextPageToken: "" }) : Object.assign(delayed.promise, { cancel }));
+    const host = await mountBrowser();
+    const filter = host.querySelector("input")!;
+    filter.value = "sect";
+    filter.dispatchEvent(new Event("input")); await idle();
+    expect(host.querySelectorAll('[role=option]')).toHaveLength(1);
+    host.querySelector<HTMLElement>('[role=option]')!.click();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" })); await idle();
+    expect(backend.children.mock.lastCall?.[0].parentId).toBe("nested");
+    host.querySelector<HTMLButtonElement>('button[title="返回"]')!.click(); await idle();
+    expect(cancel).toHaveBeenCalledOnce();
+    delayed.resolve({ entries: [entry], nextPageToken: "" }); await idle();
+    expect(host.querySelector('[aria-selected=true]')?.textContent).toContain("Section");
+    expect(host.querySelectorAll('[role=option]')).toHaveLength(2);
+    host.querySelector<HTMLButtonElement>('button[title="前进"]')!.click(); await idle();
+    expect(host.querySelector('[role=option]')?.textContent).toContain(entry.name);
+    host.querySelector<HTMLButtonElement>("button.size")!.click(); await idle();
+    expect(backend.children.mock.lastCall?.[0]).toMatchObject({ sort: "size", asc: false, pageToken: "" });
+  });
 });
 
 describe("assistant folder picker", () => {

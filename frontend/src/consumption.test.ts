@@ -18,7 +18,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => ({
   MenuBarService: backend.service(), NotifyService: backend.service(), TelemetryService: backend.service(),
 }));
 
-import { bootstrapViewerWindow, closeViewer, drive, loadViewer, openViewer, player, popOut, rememberViewerImage, ui, viewer } from "./store";
+import { bootstrapViewerWindow, closeViewer, drive, loadViewer, openViewer, player, popOut, rememberViewerImage, resolveMarkdownImage, ui, viewer } from "./store";
 
 const entry = (id: string, preview = "image"): Entry => ({
   id, name: `${id}.${preview === "image" ? "png" : "txt"}`, parentId: "folder", preview,
@@ -30,6 +30,7 @@ const page = (entries: Entry[], offset: number, total: number): ListPage => ({ e
 beforeEach(() => {
   closeViewer();
   backend.answers.clear();
+  backend.answers.set("OpenWindow", () => 42);
   backend.closed.length = 0;
   ui.route = "files";
   ui.sortKey = "name";
@@ -41,6 +42,19 @@ beforeEach(() => {
 });
 
 describe("file consumption", () => {
+  it("lists a shortcut folder only once when a visible markdown image needs it", async () => {
+    const document = { ...entry("doc", "text"), name: "doc.md" };
+    const list = vi.fn(() => page([document, entry("a%20b"), entry("other")], 0, 3));
+    backend.answers.set("ViewerList", list);
+    backend.answers.set("ViewerWindow", () => ({ entry: document, siblings: null, sort: "name", asc: true }));
+    viewer.navigation = false;
+    await bootstrapViewerWindow();
+    expect(list).not.toHaveBeenCalled();
+    expect(await Promise.all([resolveMarkdownImage("a%20b.png"), resolveMarkdownImage("other.png")]))
+      .toEqual(["http://preview/a%20b", "http://preview/other"]);
+    expect(list).toHaveBeenCalledOnce();
+  });
+
   it("opens the viewer shell before a slow preview completes, then displays the returned preview", async () => {
     let finish!: (url: string) => void;
     backend.answers.set("ViewerWindow", () => ({

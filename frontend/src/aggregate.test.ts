@@ -58,7 +58,7 @@ beforeEach(() => {
   backend.driveList.mockReset().mockResolvedValue({ entries: [], total: 0, offset: 0, live: false, nextPageToken: "" });
   backend.removeAccount.mockReset();
   backend.stopPlayback.mockReset().mockResolvedValue(undefined);
-  backend.openWindow.mockReset().mockResolvedValue(undefined);
+  backend.openWindow.mockReset().mockResolvedValue(42);
 });
 afterEach(() => {
   app?.unmount(); app = undefined; document.body.replaceChildren();

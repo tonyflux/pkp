@@ -1,10 +1,6 @@
 import { createApp } from "vue";
 import { System } from "@wailsio/runtime";
-import App from "./App.vue";
-import MenuBarWindow from "./MenuBarWindow.vue";
-import EdgeDockWindow from "./EdgeDockWindow.vue";
-import PlayerWindow from "./PlayerWindow.vue";
-import ViewerWindow from "./ViewerWindow.vue";
+import { DriveService } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import * as store from "./store";
 import "./style.css";
 
@@ -21,18 +17,23 @@ if (import.meta.env.DEV) window.pkp = store;
 // UI language, in every window; the last choice draws the first frame.
 void store.watchLanguage();
 
-// Secondary windows share the entry point, not the main browsing state.
-createApp(
-  store.inEdgeDockWindow
-    ? EdgeDockWindow
-    : store.inMenuBarWindow
-      ? MenuBarWindow
-      : store.inPlayerWindow
-        ? PlayerWindow
-        : store.inViewerWindow
-          ? ViewerWindow
-          : App,
-).mount("#app");
-
-// Only the main page acknowledges initial placement through Wails' native channel.
-if (store.mainPage) System.invoke(`pkp:mounted:${store.mainPage}`);
+// Keep imports in separate functions: Vite can merge ternary imports into
+// one preload list, loading the workspace CSS instead of the window's own.
+const roots = {
+  viewer: () => import("./ViewerWindow.vue"),
+  player: () => import("./PlayerWindow.vue"),
+  menubar: () => import("./MenuBarWindow.vue"),
+  edgedock: () => import("./EdgeDockWindow.vue"),
+  main: () => import("./MainWindow.vue"),
+};
+const role = store.inViewerWindow ? "viewer" : store.inEdgeDockWindow ? "edgedock"
+  : store.inMenuBarWindow ? "menubar" : store.inPlayerWindow ? "player" : "main";
+void roots[role]().then(({ default: component }) => {
+  createApp(component).mount("#app");
+  if (store.mainPage) System.invoke(`pkp:mounted:${store.mainPage}`);
+}).catch(error => {
+  if (role !== "viewer" && role !== "player") throw error;
+  // A missing entry chunk fails before the component can report its mount.
+  console.error(error);
+  return DriveService.ContentReady(false);
+});

@@ -5,10 +5,13 @@ import { nextTick, onMounted, ref, watch } from "vue";
 import { Window } from "@wailsio/runtime";
 import PlayerView from "./components/PlayerView.vue";
 import MusicPlayer from "./components/MusicPlayer.vue";
-import { PlayerService } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import { DriveService, PlayerService } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import { onWindows } from "./dom";
+import Icon from "./components/Icon.vue";
 import LockScreen from "./components/LockScreen.vue";
+import Orbit from "./components/Orbit.vue";
 import PlaybackResumePrompt from "./components/PlaybackResumePrompt.vue";
-import { appLocked, bootstrapPlayerWindow, dismiss, nowPlaying, resumePromptInPlayer, returnToMain, ui, useTelemetryActivity, watchAppLock } from "./store";
+import { appLocked, bootstrapPlayerWindow, dismiss, nowPlaying, resumePrompt, resumePromptInPlayer, returnToMain, ui, useTelemetryActivity, watchAppLock } from "./store";
 import { t } from "./i18n";
 
 const ready = ref(false);
@@ -27,14 +30,14 @@ watch(
 );
 
 watch(
-  () => nowPlaying.value?.category === "audio",
-  async (audio) => {
-    if (!ready.value) return;
+  () => nowPlaying.value?.category,
+  async (category, previous) => {
+    if (!ready.value || !category || category === "audio" || previous !== "audio") return;
     ready.value = false;
     failure.value = "";
     try {
       await nextTick();
-      if (!audio) await PlayerService.HostVideo();
+      await PlayerService.HostVideo();
       ready.value = true;
     } catch (err) {
       failure.value = err instanceof Error ? err.message : String(err);
@@ -47,9 +50,11 @@ onMounted(async () => {
   try {
     await bootstrapPlayerWindow();
     ready.value = true;
+    await nextTick();
   } catch (err) {
     failure.value = err instanceof Error ? err.message : String(err);
   }
+  await DriveService.ContentReady(ready.value);
 });
 </script>
 
@@ -57,8 +62,13 @@ onMounted(async () => {
   <!-- The window has no frame: until the player is up, and over a failure,
        the page itself is what moves it. -->
   <main class="player-window" style="--wails-draggable: drag">
-    <MusicPlayer v-if="ready && nowPlaying?.category === 'audio'" windowed />
-    <PlayerView v-else-if="ready" windowed />
+    <div v-if="onWindows && (!ready || !nowPlaying)" class="caption" style="--wails-draggable: no-drag">
+      <button class="icon ghost" :aria-label="t('最小化')" @click="Window.Minimise()"><Icon name="minus" :size="17" /></button>
+      <button class="icon ghost" :aria-label="t('关闭')" @click="Window.Close()"><Icon name="close" :size="17" /></button>
+    </div>
+    <Orbit v-if="!failure && !resumePrompt && (!ready || !nowPlaying)" style="margin: auto" :size="28" />
+    <MusicPlayer v-else-if="ready && nowPlaying?.category === 'audio'" windowed />
+    <PlayerView v-else-if="ready && nowPlaying" windowed />
     <div v-else-if="failure" class="failure">
       <p>{{ t("无法在这个窗口里播放：{error}", { error: failure }) }}</p>
       <button style="--wails-draggable: no-drag" @click="returnToMain">{{ t("回到主窗口") }}</button>
@@ -85,6 +95,8 @@ onMounted(async () => {
   height: 100%;
   display: flex;
 }
+
+.caption { position: absolute; top: 8px; right: 8px; display: flex; color: white; }
 
 .failure {
   margin: auto;

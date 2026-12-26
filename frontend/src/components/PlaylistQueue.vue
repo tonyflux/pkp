@@ -2,7 +2,7 @@
 // The playlist's videos, the one playing marked; a click plays one. The full
 // player's playlist island shows it, and so does the separate window's
 // drawer, compact. The list opens on the video playing.
-import { onMounted, ref } from "vue";
+import { usePlaylistRows } from "../transport";
 import Icon from "./Icon.vue";
 import Thumb from "./Thumb.vue";
 import { clock } from "../format";
@@ -11,32 +11,34 @@ import { t } from "../i18n";
 
 defineProps<{ compact?: boolean }>();
 
-const list = ref<HTMLElement>();
-
-onMounted(() => list.value?.querySelector(".on")?.scrollIntoView({ block: "nearest" }));
+const { scroller, drawn } = usePlaylistRows();
 </script>
 
 <template>
-  <div ref="list" class="queue" :class="{ compact }">
-    <button
-      v-for="(item, i) in player.playlist"
-      :key="entryKey(item)"
-      class="queue-item"
-      :class="{ on: i === player.index }"
-      :aria-current="i === player.index ? 'true' : undefined"
-      @click="playAt(i)"
-    >
-      <span class="queue-thumb">
-        <Thumb :src="item.thumbnail" :alt="item.name" lazy>
-          <Icon name="video" :size="20" />
-        </Thumb>
-        <Icon v-if="i === player.index" class="queue-play" name="play" :size="15" filled />
-      </span>
-      <span class="queue-text">
-        <span class="queue-name" :title="item.name">{{ item.name }}</span>
-        <small v-if="item.duration">{{ clock(item.duration) }}</small>
-      </span>
-    </button>
+  <div ref="scroller" class="queue" :class="{ compact }">
+    <div data-list="tracks" :style="drawn.style">
+      <button
+        v-for="{ item, index: i, style } in drawn.rows"
+        :key="entryKey(item)"
+        :data-row="entryKey(item)"
+        :style="style"
+        class="queue-item"
+        :class="{ on: i === player.index }"
+        :aria-current="i === player.index ? 'true' : undefined"
+        @click="playAt(i)"
+      >
+        <span class="queue-thumb">
+          <Thumb :src="item.thumbnail" :alt="item.name" lazy>
+            <Icon name="video" :size="20" />
+          </Thumb>
+          <Icon v-if="i === player.index" class="queue-play" name="play" :size="15" filled />
+        </span>
+        <span class="queue-text">
+          <span class="queue-name" :title="item.name">{{ item.name }}</span>
+          <small v-if="item.duration">{{ clock(item.duration) }}</small>
+        </span>
+      </button>
+    </div>
     <p v-if="!player.playlist.length" class="queue-empty">{{ t("从文件页选一个视频开始播放") }}</p>
   </div>
 </template>
@@ -47,9 +49,14 @@ onMounted(() => list.value?.querySelector(".on")?.scrollIntoView({ block: "neare
   min-height: 0;
   overflow-y: auto;
   padding: 2px 10px 12px;
+  gap: 3px;
+}
+
+[data-list] {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: inherit;
 }
 
 /* flex: none — in a list that scrolls, shrinking items squeezed two-line
