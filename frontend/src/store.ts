@@ -365,6 +365,8 @@ export const ui = reactive({
   messageTone: "info" as "info" | "error" | "success",
   // Counts notices, so the same words posted again still read as a new one.
   messageSerial: 0,
+  // Owns the menu from the picker onward; only a submitted export has an ID.
+  shortcutExport: null as { id: number; done: number; total: number; stopping: boolean; discard(): void } | null,
   // Glass turned into solid surfaces (Settings · General): the manual twin of the
   // system's reduced-transparency setting, and the cheap mode on weak GPUs.
   reduceTransparency: preferences.getItem("pkp.reduceTransparency") === "1",
@@ -808,7 +810,11 @@ function applyTransparency() {
   else delete document.documentElement.dataset.transparency;
 }
 
-export function notify(message: string, tone: "info" | "error" | "success" = "info") {
+// A notice with a screen key can contain private names and local paths.
+let screenNotice = false;
+export function notify(message: string, tone: "info" | "error" | "success" = "info", screen?: string) {
+  if (screen !== undefined && screen !== accountKey()) return;
+  screenNotice = screen !== undefined;
   ui.message = message;
   ui.messageTone = tone;
   ui.messageSerial += 1;
@@ -1388,7 +1394,7 @@ watch(
 let epoch = 0;
 
 /** accountKey names the screen a request was made for. */
-function accountKey(): string {
+export function accountKey(): string {
   return `${currentId.value}#${epoch}`;
 }
 
@@ -2271,6 +2277,8 @@ function clearSession() {
   savedHistory.dialog = null;
   detachSavedHistory();
   epoch += 1;
+  ui.shortcutExport?.discard();
+  if (screenNotice) dismiss();
   listSerial += 1;
   drive.entries = [];
   drive.total = -1;

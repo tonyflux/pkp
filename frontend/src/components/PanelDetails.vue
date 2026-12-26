@@ -370,10 +370,10 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onEscape, true));
             </button>
             <button class="quiet" role="menuitem" @click="startRename"><Icon name="text" :size="16" />{{ t("重命名") }}</button>
             <button class="quiet" role="menuitem" @click="menuAction(() => openRelocate('move', [shown!]))">
-              <Icon name="move" :size="16" />{{ t("移动到…") }}
+              <Icon name="move" :size="16" />{{ t("移动到") }}
             </button>
             <button class="quiet" role="menuitem" @click="menuAction(() => openRelocate('copy', [shown!]))">
-              <Icon name="copy" :size="16" />{{ t("复制到…") }}
+              <Icon name="copy" :size="16" />{{ t("复制到") }}
             </button>
             <button
               class="quiet danger danger-separated"

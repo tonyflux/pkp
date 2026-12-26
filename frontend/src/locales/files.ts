@@ -5,6 +5,32 @@ const files = (n: string) => (n === "1" ? "1 file" : `${n} files`);
 const folders = (n: string) => (n === "1" ? "1 folder" : `${n} folders`);
 
 export default {
+  创建快捷方式: { tw: "建立捷徑", en: "Create shortcut", ja: "ショートカット", ko: "바로 가기 만들기" },
+  前进: { tw: "前進", en: "Forward", ja: "進む", ko: "앞으로" },
+  筛选本页: { tw: "篩選本頁", en: "Filter this page", ja: "ページ内で絞り込む", ko: "현재 페이지 필터" },
+  只读: { tw: "唯讀", en: "Read only", ja: "読み取り専用", ko: "읽기 전용" },
+  "将创建 {n} 个本机快捷方式，不会下载原文件。保存到同步目录可能暴露文件名和本机路径。": {
+    tw: "將建立 {n} 個本機捷徑，不會下載原始檔案。儲存到同步資料夾可能會暴露檔名和本機路徑。",
+    en: (p) => `Create ${p.n} ${p.n === "1" ? "shortcut" : "shortcuts"} for this device only. Originals won’t be downloaded. Syncing may expose file names and local paths.`,
+    ja: "この端末専用のショートカットを {n} 件作成します。元のファイルはダウンロードしません。同期するとファイル名やローカルパスが他の人に見える可能性があります。",
+    ko: "이 기기에서만 사용할 수 있는 바로 가기 {n}개를 만듭니다. 원본은 다운로드하지 않습니다. 동기화하면 파일 이름과 로컬 경로가 노출될 수 있습니다.",
+  },
+  选择快捷方式保存目录: { tw: "選擇捷徑儲存資料夾", en: "Choose a folder for shortcuts", ja: "ショートカットの保存先を選択", ko: "바로 가기를 저장할 폴더 선택" },
+  "正在创建快捷方式…": { tw: "正在建立捷徑…", en: "Creating shortcut…", ja: "ショートカットを作成中…", ko: "바로 가기 만드는 중…" },
+  "正在创建快捷方式 · {done} / {total}": { tw: "正在建立捷徑 · {done} / {total}", en: "Creating shortcuts · {done} / {total}", ja: "ショートカットを作成中 · {done} / {total}", ko: "바로 가기 만드는 중 · {done} / {total}" },
+  "无法确认快捷方式创建结果：{error}": { tw: "無法確認捷徑建立結果：{error}", en: "Couldn’t confirm shortcut creation: {error}", ja: "ショートカットの作成結果を確認できません：{error}", ko: "바로 가기 생성 결과를 확인할 수 없습니다: {error}" },
+  "无法选择保存目录：{error}": { tw: "無法選擇儲存資料夾：{error}", en: "Couldn’t choose a folder: {error}", ja: "保存先を選択できません：{error}", ko: "저장 폴더를 선택할 수 없습니다: {error}" },
+  未返回快捷方式文件名: { tw: "未傳回捷徑檔名", en: "No shortcut file name returned", ja: "ショートカットのファイル名が返されませんでした", ko: "바로 가기 파일 이름이 반환되지 않았습니다" },
+  "已创建快捷方式：{name}": { tw: "已建立捷徑：{name}", en: "Shortcut created: {name}", ja: "ショートカットを作成しました：{name}", ko: "바로 가기 생성 완료: {name}" },
+  "已创建 {n} 个快捷方式": { tw: "已建立 {n} 個捷徑", en: "Created {n} shortcuts", ja: "ショートカットを {n} 件作成しました", ko: "바로 가기 {n}개 생성 완료" },
+  "无法取消快捷方式创建：{error}": { tw: "無法取消建立捷徑：{error}", en: "Couldn’t cancel shortcut creation: {error}", ja: "ショートカットの作成をキャンセルできません：{error}", ko: "바로 가기 생성을 취소할 수 없습니다: {error}" },
+  "已创建 {created} 个快捷方式，失败 {failed} 个，未处理 {remaining} 个": {
+    tw: "已建立 {created} 個捷徑，失敗 {failed} 個，未處理 {remaining} 個",
+    en: (p) => `Created ${p.created} ${p.created === "1" ? "shortcut" : "shortcuts"}, ${p.failed} failed, ${p.remaining} not processed`,
+    ja: "ショートカットを {created} 件作成、{failed} 件失敗、{remaining} 件未処理",
+    ko: "바로 가기 {created}개 생성, {failed}개 실패, {remaining}개 미처리",
+  },
+  "首个失败项：{name}：{error}": { tw: "第一個失敗項目：{name}：{error}", en: "First failure: {name}: {error}", ja: "最初に失敗した項目：{name}：{error}", ko: "첫 번째 실패 항목: {name}: {error}" },
   // FilesView: filters, headings, states
   最近添加: { tw: "最近加入", en: "Recently added", ja: "最近追加", ko: "최근 추가" },
   "列表加载失败，请刷新重试": { tw: "清單載入失敗，請重新整理再試", en: "Could not load the list. Refresh to try again.", ja: "一覧を読み込めませんでした。更新して再試行してください", ko: "목록을 불러오지 못했습니다. 새로고침하여 다시 시도하세요" },
@@ -145,8 +171,6 @@ export default {
   在线解压: { tw: "線上解壓縮", en: "Extract online", ja: "オンライン解凍", ko: "온라인 압축 해제" },
   复制直链: { tw: "複製直接連結", en: "Copy direct link", ja: "直接リンクをコピー", ko: "직접 링크 복사" },
   下载到电脑: { tw: "下載到電腦", en: "Download to computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
-  "移动到…": { tw: "移動到…", en: "Move to…", ja: "移動…", ko: "이동…" },
-  "复制到…": { tw: "複製到…", en: "Copy to…", ja: "コピー…", ko: "복사…" },
   "可以在回收站还原；空间要等彻底删除后才释放（{key}）": {
     tw: "可以在垃圾桶還原；空間要等永久刪除後才會釋放（{key}）",
     en: "Can be restored from Trash; space is freed only when deleted permanently ({key})",
@@ -207,8 +231,8 @@ export default {
     ko: "태그 제거, 회차 번호 0 채우기, 찾아 바꾸기. 미리 본 뒤 계획을 만듭니다",
   },
   按规则改名: { tw: "依規則重新命名", en: "Rename by rule", ja: "ルールで名前変更", ko: "규칙으로 이름 바꾸기" },
-  移动到: { tw: "移動到", en: "Move to", ja: "移動先", ko: "이동" },
-  复制到: { tw: "複製到", en: "Copy to", ja: "コピー先", ko: "복사" },
+  移动到: { tw: "移動到", en: "Move to", ja: "移動先", ko: "폴더로 이동" },
+  复制到: { tw: "複製到", en: "Copy to", ja: "コピー先", ko: "폴더로 복사" },
   // The batch bar's buttons beside the right panel: two rows at most, so
   // the words are the short verbs (the sheets they open say the rest).
   "batch|移动到": { tw: "移動到", en: "Move", ja: "移動", ko: "이동" },

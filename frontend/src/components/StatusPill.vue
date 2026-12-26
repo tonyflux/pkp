@@ -1,9 +1,8 @@
 <script setup lang="ts">
 // What floats over the bottom corner, and only while there is something to
-// say: a notice, or an index still being built (first build, or Rebuild Index
-// after it cleared the index) — the one piece of progress worth reporting
-// over the page, since it decides when search and sorting stop going to
-// the server. The weekly re-check walks an index that already answers, so
+// say: a notice, a shortcut export, or an index still being built (first
+// build, or Rebuild Index after it cleared the index).
+// The weekly re-check walks an index that already answers, so
 // it stays off the page (Settings shows it). Counts live on the file canvas's
 // foot and transfers in the Overview, so the corner is otherwise left
 // to the page.
@@ -21,6 +20,7 @@ import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
 import { cleanup, dismiss, drive, indexText, ui } from "../store";
 import { fileTasks } from "../filetasks";
+import { cancelShortcutExport } from "../shortcut-export";
 import { t } from "../i18n";
 
 // The compact playback bar and the file-task strip are rows under the canvas:
@@ -29,10 +29,17 @@ import { t } from "../i18n";
 defineProps<{ aboveBar?: boolean }>();
 
 const building = computed(() => drive.indexProgress?.phase === "full" && !drive.indexProgress.ready);
+// A live export isn't a timed notice. Keep it visible even if another notice arrives.
+const shortcuts = computed(() => {
+  const task = ui.shortcutExport;
+  if (!task?.id) return "";
+  return task.total === 1 ? t("正在创建快捷方式…") : t("正在创建快捷方式 · {done} / {total}", { done: task.done, total: task.total });
+});
 // A hidden receipt no longer occupies a row in the stack.
 const tasksUp = computed(() => fileTasks.visible && fileTasks.items.length > 0);
 const tasksExpanded = computed(() => tasksUp.value && fileTasks.open);
-// Cleanup's submit dock spans the canvas's foot: the pill sits above it, never over its button.
+// Leave room for the file count and up to two rows of batch actions.
+const selecting = computed(() => ui.route === "files" && drive.picked.length > 1);
 const lifted = computed(() => ui.route === "cleanup" && cleanup[cleanup.tab].stage === "result");
 
 const pill = ref<HTMLElement>();
@@ -68,7 +75,7 @@ watch(
   },
   { immediate: true },
 );
-const progressOnly = computed(() => building.value && !ui.message);
+const progressOnly = computed(() => building.value && !ui.message && !shortcuts.value);
 const mini = computed(() => progressOnly.value && folded.value && !peek.value);
 
 function fold() {
@@ -86,10 +93,10 @@ function leave() {
 
 <template>
   <div
-    v-if="ui.message || building"
+    v-if="ui.message || shortcuts || building"
     ref="pill"
     class="pill glass"
-    :class="{ alert: ui.message && ui.messageTone === 'error', lifted, 'above-bar': aboveBar, 'above-tasks': tasksUp, 'expanded-tasks': tasksExpanded, mini }"
+    :class="{ alert: ui.message && ui.messageTone === 'error', lifted, selecting, 'above-bar': aboveBar, 'above-tasks': tasksUp, 'expanded-tasks': tasksExpanded, mini }"
     role="status"
     :tabindex="progressOnly ? 0 : undefined"
     :title="mini ? indexText(drive.indexProgress) : undefined"
@@ -99,20 +106,23 @@ function leave() {
     @focusout="leave"
     @click="fold"
   >
-    <template v-if="ui.message">
+    <div v-if="ui.message" class="line" :class="{ alert: ui.messageTone === 'error' }">
       <span class="glyph">
         <Icon :name="ui.messageTone === 'error' ? 'alert' : 'info'" :size="18" />
       </span>
       <span class="text message">{{ ui.message }}</span>
-      <button class="quiet icon" :title="t('关闭')" @click="dismiss"><Icon name="close" :size="16" /></button>
-    </template>
-    <template v-else>
+      <button class="quiet icon" :title="t('关闭')" @keydown.stop @click="dismiss"><Icon name="close" :size="16" /></button>
+    </div>
+    <div v-if="shortcuts || !ui.message" class="line">
       <span class="glyph busy">
         <Icon name="transfer" :size="18" />
-        <Orbit class="late" :size="18" :label="t('正在建立索引')" />
+        <Orbit class="late" :size="18" :label="shortcuts || t('正在建立索引')" />
       </span>
-      <span class="text">{{ indexText(drive.indexProgress) }}</span>
-    </template>
+      <span class="text" :class="{ message: shortcuts }">{{ shortcuts || indexText(drive.indexProgress) }}</span>
+      <button v-if="shortcuts" class="working" :disabled="ui.shortcutExport?.stopping" @keydown.stop @click="cancelShortcutExport">
+        {{ ui.shortcutExport?.stopping ? t('正在停止…') : t('取消') }}
+      </button>
+    </div>
   </div>
 </template>
 
@@ -125,9 +135,6 @@ function leave() {
   position: absolute;
   right: 20px;
   bottom: calc(20px + var(--foot));
-  display: flex;
-  align-items: center;
-  gap: 14px;
   min-height: 50px;
   padding: 6px 8px;
   /* Half the one-line height: a single line is still a capsule, and a
@@ -141,12 +148,30 @@ function leave() {
 }
 
 .pill.alert {
-  color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 36px;
+}
+
+.line.alert {
+  color: var(--danger);
+}
+
+.line + .line {
+  margin-top: 6px;
 }
 
 .pill.lifted {
   bottom: calc(112px + var(--foot));
+}
+
+.pill.selecting {
+  bottom: calc(168px + var(--foot));
 }
 
 /* Expanded receipts can occupy up to 440px; keep notices off their controls. */
@@ -219,8 +244,10 @@ function leave() {
 }
 
 /* The text gives way to a long notice; the round buttons never do. */
-.pill > button {
+.line > button {
   flex: none;
+  margin-left: auto;
+  border-radius: 18px;
 }
 
 /* The glyph sits in a darker well cut into the pill, as in the mock. */
@@ -251,7 +278,6 @@ function leave() {
 /* Folded: just the glyph, in a circle (6px all round, as the pill's height
    already has). The text stays for VoiceOver. */
 .pill.mini {
-  gap: 0;
   padding-inline: 6px;
 }
 

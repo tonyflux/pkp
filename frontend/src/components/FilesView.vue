@@ -14,6 +14,7 @@ import { bytes, clock, day, shownPath, stamp } from "../format";
 import { t } from "../i18n";
 import { WORKSPACE_QUERY, isTyping, modKey, onMac, useMedia, useOutsideClick } from "../dom";
 import { vSlide } from "../slide";
+import { exportShortcuts } from "../shortcut-export";
 import {
   accounts,
   canPasteHere,
@@ -262,8 +263,6 @@ function open(entry: Entry, ev: MouseEvent) {
 const MENU_GAP = 6;
 const MENU_MARGIN = 12;
 const menu = ref<{
-  kind: "entry" | "batch" | "canvas";
-  entry: Entry | null;
   entries: Entry[];
   x: number;
   top: number;
@@ -273,7 +272,7 @@ const menu = ref<{
   height: number;
   confirming: boolean;
 } | null>(null);
-const menuAllStarred = computed(() => (menu.value?.entries.length ?? 0) > 0 && menu.value!.entries.every((e) => e.starred));
+const menuEntry = computed(() => menu.value?.entries.length === 1 ? menu.value.entries[0] : null);
 const menuEl = ref<HTMLElement>();
 const renameName = ref("");
 const renameField = ref<HTMLInputElement>();
@@ -281,7 +280,7 @@ const renaming = ref(false);
 const renameWorking = ref(false);
 
 async function startRename() {
-  const entry = menu.value?.entry;
+  const entry = menuEntry.value;
   if (!entry) return;
   renameName.value = entry.name;
   renaming.value = true;
@@ -292,7 +291,7 @@ async function startRename() {
 }
 
 async function submitRename() {
-  const entry = menu.value?.entry;
+  const entry = menuEntry.value;
   const name = renameName.value.trim();
   if (!entry || !name || renameWorking.value) return;
   if (name === entry.name) { closeMenu(); return; }
@@ -307,103 +306,125 @@ async function submitRename() {
   else { await nextTick(); renameField.value?.focus(); }
 }
 
+function showMenu(entries: Entry[], x: number, top: number, bottom?: number) {
+  renaming.value = false;
+  menu.value = { entries, x, top, bottom: bottom ?? top, point: bottom === undefined, up: false, height: 0, confirming: false };
+}
+
 function openMenu(entry: Entry, ev: MouseEvent) {
   if (renameWorking.value) return;
-  if (menu.value?.kind === "entry" && !menu.value.point && menu.value.entry?.id === entry.id) {
-    menu.value = null;
-    return;
-  }
+  if (!menu.value?.point && menuEntry.value?.id === entry.id) return closeMenu();
   const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
-  renaming.value = false;
-  menu.value = { kind: "entry", entry, entries: [entry], x: rect.right, top: rect.top, bottom: rect.bottom, point: false, up: false, height: 0, confirming: false };
+  showMenu([entry], rect.right, rect.top, rect.bottom);
 }
 
 function openContextMenu(entry: Entry, ev: MouseEvent) {
   if (renameWorking.value) return;
   if (!isPicked(entry)) select(entry);
-  const targets = pickedEntries.value.length > 1 ? [...pickedEntries.value] : [entry];
-  renaming.value = false;
-  menu.value = {
-    kind: targets.length > 1 ? "batch" : "entry",
-    entry: targets.length === 1 ? entry : null,
-    entries: targets,
-    x: ev.clientX,
-    top: ev.clientY,
-    bottom: ev.clientY,
-    point: true,
-    up: false,
-    height: 0,
-    confirming: false,
-  };
+  showMenu(pickedEntries.value.length > 1 ? [...pickedEntries.value] : [entry], ev.clientX, ev.clientY);
 }
 
 function openCanvasMenu(ev: MouseEvent) {
-  if (renameWorking.value) return;
-  const target = ev.target instanceof HTMLElement ? ev.target : null;
-  if (target?.closest("[data-entry], button, a, input, [data-menu]")) return;
-  renaming.value = false;
-  menu.value = {
-    kind: "canvas",
-    entry: null,
-    entries: [],
-    x: ev.clientX,
-    top: ev.clientY,
-    bottom: ev.clientY,
-    point: true,
-    up: false,
-    height: 0,
-    confirming: false,
-  };
+  if (renameWorking.value || (ev.target instanceof Element && ev.target.closest("[data-entry], button, a, input, [data-menu]"))) return;
+  showMenu([], ev.clientX, ev.clientY);
 }
 
-async function startRenameFor(entry: Entry) {
-  if (renameWorking.value || inBin.value) return;
-  cardOf(entry.id)?.scrollIntoView({ block: "nearest" });
-  await nextTick();
-  const el = cardOf(entry.id);
-  const rect = el?.getBoundingClientRect();
-  const x = rect ? Math.min(rect.left + 340, rect.right) : window.innerWidth / 2 + 170;
-  const top = rect ? rect.top : window.innerHeight / 3;
-  const bottom = rect ? Math.min(rect.bottom, rect.top + 48) : top;
-  menu.value = { kind: "entry", entry, entries: [entry], x, top, bottom, point: false, up: false, height: 0, confirming: false };
-  await startRename();
-}
-
-function openKeyboardContextMenu() {
+function keyboardMenu(entries: Entry[], rename = false) {
   if (renameWorking.value) return;
-  const targets = eraseTargets();
-  if (!targets.length) {
+  if (!entries.length) {
     const box = scroller.value?.getBoundingClientRect();
-    const x = box ? box.left + 40 : 120;
-    const y = box ? box.top + 40 : 120;
-    renaming.value = false;
-    menu.value = { kind: "canvas", entry: null, entries: [], x, top: y, bottom: y, point: true, up: false, height: 0, confirming: false };
+    showMenu([], box ? box.left + 40 : 120, box ? box.top + 40 : 120);
     return;
   }
-  const anchorId = drive.pickAnchor || targets[0].id;
-  const entry = targets.find((e) => e.id === anchorId) ?? targets[0];
-  cardOf(entry.id)?.scrollIntoView({ block: "nearest" });
-  const rect = cardOf(entry.id)?.getBoundingClientRect();
-  const x = rect ? Math.min(rect.left + 120, rect.right - 12) : 160;
-  const y = rect ? rect.top + Math.min(rect.height / 2, 32) : 160;
-  renaming.value = false;
-  menu.value = {
-    kind: targets.length > 1 ? "batch" : "entry",
-    entry: targets.length === 1 ? entry : null,
-    entries: [...targets],
-    x,
-    top: y,
-    bottom: y,
-    point: true,
-    up: false,
-    height: 0,
-    confirming: false,
-  };
+  const entry = entries.find(e => e.id === drive.pickAnchor) ?? entries[0];
+  const card = cardOf(entry.id);
+  card?.scrollIntoView({ block: "nearest" });
+  const rect = card?.getBoundingClientRect();
+  if (rename) {
+    const x = rect ? Math.min(rect.left + 340, rect.right) : window.innerWidth / 2 + 170;
+    const y = rect?.top ?? window.innerHeight / 3;
+    showMenu(entries, x, y, rect ? Math.min(rect.bottom, y + 48) : y);
+    void startRename();
+  } else {
+    showMenu([...entries], rect ? Math.min(rect.left + 120, rect.right - 12) : 160, rect ? rect.top + Math.min(rect.height / 2, 32) : 160);
+  }
 }
 
-// Measured once drawn, and again when Delete permanently's question changes its height.
+// Only rename and permanent deletion keep the menu open.
+const menuItems = computed(() => {
+  const items: { icon: string; label: string; run: () => unknown; title?: string; filled?: boolean; stay?: boolean; disabled?: boolean }[] = [];
+  const m = menu.value;
+  if (!m || m.confirming || renaming.value) return items;
+  const { entries } = m;
+  const e = menuEntry.value;
+  function add(icon: string, label: string, run: () => unknown, title?: string, filled?: boolean) {
+    items.push({ icon, label, run, title, filled });
+  }
+  if (!entries.length) {
+    if (!inBin.value) {
+      if (ui.view === 'all' && !wholeDrive.value && !ui.query.trim()) {
+        add('folderPlus', t('新建文件夹'), () => ui.newFolderOpen = true);
+        add('upload', t('上传文件'), () => pickAndUpload('files'));
+        add('folderUpload', t('上传文件夹'), () => pickAndUpload('folders'));
+      }
+      add('cloudAdd', t('云添加'), () => ui.cloudAddOpen = true);
+      if (canPasteHere.value) {
+        const move = clipboard.mode === 'move';
+        add(move ? 'move' : 'copy', move ? t('移动 {n} 项到这里', { n: clipboard.items.length }) : t('粘贴 {n} 项到这里', { n: clipboard.items.length }), () => pasteClipboard());
+      }
+    }
+    add('refresh', t('刷新'), refresh);
+    add(ui.layout === 'grid' ? 'list' : 'grid', ui.layout === 'grid' ? t('列表') : t('网格'), () => setLayout(ui.layout === 'grid' ? 'list' : 'grid'));
+    const n = visibleFolders.value.length + visibleFiles.value.length;
+    if (n) add('check', t('全选已加载的 {n} 项'), pickAll);
+    return items;
+  }
+  const info = () => { if (e) { select(e); showInfo(); } };
+  if (inBin.value) {
+    if (e) add('info', t('查看信息'), info);
+    add('restore', t('还原'), () => restore(entries));
+    items.push({ icon: 'trash', label: t('彻底删除'), stay: true, run: () => m.confirming = true });
+    return items;
+  }
+  if (e?.folder) add('folder', t('打开'), () => openFolder(e));
+  if (e?.playable) add('play', t('播放'), () => play(e));
+  if (e?.preview) add('eye', t('预览'), () => openViewer(e));
+  if (e?.folder || e?.preview === 'image') add('image', t('作为漫画阅读'), () => openComic(e));
+  if (e?.category === 'archive' && !e.folder) add('archive', t('在线解压'), () => openExtract(e));
+  add('spark', t('整理这些'), () => organizeEntries(entries), e ? t('按文件名整理成影视文件夹结构，执行前可逐项检查') : undefined);
+  if (e) add('info', t('查看信息'), info);
+  else add('text', t('按规则改名'), () => renameSheet.entries = [...entries]);
+  add('share', t('分享'), () => openCreateShare(entries));
+  const starred = entries.every(row => row.starred);
+  function addStar() {
+    add('star', starred ? t('取消星标') : t('action|星标'), () => setStarred(entries, !starred), undefined, starred);
+  }
+  if (e) addStar();
+  if (e && !e.folder) add('link', t('复制直链'), () => copyDownloadLink(e));
+  add('download', t('下载到电脑'), () => downloadEntries(entries));
+  items.push({
+    icon: 'popout', label: t('创建快捷方式'), disabled: !!ui.shortcutExport, run: () => exportShortcuts(entries),
+    title: t('将创建 {n} 个本机快捷方式，不会下载原文件。保存到同步目录可能暴露文件名和本机路径。', { n: entries.length }),
+  });
+  add('copy', t('复制'), () => copyToClipboard('copy', entries));
+  add('move', t('剪切'), () => copyToClipboard('move', entries));
+  if (e) items.push({ icon: 'text', label: t('重命名'), stay: true, run: startRename });
+  add('move', t('移动到'), () => openRelocate('move', entries));
+  add('copy', t('复制到'), () => openRelocate('copy', entries));
+  if (!e) addStar();
+  add('trash', t('移到回收站'), () => trash(entries), e ? t('可以在回收站还原；空间要等彻底删除后才释放（{key}）', { key: onMac ? `${modKey}⌫` : 'Delete' }) : undefined);
+  return items;
+});
+
+function confirmMenu() {
+  const m = menu.value;
+  closeMenu();
+  if (m?.confirming) void deleteForever(m.entries);
+}
+
+// Measure again when an inline question changes the height.
 watch(
-  () => [menu.value?.kind, menu.value?.entry?.id, menu.value?.x, menu.value?.top, menu.value?.confirming, renaming.value],
+  [menu, () => menu.value?.confirming, renaming],
   async () => {
     await nextTick();
     const m = menu.value;
@@ -411,7 +432,9 @@ watch(
     const gap = m.point ? 2 : MENU_GAP;
     const below = window.innerHeight - m.bottom - gap - MENU_MARGIN;
     const above = m.top - gap - MENU_MARGIN;
-    m.height = menuEl.value.scrollHeight;
+    const el = menuEl.value;
+    el.scrollTop = 0;
+    m.height = el.scrollHeight + el.offsetHeight - el.clientHeight;
     m.up = m.height > below && above > below;
   },
 );
@@ -448,22 +471,6 @@ function closeMenu() {
   menu.value = null;
 }
 
-function menuAction(fn: (entry: Entry) => unknown) {
-  const entry = menu.value?.entry;
-  menu.value = null;
-  if (entry) void fn(entry);
-}
-
-function batchMenuAction(fn: (entries: Entry[]) => unknown) {
-  const entries = menu.value?.entries ?? [];
-  menu.value = null;
-  if (entries.length) void fn(entries);
-}
-
-function canvasMenuAction(fn: () => unknown) {
-  menu.value = null;
-  void fn();
-}
 useOutsideClick("[data-menu]", () => !!menu.value, closeMenu);
 
 /* ---------- the recycle bin ---------- */
@@ -490,6 +497,7 @@ function confirmEmptyTrash() {
 watch(
   [inBin, currentId],
   ([bin]) => {
+    closeMenu();
     emptying.value = false;
     if (bin) void loadTrashSummary();
   },
@@ -582,6 +590,7 @@ function moveSelectionByKey(key: string, extend: boolean): boolean {
 }
 
 function onKeydown(ev: KeyboardEvent) {
+  if (ev.target instanceof Element && ev.target.closest('[aria-modal="true"]')) return;
   // The Delete confirm owns the keys while it is up: Esc puts it away, the
   // rest reach its buttons.
   if (keyConfirm.value) {
@@ -600,7 +609,7 @@ function onKeydown(ev: KeyboardEvent) {
     emptying.value = false;
     return;
   }
-  if (isTyping(ev)) return;
+  if (menu.value?.confirming || (ev.target instanceof Node && menuEl.value?.contains(ev.target)) || isTyping(ev)) return;
   // Focused task and card buttons own their keys, not the selection behind them.
   if (document.activeElement?.closest("[data-file-tasks], [data-file-task-entry], .card button")) return;
   // Selection keys belong to the page only while it is in front and no
@@ -640,7 +649,7 @@ function onKeydown(ev: KeyboardEvent) {
     const targets = eraseTargets();
     if (!targets.length) return;
     ev.preventDefault();
-    if (targets.length === 1) void startRenameFor(targets[0]);
+    if (targets.length === 1) keyboardMenu(targets, true);
     else renameSheet.entries = [...targets];
     return;
   }
@@ -651,7 +660,7 @@ function onKeydown(ev: KeyboardEvent) {
       (ev.key === "F10" && ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey))
   ) {
     ev.preventDefault();
-    openKeyboardContextMenu();
+    keyboardMenu(eraseTargets());
     return;
   }
   // Shift+Delete or ⌥⌘⌫ deletes permanently (with confirmation), bypassing Trash.
@@ -1203,11 +1212,11 @@ watch(
               </div>
               <button
                 class="quiet icon more"
-                :class="{ open: menu?.entry?.id === file.id }"
+                :class="{ open: menuEntry?.id === file.id }"
                 :title="t('更多')"
                 :aria-label="t('更多')"
                 aria-haspopup="menu"
-                :aria-expanded="menu?.entry?.id === file.id"
+                :aria-expanded="menuEntry?.id === file.id"
                 data-menu
                 @click.stop="openMenu(file, $event)"
                 @dblclick.stop
@@ -1272,10 +1281,10 @@ watch(
                   </template>
                   <button
                     class="quiet icon"
-                    :class="{ open: menu?.entry?.id === file.id }"
+                    :class="{ open: menuEntry?.id === file.id }"
                     :title="t('更多')"
                     aria-haspopup="menu"
-                    :aria-expanded="menu?.entry?.id === file.id"
+                    :aria-expanded="menuEntry?.id === file.id"
                     data-menu
                     @click.stop="openMenu(file, $event)"
                     @dblclick.stop
@@ -1346,7 +1355,7 @@ watch(
         v-if="menu"
         ref="menuEl"
         class="menu glass-sheet"
-        :class="{ confirming: menu.confirming, renaming, up: menu.up }"
+        :class="{ confirming: !!menu.confirming, renaming, up: menu.up }"
         :role="renaming ? 'dialog' : 'menu'"
         :aria-label="renaming ? t('重命名') : undefined"
         data-menu
@@ -1366,7 +1375,7 @@ watch(
           danger
           irreversible
           @cancel="closeMenu"
-          @confirm="batchMenuAction((list) => deleteForever(list))"
+          @confirm="confirmMenu"
         />
         <form v-if="renaming" class="rename-form" @submit.prevent="submitRename" @keydown.stop @keydown.esc.stop.prevent="closeMenu">
           <label for="file-rename">{{ t("新名称") }}</label>
@@ -1376,136 +1385,10 @@ watch(
             <button type="submit" class="primary" :disabled="!renameName.trim() || renameWorking"><Orbit v-if="renameWorking" :size="14" />{{ t("保存") }}</button>
           </div>
         </form>
-        <template v-else-if="!menu.confirming && menu.kind === 'canvas'">
-          <template v-if="!inBin">
-            <button v-if="ui.view === 'all' && !wholeDrive && !ui.query.trim()" class="quiet" role="menuitem" @click="canvasMenuAction(() => (ui.newFolderOpen = true))">
-              <Icon name="folderPlus" :size="17" /> {{ t("新建文件夹") }}
-            </button>
-            <button v-if="ui.view === 'all' && !wholeDrive && !ui.query.trim()" class="quiet" role="menuitem" @click="canvasMenuAction(() => pickAndUpload('files'))">
-              <Icon name="upload" :size="17" /> {{ t("上传文件") }}
-            </button>
-            <button v-if="ui.view === 'all' && !wholeDrive && !ui.query.trim()" class="quiet" role="menuitem" @click="canvasMenuAction(() => pickAndUpload('folders'))">
-              <Icon name="folderUpload" :size="17" /> {{ t("上传文件夹") }}
-            </button>
-            <button class="quiet" role="menuitem" @click="canvasMenuAction(() => (ui.cloudAddOpen = true))">
-              <Icon name="cloudAdd" :size="17" /> {{ t("云添加") }}
-            </button>
-            <button v-if="canPasteHere" class="quiet" role="menuitem" @click="canvasMenuAction(() => pasteClipboard())">
-              <Icon :name="clipboard.mode === 'move' ? 'move' : 'copy'" :size="17" />
-              {{ clipboard.mode === "move" ? t("移动 {n} 项到这里", { n: clipboard.items.length }) : t("粘贴 {n} 项到这里", { n: clipboard.items.length }) }}
-            </button>
-          </template>
-          <button class="quiet" role="menuitem" @click="canvasMenuAction(() => refresh())">
-            <Icon name="refresh" :size="17" /> {{ t("刷新") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="canvasMenuAction(() => setLayout(ui.layout === 'grid' ? 'list' : 'grid'))">
-            <Icon :name="ui.layout === 'grid' ? 'list' : 'grid'" :size="17" /> {{ ui.layout === "grid" ? t("列表") : t("网格") }}
-          </button>
-          <button v-if="(visibleFolders.length + visibleFiles.length) > 0" class="quiet" role="menuitem" @click="canvasMenuAction(pickAll)">
-            <Icon name="check" :size="17" /> {{ t("全选已加载的 {n} 项", { n: visibleFolders.length + visibleFiles.length }) }}
-          </button>
-        </template>
-        <template v-else-if="!menu.confirming && inBin">
-          <button v-if="menu.entry" class="quiet" role="menuitem" @click="menuAction((e) => { select(e); showInfo(); })">
-            <Icon name="info" :size="17" /> {{ t("查看信息") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="batchMenuAction((list) => restore(list))">
-            <Icon name="restore" :size="17" /> {{ t("还原") }}
-          </button>
-          <button class="quiet danger danger-separated" role="menuitem" @click="menu.confirming = true">
-            <Icon name="trash" :size="17" /> {{ t("彻底删除") }}
-          </button>
-        </template>
-        <template v-else-if="!menu.confirming && menu.kind === 'batch'">
-          <button class="quiet" role="menuitem" @click="batchMenuAction(organizeEntries)">
-            <Icon name="spark" :size="17" /> {{ t("整理这些") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="batchMenuAction((list) => (renameSheet.entries = [...list]))">
-            <Icon name="text" :size="17" /> {{ t("按规则改名") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="batchMenuAction(openCreateShare)">
-            <Icon name="share" :size="17" /> {{ t("分享") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="batchMenuAction(downloadEntries)">
-            <Icon name="download" :size="17" /> {{ t("下载到电脑") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="batchMenuAction((list) => copyToClipboard('copy', list))">
-            <Icon name="copy" :size="17" /> {{ t("复制") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="batchMenuAction((list) => copyToClipboard('move', list))">
-            <Icon name="move" :size="17" /> {{ t("剪切") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="batchMenuAction((list) => openRelocate('move', list))">
-            <Icon name="move" :size="17" /> {{ t("移动到…") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="batchMenuAction((list) => openRelocate('copy', list))">
-            <Icon name="copy" :size="17" /> {{ t("复制到…") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="batchMenuAction((list) => setStarred(list, !menuAllStarred))">
-            <Icon name="star" :size="17" :filled="menuAllStarred" /> {{ menuAllStarred ? t("取消星标") : t("action|星标") }}
-          </button>
-          <button class="quiet danger danger-separated" role="menuitem" @click="batchMenuAction(trash)">
-            <Icon name="trash" :size="17" /> {{ t("移到回收站") }}
-          </button>
-        </template>
-        <template v-else-if="!menu.confirming && menu.entry">
-          <button v-if="menu.entry.folder" class="quiet" role="menuitem" @click="menuAction(openFolder)">
-            <Icon name="folder" :size="17" /> {{ t("打开") }}
-          </button>
-          <button v-if="menu.entry.playable" class="quiet" role="menuitem" @click="menuAction(play)">
-            <Icon name="play" :size="17" /> {{ t("播放") }}
-          </button>
-          <button v-if="menu.entry.preview" class="quiet" role="menuitem" @click="menuAction(openViewer)">
-            <Icon name="eye" :size="17" /> {{ t("预览") }}
-          </button>
-          <button v-if="menu.entry.folder || menu.entry.preview === 'image'" class="quiet" role="menuitem" @click="menuAction(openComic)">
-            <Icon name="image" :size="17" /> {{ t("作为漫画阅读") }}
-          </button>
-          <button v-if="menu.entry.category === 'archive' && !menu.entry.folder" class="quiet" role="menuitem" @click="menuAction(openExtract)">
-            <Icon name="archive" :size="17" /> {{ t("在线解压") }}
-          </button>
-          <button class="quiet" role="menuitem" :title="t('按文件名整理成影视文件夹结构，执行前可逐项检查')" @click="menuAction((e) => organizeEntries([e]))">
-            <Icon name="spark" :size="17" /> {{ t("整理这些") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="menuAction((e) => { select(e); showInfo(); })">
-            <Icon name="info" :size="17" /> {{ t("查看信息") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="menuAction((e) => openCreateShare([e]))">
-            <Icon name="share" :size="17" /> {{ t("分享") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="menuAction(toggleStar)">
-            <Icon name="star" :size="17" :filled="menu.entry.starred" /> {{ menu.entry.starred ? t("取消星标") : t("action|星标") }}
-          </button>
-          <button v-if="!menu.entry.folder" class="quiet" role="menuitem" @click="menuAction(copyDownloadLink)">
-            <Icon name="link" :size="17" /> {{ t("复制直链") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="menuAction((e) => downloadEntries([e]))">
-            <Icon name="download" :size="17" /> {{ t("下载到电脑") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="menuAction((e) => copyToClipboard('copy', [e]))">
-            <Icon name="copy" :size="17" /> {{ t("复制") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="menuAction((e) => copyToClipboard('move', [e]))">
-            <Icon name="move" :size="17" /> {{ t("剪切") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="startRename">
-            <Icon name="text" :size="17" /> {{ t("重命名") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="menuAction((e) => openRelocate('move', [e]))">
-            <Icon name="move" :size="17" /> {{ t("移动到…") }}
-          </button>
-          <button class="quiet" role="menuitem" @click="menuAction((e) => openRelocate('copy', [e]))">
-            <Icon name="copy" :size="17" /> {{ t("复制到…") }}
-          </button>
-          <button
-            class="quiet danger danger-separated"
-            role="menuitem"
-            :title="t('可以在回收站还原；空间要等彻底删除后才释放（{key}）', { key: onMac ? `${modKey}⌫` : 'Delete' })"
-            @click="menuAction((e) => trash([e]))"
-          >
-            <Icon name="trash" :size="17" /> {{ t("移到回收站") }}
-          </button>
-        </template>
+        <button v-for="item in menuItems" :key="item.label" class="quiet" role="menuitem" :disabled="item.disabled"
+          :class="{ 'danger danger-separated': item.icon === 'trash' }" :title="item.title" @click="if (!item.stay) closeMenu(); item.run()">
+          <Icon :name="item.icon" :size="17" :filled="item.filled" /> {{ item.label }}
+        </button>
       </div>
     </Teleport>
   </section>
@@ -2810,6 +2693,7 @@ h2 + .folders + h2,
 }
 
 .menu button {
+  flex-shrink: 0;
   gap: 10px;
   padding: 0 12px;
   font-size: 15px;

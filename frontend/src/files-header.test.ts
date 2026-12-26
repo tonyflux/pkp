@@ -3,7 +3,8 @@ import { createApp, nextTick, type App } from "vue";
 import type { Account, DriveStatus, Entry, IndexProgress, ListRequest } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import type * as Services from "../bindings/github.com/tonyflux/pkp/internal/services";
 
-const backend = vi.hoisted(() => ({ list: vi.fn(), progress: vi.fn() }));
+const backend = vi.hoisted(() => ({ list: vi.fn(), progress: vi.fn(), pick: vi.fn() }));
+vi.mock("./folderdialog", () => ({ pickLocalDirectory: backend.pick }));
 vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", async (importOriginal) => {
   const services = await importOriginal<typeof Services>();
   return { ...services, DriveService: { ...services.DriveService, List: backend.list, IndexProgress: backend.progress } };
@@ -47,6 +48,56 @@ afterEach(() => {
   drive.indexProgress = null;
   drive.trail = [];
   drive.entries = [];
+});
+
+describe("file menu", () => {
+  it.each([1, 2])("goes directly to the folder picker and preserves %i selected items on cancel", async n => {
+    backend.pick.mockResolvedValue("");
+    if (n === 2) drive.entries.push({ ...drive.entries[0], id: "other" });
+    drive.picked = drive.entries.map(e => e.id);
+    await nextTick();
+    host.querySelector('[data-entry="file"]')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    await nextTick();
+    const items = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    items.find(b => b.textContent?.includes("创建快捷方式"))!.click();
+    await nextTick();
+    expect(backend.pick).toHaveBeenCalledOnce();
+    expect(document.querySelector("[role=menu]")).toBeNull();
+    expect(drive.picked).toHaveLength(n);
+  });
+
+  it("enables shortcuts in the new account while the previous folder picker is still pending", async () => {
+    const picker = (Promise as PromiseConstructor & {
+      withResolvers<T>(): { promise: Promise<T>; resolve: (value: T) => void };
+    }).withResolvers<string>();
+    backend.pick.mockReturnValueOnce(picker.promise);
+    async function shortcutItem() {
+      host.querySelector('[data-entry="file"]')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+      await nextTick();
+      return Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(b => b.textContent?.includes("创建快捷方式"))!;
+    }
+    (await shortcutItem()).click();
+    await nextTick();
+    expect((await shortcutItem()).disabled).toBe(true);
+    drive.status = { accountId: "b", configured: true } as DriveStatus;
+    await nextTick();
+    expect((await shortcutItem()).disabled).toBe(false);
+    picker.resolve("");
+    await nextTick();
+  });
+
+  it("offers restore and permanent deletion but no shortcut in the bin", async () => {
+    ui.view = "trash";
+    await nextTick();
+    host.querySelector('[data-entry="file"]')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    await nextTick();
+    const menu = document.querySelector('[role="menu"]')!;
+    expect(menu.textContent).toContain("还原");
+    expect(menu.textContent).not.toContain("快捷方式");
+    menu.querySelector<HTMLButtonElement>("button.danger")!.click();
+    await nextTick();
+    expect(menu.querySelector(".confirm-go.irreversible")?.textContent).toContain("确认删除");
+  });
 });
 
 describe("file location header", () => {

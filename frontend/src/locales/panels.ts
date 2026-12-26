@@ -242,8 +242,6 @@ export default {
   "已加星标": { tw: "已加星號", en: "Starred", ja: "スター付き", ko: "별표됨" },
   "下载到电脑": { tw: "下載到電腦", en: "Download to computer", ja: "コンピュータにダウンロード", ko: "컴퓨터로 다운로드" },
   "复制直链": { tw: "複製直接連結", en: "Copy direct link", ja: "直接リンクをコピー", ko: "직접 링크 복사" },
-  "移动到…": { tw: "移動到…", en: "Move to…", ja: "移動…", ko: "이동…" },
-  "复制到…": { tw: "複製到…", en: "Copy to…", ja: "コピー…", ko: "복사…" },
   "可以在回收站还原；空间要等彻底删除后才释放": {
     tw: "可以在垃圾桶還原；空間要等永久刪除後才會釋放",
     en: "Can be restored from Trash; storage is freed only after deleting permanently",

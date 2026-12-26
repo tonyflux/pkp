@@ -118,7 +118,7 @@ function confirmDelete() {
           :style="{ right: `${moreAt.right}px`, bottom: `${moreAt.bottom}px` }"
         >
           <button class="quiet" role="menuitem" @click="fromMore(() => openRelocate('copy', pickedEntries))">
-            <Icon name="copy" :size="17" />{{ t("复制到…") }}
+            <Icon name="copy" :size="17" />{{ t("复制到") }}
           </button>
           <button class="quiet" role="menuitem" :title="t('按文件名整理成影视文件夹结构，执行前可逐项检查')" @click="fromMore(() => organizeEntries(pickedEntries))">
             <Icon name="spark" :size="17" />{{ t("整理这些") }}
