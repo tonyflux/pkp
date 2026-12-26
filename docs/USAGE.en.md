@@ -271,7 +271,7 @@ Newly added files trigger reminders only when actionable organization suggestion
 
 ## Settings and Quitting
 
-Before signing in, open Privacy from the login page to turn off Send anonymous usage statistics in local settings. You can also switch to About & Updates there; neither requires a PikPak sign-in.
+Before signing in, open Privacy from the login page to turn off Send usage statistics in local settings. You can also switch to About & Updates there; neither requires a PikPak sign-in.
 
 “Settings” lets you adjust the language, appearance, transfers, the application’s own network proxy, privacy and security, and other options. Proxy settings do not modify the system VPN or system proxy. On macOS 12/13, WebView image loading does not support the same proxy configuration as the application and may still connect directly.
 

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -808,4 +810,83 @@ func TestTelemetryFailedSettingsSaveDoesNotPretendSuccess(t *testing.T) {
 
 func equalDays(a, b map[string]map[string]int) bool {
 	return maps.EqualFunc(a, b, maps.Equal)
+}
+
+func TestTelemetryRotatingUserHashesDeduplicateAndRotate(t *testing.T) {
+	api := newAccountsAPI(t)
+	api.add("a@example.com", "pw-a", "pikpak-user-secret-123")
+
+	srv := &telemetryServer{status: http.StatusNoContent}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	now := time.Date(2026, 10, 31, 20, 0, 0, 0, time.FixedZone("UTC+8", 8*60*60))
+	clock := &telemetryClock{at: now}
+
+	svc1 := startAccounts(t, t.TempDir(), api, &memoryVault{})
+	signIn(t, svc1, SignInRequest{Login: "a@example.com", Password: "pw-a"})
+	u1 := NewTelemetryService(svc1, ts.URL, "1.2.3")
+	u1.log, u1.now, u1.client = quiet(), clock.now, ts.Client
+	u1.RecordActivity()
+	if err := u1.send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rep1 := srv.last(t)
+	if bytes.Contains(srv.body, []byte("pikpak-user-secret-123")) {
+		t.Fatalf("raw PikPak user id leaked in telemetry payload: %s", srv.body)
+	}
+
+	// Second install with same PikPak account produces identical rotating hashes.
+	svc2 := startAccounts(t, t.TempDir(), api, &memoryVault{})
+	signIn(t, svc2, SignInRequest{Login: "a@example.com", Password: "pw-a"})
+	u2 := NewTelemetryService(svc2, ts.URL, "1.2.3")
+	u2.log, u2.now, u2.client = quiet(), clock.now, ts.Client
+	u2.RecordActivity()
+	if err := u2.send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rep2 := srv.last(t)
+	if rep1.Install == rep2.Install {
+		t.Fatal("distinct installs shared install id")
+	}
+	if !validRotatingHash(rep1.Days[0].UserDay) || !validRotatingHash(rep1.Days[0].UserMonth) {
+		t.Fatalf("invalid rotating hashes: %+v", rep1.Days[0])
+	}
+	if rep1.Days[0].UserDay != rep2.Days[0].UserDay || rep1.Days[0].UserMonth != rep2.Days[0].UserMonth {
+		t.Fatalf("same user on same day produced mismatched hashes: %+v vs %+v", rep1.Days[0], rep2.Days[0])
+	}
+
+	// Crossing month boundary rotates both user_day and user_month.
+	clock.set(time.Date(2026, 11, 1, 9, 0, 0, 0, time.FixedZone("UTC+8", 8*60*60)))
+	u1.RecordActivity()
+	if err := u1.send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	repNextMonth := srv.last(t)
+	var nov telemetryDay
+	for _, d := range repNextMonth.Days {
+		if d.Day == "2026-11-01" {
+			nov = d
+		}
+	}
+	if nov.UserDay == "" || nov.UserDay == rep1.Days[0].UserDay || nov.UserMonth == rep1.Days[0].UserMonth {
+		t.Fatalf("hashes did not rotate across month boundary: oct=%+v nov=%+v", rep1.Days[0], nov)
+	}
+
+	// Signed-out start omits hashes; subsequent sign-in backfills today's hashes without cloud writes.
+	svc3 := startAccounts(t, t.TempDir(), api, &memoryVault{})
+	u3 := NewTelemetryService(svc3, ts.URL, "1.2.3")
+	u3.log, u3.now, u3.client = quiet(), clock.now, ts.Client
+	svc3.SetOnSignIn(u3.RecordActivity)
+	u3.RecordActivity()
+	if u3.rec.Days[0].UserDay != "" || u3.rec.Days[0].UserMonth != "" {
+		t.Fatalf("signed-out run populated user hashes: %+v", u3.rec.Days[0])
+	}
+	signIn(t, svc3, SignInRequest{Login: "a@example.com", Password: "pw-a"})
+	if u3.rec.Days[0].UserDay != nov.UserDay || u3.rec.Days[0].UserMonth != nov.UserMonth {
+		t.Fatalf("sign-in callback did not backfill hashes: got %+v want %+v", u3.rec.Days[0], nov)
+	}
+	if !strings.HasPrefix(u3.rec.Days[0].Day, "2026-11") {
+		t.Fatalf("unexpected day: %+v", u3.rec.Days[0])
+	}
 }

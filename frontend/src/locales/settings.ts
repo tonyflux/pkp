@@ -268,29 +268,34 @@ export default {
     ko: "앱 잠금은 PKP 화면만 잠글 뿐 로그아웃하거나 저장된 파일을 암호화하지 않습니다. 별도 암호를 잊어버리면 로그아웃하고 로컬 데이터를 지운 뒤 다시 설정해야 합니다.",
   },
   使用统计: { tw: "使用統計", en: "Usage statistics", ja: "利用統計", ko: "사용 통계" },
-  发送匿名使用统计: { tw: "傳送匿名使用統計", en: "Send anonymous usage statistics", ja: "匿名の利用統計を送信", ko: "익명 사용 통계 보내기" },
+  "发送使用统计": {
+    tw: "傳送使用統計",
+    en: "Send usage statistics",
+    ja: "利用統計を送信",
+    ko: "사용 통계 보내기",
+  },
   统计已关闭: { tw: "統計已關閉", en: "Statistics are off", ja: "統計はオフです", ko: "통계가 꺼져 있습니다" },
   上报不可用: { tw: "無法上報", en: "Reporting is unavailable", ja: "送信できません", ko: "보고를 사용할 수 없습니다" },
   "发送失败，正在重试": { tw: "傳送失敗，正在重試", en: "Sending failed; retrying", ja: "送信に失敗しました。再試行中です", ko: "전송에 실패하여 재시도 중입니다" },
   "本次运行最近一次成功发送：{time}": { tw: "本次執行最近一次成功傳送：{time}", en: "Last successful send this session: {time}", ja: "今回の起動中の最終送信成功：{time}", ko: "이번 실행에서 마지막 전송 성공: {time}" },
   等待本次运行首次发送: { tw: "等待本次執行首次傳送", en: "Waiting for the first send this session", ja: "今回の起動中の初回送信を待っています", ko: "이번 실행의 첫 전송을 기다리는 중입니다" },
-  "仅统计每日启动次数，不记录具体操作或使用频次": {
-    tw: "僅統計每日啟動次數，不記錄具體操作或使用頻次",
-    en: "Counts daily active installs only. Never tracks features used or frequency.",
-    ja: "毎日どれくらいの人が PKP を開いているかだけを集計し、操作内容や使用回数は記録しません。",
-    ko: "매일 PKP를 실행한 설치 수만 집계하며 어떤 기능을 몇 번 썼는지는 기록하지 않습니다.",
+  "统计活跃安装数及日、月活跃账号数，不记录具体操作。": {
+    tw: "統計活躍安裝數及日、月活躍帳號數，不記錄具體操作。",
+    en: "Counts active installations and daily and monthly active accounts, not individual actions.",
+    ja: "アクティブなインストール数と日別・月別の利用アカウント数を集計します。個々の操作は記録しません。",
+    ko: "활성 설치 수와 일간·월간 활성 계정 수를 집계하며 개별 작업은 기록하지 않습니다.",
   },
-  "仅含使用日期、PKP 版本、系统架构、界面语言，以及一个和账号无关的随机安装编号": {
-    tw: "僅含使用日期、PKP 版本、系統架構、介面語言，以及一個與帳號無關的隨機安裝編號",
-    en: "Only includes the date, PKP version, OS architecture, UI language, and a random install ID unrelated to your account.",
-    ja: "利用日、PKP バージョン、OS とアーキテクチャ、表示言語、アカウントとは無関係なランダム ID のみ含みます。",
-    ko: "사용 날짜, PKP 버전, OS 아키텍처, 인터페이스 언어 및 계정과 무관한 무작위 설치 ID만 포함됩니다.",
+  "使用日期、版本、系统与架构、语言和随机安装编号。登录后还会发送由用户 ID 生成、按日和按月轮换的哈希值，用于跨设备去重。": {
+    tw: "使用日期、版本、系統與架構、語言和隨機安裝編號。登入後還會傳送由使用者 ID 產生、按日和按月輪換的雜湊值，用於跨裝置去重。",
+    en: "Dates, version, OS, architecture, language and a random install ID. When signed in, daily and monthly hashes of your user ID help count the same account only once across devices.",
+    ja: "利用日、バージョン、OS、アーキテクチャ、言語、ランダムなインストール ID。ログイン時は端末間の重複を除くため、ユーザー ID から生成し日別・月別に変わるハッシュ値も送信します。",
+    ko: "사용 날짜, 버전, OS, 아키텍처, 언어, 무작위 설치 ID. 로그인 시 기기 간 중복 집계를 막기 위해 사용자 ID로 생성한 일별·월별 해시값도 전송합니다.",
   },
-  "功能操作、使用次数、运行日志、账号、文件名、路径、搜索词或文件内容": {
-    tw: "功能操作、使用次數、執行日誌、帳號、檔名、路徑、搜尋詞或檔案內容",
-    en: "Feature actions, usage frequencies, application logs, accounts, file names, paths, search terms, or file contents.",
-    ja: "機能の操作、利用回数、実行ログ、アカウント、ファイル名、パス、検索語、ファイル内容。",
-    ko: "기능 동작, 사용 횟수, 실행 로그, 계정, 파일 이름, 경로, 검색어 또는 파일 내용.",
+  "原始用户 ID、登录名、具体操作、使用次数、日志、文件名、路径、搜索词或文件内容": {
+    tw: "原始使用者 ID、登入名稱、具體操作、使用次數、日誌、檔名、路徑、搜尋詞或檔案內容",
+    en: "Raw user IDs, logins, actions, usage counts, logs, file names, paths, searches or file contents.",
+    ja: "元のユーザー ID、ログイン名、操作内容、利用回数、ログ、ファイル名、パス、検索語、ファイル内容。",
+    ko: "원본 사용자 ID, 로그인 이름, 개별 작업, 사용 횟수, 로그, 파일 이름, 경로, 검색어 또는 파일 내용.",
   },
   "可随时关闭；关闭后将清除本机随机编号及待发送记录（已上传至服务端的数据无法撤回），再次开启时将生成新编号。": {
     tw: "可隨時關閉；關閉後將清除本機隨機編號及待傳送記錄（已上傳至伺服器的資料無法撤回），再次開啟時將產生新編號。",
@@ -298,11 +303,11 @@ export default {
     ja: "いつでもオフにでき、端末の ID と未送信データは消去されます（サーバー到着済みデータは取り消せません）。再度オンにすると新しい ID が作られます。",
     ko: "언제든 끌 수 있으며 끄면 로컬 ID와 대기 중인 기록이 삭제됩니다(이미 서버에 전송된 데이터는 회수 불가). 다시 켜면 새 ID가 만들어집니다.",
   },
-  "匿名使用统计已默认开启": {
-    tw: "匿名使用統計已預設開啟",
-    en: "Anonymous usage statistics are on by default",
-    ja: "匿名の利用統計は初期設定でオンです",
-    ko: "익명 사용 통계가 기본적으로 켜져 있습니다",
+  "使用统计已默认开启": {
+    tw: "使用統計已預設開啟",
+    en: "Usage statistics are on by default",
+    ja: "利用統計は初期設定でオンです",
+    ko: "사용 통계가 기본적으로 켜져 있습니다",
   },
   "默认开启，可随时在「设置 → 隐私与安全」中关闭（关闭此提示不会停用统计）。": {
     tw: "預設開啟，可隨時在「設定 → 隱私與安全」中關閉（關閉此提示不會停用統計）。",

@@ -212,7 +212,8 @@ func (d *DriveService) finishSignIn(trial *drive.TokenManager, tok drive.Token, 
 	s.mu.Unlock()
 	d.refreshProfile(s)
 	d.emitAccounts()
-	return SignInResult{Status: d.Status(), Account: s.view(true), Existed: existing != nil}, nil
+	d.notifySignIn()
+	return SignInResult{Status: d.Status(), Account: s.view(d.isCurrent(s)), Existed: existing != nil}, nil
 }
 
 // commitSignIn keeps a sign-in the server accepted. An account that is up

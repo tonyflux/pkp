@@ -78,7 +78,7 @@ watch(() => props.active && (!!report.value || (busy.value && !checked.value)), 
     <h2 id="crash-feedback-title">{{ t("上次运行时发生了崩溃") }}</h2>
     <p class="sheet-lede">{{ t("点击「发送报告」前不会上传任何数据；发送后报告将经由 Cloudflare 提交给开发者。") }}</p>
     <p class="sheet-small">{{ t("报告可能包含文件路径、账号等隐私信息，可在下方文本框中直接删改，仅发送编辑后的内容。") }}</p>
-    <p class="sheet-small">{{ t("此为手动反馈通道，与匿名使用统计相互独立；关闭统计后仍可正常发送。") }}</p>
+    <p class="sheet-small">{{ t("此为手动反馈通道，与使用统计相互独立；关闭统计后仍可正常发送。") }}</p>
     <p class="sheet-small">{{ t("报告仅用于排查问题，服务端将在 29 天后自动清理；发送后无法撤回。") }}</p>
     <p v-if="report.truncated" class="sheet-small">{{ t("原始日志过长，此处仅截取部分预览，不会影响本机保存的完整日志。") }}</p>
     <label for="crash-feedback-text">{{ t("要发送的报告") }}</label>

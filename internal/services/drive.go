@@ -439,6 +439,53 @@ func ResolveConfigDir(dir string) (string, error) {
 // ServiceName labels the service in Wails logs and bindings metadata.
 func (d *DriveService) ServiceName() string { return "DriveService" }
 
+// SetOnSignIn registers a callback invoked after a sign-in commits.
+//
+//wails:ignore
+func (d *DriveService) SetOnSignIn(fn func()) {
+	d.mu.Lock()
+	d.onSignIn = fn
+	d.mu.Unlock()
+}
+
+func (d *DriveService) notifySignIn() {
+	d.mu.RLock()
+	fn := d.onSignIn
+	d.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// telemetryUserID returns an active signed-in PikPak UserID for rotating local
+// DAU/MAU hashing, preferring the current account and falling back to the first
+// non-expired account in stable key order. Returns "" when signed out.
+func (d *DriveService) telemetryUserID() string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.current != nil {
+		d.current.mu.RLock()
+		uid, expired := d.current.rec.UserID, d.current.needsPassword
+		d.current.mu.RUnlock()
+		if !expired && uid != "" {
+			return uid
+		}
+	}
+	var bestKey, bestUID string
+	for _, s := range d.accounts {
+		s.mu.RLock()
+		key, uid, expired := s.key, s.rec.UserID, s.needsPassword
+		s.mu.RUnlock()
+		if expired || uid == "" {
+			continue
+		}
+		if bestKey == "" || key < bestKey {
+			bestKey, bestUID = key, uid
+		}
+	}
+	return bestUID
+}
+
 // ServiceStartup restores every stored session.
 func (d *DriveService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	d.appDone = ctx.Done()

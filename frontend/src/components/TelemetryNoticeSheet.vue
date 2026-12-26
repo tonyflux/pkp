@@ -7,16 +7,16 @@ import { acknowledgeTelemetryNotice, telemetry } from "../store";
 <template>
   <AssistantSheet labelledby="telemetry-notice-title" :dismissable="!telemetry.saving" @close="acknowledgeTelemetryNotice">
     <span class="sheet-eyebrow">{{ t("使用统计") }}</span>
-    <h2 id="telemetry-notice-title">{{ t("匿名使用统计已默认开启") }}</h2>
-    <p class="sheet-lede">{{ t("仅统计每日启动次数，不记录具体操作或使用频次") }}</p>
+    <h2 id="telemetry-notice-title">{{ t("使用统计已默认开启") }}</h2>
+    <p class="sheet-lede">{{ t("统计活跃安装数及日、月活跃账号数，不记录具体操作。") }}</p>
     <dl class="disclosure">
       <div>
         <dt>{{ t("会发送") }}</dt>
-        <dd>{{ t("仅含使用日期、PKP 版本、系统架构、界面语言，以及一个和账号无关的随机安装编号") }}</dd>
+        <dd>{{ t("使用日期、版本、系统与架构、语言和随机安装编号。登录后还会发送由用户 ID 生成、按日和按月轮换的哈希值，用于跨设备去重。") }}</dd>
       </div>
       <div>
         <dt>{{ t("不会发送") }}</dt>
-        <dd>{{ t("功能操作、使用次数、运行日志、账号、文件名、路径、搜索词或文件内容") }}</dd>
+        <dd>{{ t("原始用户 ID、登录名、具体操作、使用次数、日志、文件名、路径、搜索词或文件内容") }}</dd>
       </div>
     </dl>
     <p class="sheet-small">{{ t("默认开启，可随时在「设置 → 隐私与安全」中关闭（关闭此提示不会停用统计）。") }}</p>

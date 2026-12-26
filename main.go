@@ -232,6 +232,7 @@ func main() {
 	notify := services.NewNotifyService(library, menu, lock)
 	// Anonymous Usage Statistics: default-on daily active installations with opt-out, never feature activity.
 	telemetry := services.NewTelemetryService(library, telemetryAPI(), cmp.Or(version, "unknown"))
+	library.SetOnSignIn(telemetry.RecordActivity)
 	crashFeedback := services.NewCrashFeedbackService(library, crashFeedbackAPI())
 	updates := services.NewUpdateService(library, menu, lock, cmp.Or(version, "unknown"), releaseBuild)
 	external := services.NewExternalOpenService()

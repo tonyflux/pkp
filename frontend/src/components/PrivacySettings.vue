@@ -257,12 +257,12 @@ const note = computed(() => {
           <div class="card-head">
             <span class="tile" aria-hidden="true"><Icon name="gauge" :size="23" /></span>
             <div class="head-text">
-              <h3>{{ t("发送匿名使用统计") }}</h3>
-              <p>{{ t("仅统计每日启动次数，不记录具体操作或使用频次") }}</p>
+              <h3>{{ t("发送使用统计") }}</h3>
+              <p>{{ t("统计活跃安装数及日、月活跃账号数，不记录具体操作。") }}</p>
             </div>
             <Toggle
               :model-value="!!telemetry.state?.enabled"
-              :label="t('发送匿名使用统计')"
+              :label="t('发送使用统计')"
               :disabled="telemetry.saving || !telemetry.state"
               @update:model-value="setTelemetryEnabled"
             />
@@ -274,14 +274,14 @@ const note = computed(() => {
             <span class="small-icon" aria-hidden="true"><Icon name="check" :size="17" /></span>
             <div class="row-text">
               <strong>{{ t("会发送") }}</strong>
-              <small>{{ t("仅含使用日期、PKP 版本、系统架构、界面语言，以及一个和账号无关的随机安装编号") }}</small>
+              <small>{{ t("使用日期、版本、系统与架构、语言和随机安装编号。登录后还会发送由用户 ID 生成、按日和按月轮换的哈希值，用于跨设备去重。") }}</small>
             </div>
           </div>
           <div class="row last">
             <span class="small-icon" aria-hidden="true"><Icon name="eyeOff" :size="17" /></span>
             <div class="row-text">
               <strong>{{ t("不会发送") }}</strong>
-              <small>{{ t("功能操作、使用次数、运行日志、账号、文件名、路径、搜索词或文件内容") }}</small>
+              <small>{{ t("原始用户 ID、登录名、具体操作、使用次数、日志、文件名、路径、搜索词或文件内容") }}</small>
             </div>
           </div>
           <p class="note">{{ t("可随时关闭；关闭后将清除本机随机编号及待发送记录（已上传至服务端的数据无法撤回），再次开启时将生成新编号。") }}</p>

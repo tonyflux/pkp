@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -52,10 +53,14 @@ type TelemetryState struct {
 	SendFailed  bool   `json:"sendFailed"`
 }
 
-// telemetryDay is one active local date, represented as app.open=1.
+// telemetryDay is one active local date, represented as app.open=1, optionally
+// carrying rotating salted hashes of a signed-in PikPak UserID for DAU/MAU
+// deduplication without writing anything to the user's drive.
 type telemetryDay struct {
-	Day    string         `json:"day"`
-	Counts map[string]int `json:"counts"`
+	Day       string         `json:"day"`
+	Counts    map[string]int `json:"counts"`
+	UserDay   string         `json:"user_day,omitempty"`
+	UserMonth string         `json:"user_month,omitempty"`
 }
 
 // telemetryRecord is telemetry.json: the install id and the days not yet confirmed
@@ -288,12 +293,29 @@ func (u *TelemetryService) recordActivityLocked() (bool, error) {
 	rec := u.loadLocked()
 	u.pruneLocked()
 	today := u.now().Format(telemetryDayLayout)
-	for _, day := range rec.Days {
+	uid := u.drive.telemetryUserID()
+	dayHash := telemetryPeriodHash("pkp-dau-day-v1", today, uid)
+	monthHash := ""
+	if len(today) >= 7 {
+		monthHash = telemetryPeriodHash("pkp-dau-month-v1", today[:7], uid)
+	}
+	for i, day := range rec.Days {
 		if day.Day == today {
+			if day.UserDay == "" && dayHash != "" {
+				rec.Days[i].UserDay = dayHash
+				rec.Days[i].UserMonth = monthHash
+				u.dirty = true
+				return true, u.saveLocked()
+			}
 			return false, u.saveLocked()
 		}
 	}
-	rec.Days = append(rec.Days, telemetryDay{Day: today, Counts: map[string]int{"app.open": 1}})
+	rec.Days = append(rec.Days, telemetryDay{
+		Day:       today,
+		Counts:    map[string]int{"app.open": 1},
+		UserDay:   dayHash,
+		UserMonth: monthHash,
+	})
 	sort.Slice(rec.Days, func(i, j int) bool { return rec.Days[i].Day < rec.Days[j].Day })
 	u.dirty = true
 	return true, u.saveLocked()
@@ -337,7 +359,12 @@ func (u *TelemetryService) send(ctx context.Context) (err error) {
 		Days:    make([]telemetryDay, len(rec.Days)),
 	}
 	for i, d := range rec.Days {
-		report.Days[i] = telemetryDay{Day: d.Day, Counts: maps.Clone(d.Counts)}
+		report.Days[i] = telemetryDay{
+			Day:       d.Day,
+			Counts:    maps.Clone(d.Counts),
+			UserDay:   d.UserDay,
+			UserMonth: d.UserMonth,
+		}
 	}
 	if err := u.saveLocked(); err != nil {
 		u.log.Debug("telemetry: counts not saved", "error", err)
@@ -385,13 +412,13 @@ func (u *TelemetryService) send(ctx context.Context) (err error) {
 	u.lastSent = u.now()
 	u.sendFailed = false
 	today := u.now().Format(telemetryDayLayout)
-	sent := make(map[string]map[string]int, len(report.Days))
+	sent := make(map[string]telemetryDay, len(report.Days))
 	for _, d := range report.Days {
-		sent[d.Day] = d.Counts
+		sent[d.Day] = d
 	}
 	kept := u.rec.Days[:0]
 	for _, d := range u.rec.Days {
-		if counts, ok := sent[d.Day]; ok && d.Day != today && maps.Equal(counts, d.Counts) {
+		if s, ok := sent[d.Day]; ok && d.Day != today && maps.Equal(s.Counts, d.Counts) && s.UserDay == d.UserDay && s.UserMonth == d.UserMonth {
 			continue
 		}
 		kept = append(kept, d)
@@ -441,7 +468,19 @@ func (u *TelemetryService) loadLocked() *telemetryRecord {
 		}
 		for _, count := range day.Counts {
 			if count > 0 {
-				days = append(days, telemetryDay{Day: day.Day, Counts: map[string]int{"app.open": 1}})
+				var userDay, userMonth string
+				if validRotatingHash(day.UserDay) {
+					userDay = day.UserDay
+				}
+				if validRotatingHash(day.UserMonth) {
+					userMonth = day.UserMonth
+				}
+				days = append(days, telemetryDay{
+					Day:       day.Day,
+					Counts:    map[string]int{"app.open": 1},
+					UserDay:   userDay,
+					UserMonth: userMonth,
+				})
 				seen[day.Day] = true
 				break
 			}
@@ -529,6 +568,26 @@ func validInstallID(s string) bool {
 			if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
 				return false
 			}
+		}
+	}
+	return true
+}
+
+func telemetryPeriodHash(domain, period, userID string) string {
+	if period == "" || userID == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(domain + ":" + period + ":" + userID))
+	return hex.EncodeToString(sum[:16])
+}
+
+func validRotatingHash(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for _, c := range s {
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+			return false
 		}
 	}
 	return true
