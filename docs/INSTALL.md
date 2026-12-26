@@ -47,6 +47,8 @@ xattr -dr com.apple.quarantine /Applications/PKP.app
 
 ## Windows
 
+交互安装成功后，完成页默认勾选「运行 PKP」。单击「完成」即可启动；取消勾选则只完成安装。静默安装不启动应用，应用内更新由更新器负责重启。
+
 Windows 提供 x64 / ARM64 共用安装包，按本机架构选择应用与播放库。用户已反馈首发草稿验收通过，但未提供完整设备矩阵，不能承诺与 macOS 一致的体验；播放表面、同步、通知和系统身份验证等仍需扩大真机覆盖。菜单栏面板与 WebView 代理等存在平台限制，安装包没有 Authenticode 发布者签名。
 
 ## Linux

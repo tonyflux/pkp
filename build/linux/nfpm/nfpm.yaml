@@ -31,8 +31,12 @@ contents:
       mode: 0755
   - src: ./build/appicon.png
     dst: /usr/share/icons/hicolor/512x512/apps/pkp.png
+  - src: ./build/linux/icons/*.png
+    dst: /usr/share/icons/hicolor/256x256/mimetypes/
   - src: ./build/linux/desktop
     dst: /usr/share/applications/pkp.desktop
+  - src: ./build/linux/pkp.xml
+    dst: /usr/share/mime/packages/pkp.xml
   - src: ./LICENSE
     dst: /usr/share/licenses/pkp/LICENSE
   - src: ./frontend/dist/THIRD_PARTY_LICENSES.txt
@@ -60,6 +64,8 @@ overrides:
       - bubblewrap
       - xdg-dbus-proxy
       - xdg-utils
+      - shared-mime-info
+      - desktop-file-utils
       - polkitd
       - glib-networking
       - gsettings-desktop-schemas
@@ -70,6 +76,8 @@ overrides:
     depends:
       - glibc >= 2.39
       - xdg-utils
+      - shared-mime-info
+      - desktop-file-utils
       - polkit
     recommends:
       - gnome-keyring

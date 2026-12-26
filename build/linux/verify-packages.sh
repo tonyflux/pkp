@@ -19,6 +19,17 @@ test -x /usr/bin/pkp
 test -s /usr/share/licenses/pkp/THIRD_PARTY_LICENSES.txt
 desktop-file-validate /usr/share/applications/pkp.desktop
 grep -F 'x-scheme-handler/pkp;' /usr/share/applications/pkp.desktop
+check_shortcut() {
+  local share=$1
+  cmp build/linux/pkp.xml "$share/mime/packages/pkp.xml"
+  grep -F 'application/x-pkp-shortcut;' "$share/applications/pkp.desktop"
+  local kind
+  for kind in folder image video audio document archive other; do
+    cmp "build/linux/icons/application-x-pkp-$kind.png" "$share/icons/hicolor/256x256/mimetypes/application-x-pkp-$kind.png"
+    grep -F "application/x-pkp-$kind;" "$share/applications/pkp.desktop"
+  done
+}
+check_shortcut /usr/share
 grep -F '<allow_active>auth_self</allow_active>' /usr/share/polkit-1/actions/com.pkp.desktop.policy
 # Malformed Go startup configuration exits before creating a GUI; no unresolved ELF deps.
 output=$(GOMEMLIMIT=invalid /usr/bin/pkp 2>&1) && exit 1
@@ -45,6 +56,20 @@ trap cleanup EXIT
 (cd "$tmp" && "$prefix.AppImage" --appimage-extract >/dev/null)
 mv "$tmp/squashfs-root" "$tmp/relocated PKP"
 image="$tmp/relocated PKP"
+grep -F 'application/x-pkp-shortcut;' "$image/pkp.desktop"
+check_shortcut "$image/usr/share"
+# Resolve a double extension using each package's own MIME and desktop caches.
+shortcut="$tmp/episode 01.mkv.pkp"
+printf '{}\n' > "$shortcut"
+for share in /usr/share "$image/usr/share"; do
+  XDG_DATA_HOME="$tmp/data" XDG_DATA_DIRS="$share" gio info -a standard::content-type "$shortcut" | grep -F 'standard::content-type: application/x-pkp-shortcut'
+  XDG_DATA_HOME="$tmp/data" XDG_DATA_DIRS="$share" gio mime application/x-pkp-shortcut | grep -F 'pkp.desktop'
+  for kind in folder image video audio document archive other; do
+    cp "$shortcut" "$tmp/episode 01.$kind.pkp"
+    XDG_DATA_HOME="$tmp/data" XDG_DATA_DIRS="$share" gio info -a standard::icon "$tmp/episode 01.$kind.pkp" | grep -F "application-x-pkp-$kind"
+    XDG_DATA_HOME="$tmp/data" XDG_DATA_DIRS="$share" gio mime "application/x-pkp-$kind" | grep -F 'pkp.desktop'
+  done
+done
 cmp "$PWD/bin/linux-$arch/usr/lib/pkp/pkp" "$image/usr/lib/pkp/pkp"
 test -x "$image/usr/lib/pkp/Helpers/ffmpeg"
 test -x "$image/usr/lib/pkp/Helpers/ffprobe"
@@ -73,6 +98,7 @@ su tester -c "'$image$loader' --library-path '$image/usr/lib/$triplet' '$image/u
 rpmroot="$tmp/rpm-root"
 mkdir -p "$rpmroot"
 rpm --root "$rpmroot" -i --nodeps --noscripts "$prefix.rpm"
+check_shortcut "$rpmroot/usr/share"
 chmod -R a+rX "$rpmroot"
 test -x "$rpmroot/opt/pkp/runtime/AppRun"
 cmp "$PWD/bin/linux-$arch/usr/lib/pkp/pkp" "$rpmroot/opt/pkp/runtime/usr/lib/pkp/pkp"

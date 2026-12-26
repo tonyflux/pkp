@@ -9,4 +9,4 @@ Type=Application
 Icon=pkp
 Categories=Utility;
 StartupWMClass=pkp
-MimeType=application/x-bittorrent;x-scheme-handler/magnet;x-scheme-handler/pkp;
+MimeType=application/x-bittorrent;application/x-pkp-shortcut;application/x-pkp-folder;application/x-pkp-image;application/x-pkp-video;application/x-pkp-audio;application/x-pkp-document;application/x-pkp-archive;application/x-pkp-other;x-scheme-handler/magnet;x-scheme-handler/pkp;

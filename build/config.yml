@@ -76,6 +76,12 @@ fileAssociations:
     iconName: icon
     role: Viewer
     mimeType: application/x-bittorrent
+  - ext: pkp
+    name: PKP.Shortcut
+    description: PKP (.pkp)
+    iconName: icon
+    role: Viewer
+    mimeType: application/x-pkp-shortcut
 
 protocols:
   - scheme: magnet

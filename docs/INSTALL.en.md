@@ -47,6 +47,8 @@ This removes the application's quarantine flag; it is not a security certificati
 
 ## Windows
 
+After a successful interactive installation, **Run PKP** is checked by default. Click **Finish** to launch PKP, or clear the checkbox to install without launching. Silent installs do not launch the app. The in-app updater handles its own restart.
+
 Windows provides a shared x64 / ARM64 installer that selects the application and playback library according to the local machine's architecture. Users have reported that the initial release draft passed acceptance testing, but no complete device matrix has been provided, so an experience equivalent to macOS cannot be promised; playback surfaces, synchronization, notifications, and system authentication still need broader testing on real devices. Features such as the menu bar panel and WebView proxy have platform limitations, and the installer does not have an Authenticode publisher signature.
 
 ## Linux

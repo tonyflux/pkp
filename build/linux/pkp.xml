@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-pkp-shortcut">
+    <comment>PKP (.pkp)</comment>
+    <glob pattern="*.pkp"/>
+  </mime-type>
+  <mime-type type="application/x-pkp-folder">
+    <comment>PKP folder</comment>
+    <glob pattern="*.folder.pkp" weight="70"/>
+  </mime-type>
+  <mime-type type="application/x-pkp-image">
+    <comment>PKP image</comment>
+    <glob pattern="*.image.pkp" weight="70"/>
+  </mime-type>
+  <mime-type type="application/x-pkp-video">
+    <comment>PKP video</comment>
+    <glob pattern="*.video.pkp" weight="70"/>
+  </mime-type>
+  <mime-type type="application/x-pkp-audio">
+    <comment>PKP audio</comment>
+    <glob pattern="*.audio.pkp" weight="70"/>
+  </mime-type>
+  <mime-type type="application/x-pkp-document">
+    <comment>PKP document</comment>
+    <glob pattern="*.document.pkp" weight="70"/>
+  </mime-type>
+  <mime-type type="application/x-pkp-archive">
+    <comment>PKP archive</comment>
+    <glob pattern="*.archive.pkp" weight="70"/>
+  </mime-type>
+  <mime-type type="application/x-pkp-other">
+    <comment>PKP file</comment>
+    <glob pattern="*.other.pkp" weight="70"/>
+  </mime-type>
+</mime-info>

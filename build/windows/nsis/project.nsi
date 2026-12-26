@@ -156,6 +156,12 @@ ManifestDPIAware true
 # !insertmacro MUI_PAGE_LICENSE "resources\eula.txt" # Adds a EULA page to the installer
 !insertmacro MUI_PAGE_DIRECTORY # In which folder install page.
 !insertmacro MUI_PAGE_INSTFILES # Installing page.
+!ifndef PKP_TEST_NO_INTEGRATION
+    # Only the interactive finish page runs this, after releasing the installer
+    # mutex. Silent in-app upgrades are restarted by the update watcher.
+    !define MUI_FINISHPAGE_RUN
+    !define MUI_FINISHPAGE_RUN_FUNCTION pkp.launch
+!endif
 !insertmacro MUI_PAGE_FINISH # Finished installation page.
 
 !insertmacro MUI_UNPAGE_INSTFILES # Uninstalling page
@@ -193,6 +199,22 @@ Name "${INFO_PRODUCTNAME}"
     InstallDir "$PROGRAMFILES64\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
 !endif
 ShowInstDetails show # This will always show the installation details.
+
+!ifndef PKP_TEST_NO_INTEGRATION
+Function pkp.launch
+    ${If} ${Silent}
+    ${OrIf} $inAppUpdate == 1
+        Return
+    ${EndIf}
+    # Let the desktop shell launch PKP as the signed-in user, not the
+    # elevated account that approved a machine-wide installation.
+    !if "${REQUEST_EXECUTION_LEVEL}" == "user"
+        Exec '"$INSTDIR\${PRODUCT_EXECUTABLE}"'
+    !else
+        Exec '"$WINDIR\explorer.exe" "$INSTDIR\${PRODUCT_EXECUTABLE}"'
+    !endif
+FunctionEnd
+!endif
 
 Function .onInit
     ${GetParameters} $0
@@ -395,6 +417,7 @@ Section
     !ifndef PKP_TEST_NO_INTEGRATION
         CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
         CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
+        IfErrors rollback
         !insertmacro wails.associateFiles
         !insertmacro wails.associateCustomProtocols
     !endif

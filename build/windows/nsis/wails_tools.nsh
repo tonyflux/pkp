@@ -1,4 +1,4 @@
-# Wails build helpers with PKP's non-default, per-user association registration.
+# Wails build helpers with PKP's per-user association registration.
 
 !include "x64.nsh"
 !include "WinVer.nsh"
@@ -206,34 +206,69 @@ RequestExecutionLevel "${REQUEST_EXECUTION_LEVEL}"
     ok:
 !macroend
 
-# Advertise candidates only: Windows owns the user's default and UserChoice keys.
+# Public types are candidates only. Never write Windows UserChoice keys.
 !define PKP_CAPABILITIES "Software\PKP\ExternalOpen\Capabilities"
 !define PKP_REGISTERED_APP "com.pkp.desktop"
 !define PKP_TORRENT_CLASS "PKP.Torrent"
+!define PKP_SHORTCUT_CLASS "PKP.Shortcut"
+!define PKP_SHORTCUT_MIME "application/x-pkp-shortcut"
 !define PKP_MAGNET_CLASS "PKP.Magnet"
 
+!macro pkp.registerFile EXT CLASS LABEL
+    WriteRegStr HKCU "Software\Classes\${CLASS}" "" "${LABEL}"
+    WriteRegStr HKCU "Software\Classes\${CLASS}\DefaultIcon" "" '$\"$INSTDIR\${PRODUCT_EXECUTABLE}$\",0'
+    WriteRegStr HKCU "Software\Classes\${CLASS}\shell\open\command" "" '$\"$INSTDIR\${PRODUCT_EXECUTABLE}$\" $\"%1$\"'
+    WriteRegStr HKCU "Software\Classes\${EXT}\OpenWithProgids" "${CLASS}" ""
+    WriteRegStr HKCU "${PKP_CAPABILITIES}\FileAssociations" "${EXT}" "${CLASS}"
+!macroend
+
 !macro wails.associateFiles
-    WriteRegStr HKCU "Software\Classes\${PKP_TORRENT_CLASS}" "" "BitTorrent document"
-    WriteRegStr HKCU "Software\Classes\${PKP_TORRENT_CLASS}\DefaultIcon" "" '$\"$INSTDIR\${PRODUCT_EXECUTABLE}$\",0'
-    WriteRegStr HKCU "Software\Classes\${PKP_TORRENT_CLASS}\shell\open\command" "" '$\"$INSTDIR\${PRODUCT_EXECUTABLE}$\" $\"%1$\"'
-    WriteRegStr HKCU "Software\Classes\.torrent\OpenWithProgids" "${PKP_TORRENT_CLASS}" ""
+    # Probe merged user/machine classes before creating any per-user keys.
+    ReadRegStr $R0 HKCR ".pkp" ""
+    ReadRegStr $R1 HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pkp\UserChoice" "ProgId"
+    ReadRegStr $R2 HKCR ".pkp" "Content Type"
+    EnumRegKey $R3 HKCR ".pkp" 0 # Also respect existing shell verbs or OpenWith registrations.
+    ClearErrors # Missing registry values are expected on first install.
+    ${If} $R0 == ""
+    ${AndIf} $R1 == ""
+    ${AndIf} $R2 == ""
+    ${AndIf} $R3 == ""
+        WriteRegStr HKCU "Software\Classes\.pkp" "" "${PKP_SHORTCUT_CLASS}"
+        WriteRegStr HKCU "Software\Classes\.pkp" "Content Type" "${PKP_SHORTCUT_MIME}"
+    ${EndIf}
+    !insertmacro pkp.registerFile ".pkp" "${PKP_SHORTCUT_CLASS}" "PKP (.pkp)"
+    !insertmacro pkp.registerFile ".torrent" "${PKP_TORRENT_CLASS}" "BitTorrent document"
     WriteRegStr HKCU "${PKP_CAPABILITIES}" "ApplicationName" "${INFO_PRODUCTNAME}"
     WriteRegStr HKCU "${PKP_CAPABILITIES}" "ApplicationDescription" "PKP for PikPak"
     WriteRegStr HKCU "${PKP_CAPABILITIES}" "ApplicationIcon" '$\"$INSTDIR\${PRODUCT_EXECUTABLE}$\",0'
-    WriteRegStr HKCU "${PKP_CAPABILITIES}\FileAssociations" ".torrent" "${PKP_TORRENT_CLASS}"
     WriteRegStr HKCU "Software\RegisteredApplications" "${PKP_REGISTERED_APP}" "${PKP_CAPABILITIES}"
 !macroend
 
-!macro wails.unassociateFiles
-    ReadRegStr $R0 HKCU "Software\Classes\${PKP_TORRENT_CLASS}\shell\open\command" ""
+!macro pkp.unregisterFile EXT CLASS
+    ReadRegStr $R0 HKCU "Software\Classes\${CLASS}\shell\open\command" ""
     ${If} $R0 == '$\"$INSTDIR\${PRODUCT_EXECUTABLE}$\" $\"%1$\"'
-        DeleteRegValue HKCU "Software\Classes\.torrent\OpenWithProgids" "${PKP_TORRENT_CLASS}"
-        DeleteRegKey /ifempty HKCU "Software\Classes\.torrent\OpenWithProgids"
-        DeleteRegKey /ifempty HKCU "Software\Classes\.torrent"
-        DeleteRegKey HKCU "Software\Classes\${PKP_TORRENT_CLASS}"
-        DeleteRegValue HKCU "${PKP_CAPABILITIES}\FileAssociations" ".torrent"
+        !if "${EXT}" == ".pkp"
+            ReadRegStr $R0 HKCU "Software\Classes\.pkp" ""
+            ${If} $R0 == "${PKP_SHORTCUT_CLASS}"
+                DeleteRegValue HKCU "Software\Classes\.pkp" ""
+                ReadRegStr $R0 HKCU "Software\Classes\.pkp" "Content Type"
+                ${If} $R0 == "${PKP_SHORTCUT_MIME}"
+                    DeleteRegValue HKCU "Software\Classes\.pkp" "Content Type"
+                ${EndIf}
+            ${EndIf}
+        !endif
+        DeleteRegValue HKCU "Software\Classes\${EXT}\OpenWithProgids" "${CLASS}"
+        DeleteRegKey /ifempty HKCU "Software\Classes\${EXT}\OpenWithProgids"
+        DeleteRegKey /ifempty HKCU "Software\Classes\${EXT}"
+        DeleteRegKey HKCU "Software\Classes\${CLASS}"
+        DeleteRegValue HKCU "${PKP_CAPABILITIES}\FileAssociations" "${EXT}"
         DeleteRegKey /ifempty HKCU "${PKP_CAPABILITIES}\FileAssociations"
     ${EndIf}
+!macroend
+
+!macro wails.unassociateFiles
+    !insertmacro pkp.unregisterFile ".pkp" "${PKP_SHORTCUT_CLASS}"
+    !insertmacro pkp.unregisterFile ".torrent" "${PKP_TORRENT_CLASS}"
 !macroend
 
 !macro wails.associateCustomProtocols
