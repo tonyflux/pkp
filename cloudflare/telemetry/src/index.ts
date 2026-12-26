@@ -12,6 +12,8 @@
  * establish their authenticity.
  */
 
+import { activateLicense, verifyLicense } from "./license";
+
 const MAX_BODY_BYTES = 32 * 1024;
 const MAX_DAYS = 31;
 const MAX_ENTRIES = 64;
@@ -22,6 +24,7 @@ const PAST_DAYS = 35;
 const DAY_MS = 86_400_000;
 
 const INSTALL = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const ROTATING_HASH = /^[0-9a-f]{32}$/;
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 const OS: Record<string, true> = { darwin: true, windows: true, linux: true };
 const ARCH: Record<string, true> = { arm64: true, amd64: true };
@@ -36,7 +39,7 @@ export interface Report {
 	os: string;
 	arch: string;
 	locale: string;
-	days: { day: string }[];
+	days: { day: string; user_day: string; user_month: string }[];
 }
 
 /** A JSON error the app can read, never echoing what was sent. */
@@ -79,7 +82,17 @@ export function parseReport(body: unknown, now: number): Report | string {
 				return "days[].counts";
 			}
 		}
-		checked.push({ day: d.day });
+		if (d.user_day !== undefined && d.user_day !== "" && (typeof d.user_day !== "string" || !ROTATING_HASH.test(d.user_day))) {
+			return "days[].user_day";
+		}
+		if (d.user_month !== undefined && d.user_month !== "" && (typeof d.user_month !== "string" || !ROTATING_HASH.test(d.user_month))) {
+			return "days[].user_month";
+		}
+		checked.push({
+			day: d.day,
+			user_day: typeof d.user_day === "string" && d.user_day !== "" ? d.user_day : "",
+			user_month: typeof d.user_month === "string" && d.user_month !== "" ? d.user_month : "",
+		});
 	}
 	return { install, version, os, arch, locale, days: checked };
 }
@@ -109,27 +122,33 @@ async function readLimited(body: ReadableStream<Uint8Array> | null, max = MAX_BO
 	return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(all);
 }
 
-const UPSERT = `INSERT INTO daily (install_id, day, version, os, arch, locale, counts, updated_at)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+const UPSERT = `INSERT INTO daily (install_id, day, version, os, arch, locale, counts, updated_at, user_day, user_month)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
 ON CONFLICT (install_id, day) DO UPDATE SET
 	version = excluded.version, os = excluded.os, arch = excluded.arch, locale = excluded.locale,
-	counts = excluded.counts, updated_at = excluded.updated_at`;
+	counts = excluded.counts, updated_at = excluded.updated_at,
+	user_day = CASE WHEN excluded.user_day != '' THEN excluded.user_day ELSE daily.user_day END,
+	user_month = CASE WHEN excluded.user_month != '' THEN excluded.user_month ELSE daily.user_month END`;
 
 /** Keeps only daily presence; historical rows are untouched unless reported again. */
 export async function store(db: D1Database, r: Report, now: number): Promise<void> {
 	const at = Math.floor(now / 1000);
 	await db.batch(
 		r.days.map((d) =>
-			db.prepare(UPSERT).bind(r.install, d.day, r.version, r.os, r.arch, r.locale, '{"app.open":1}', at),
+			db.prepare(UPSERT).bind(r.install, d.day, r.version, r.os, r.arch, r.locale, '{"app.open":1}', at, d.user_day, d.user_month),
 		),
 	);
 }
+
+const JSON_CT = /^application\/json\s*(?:;\s*charset\s*=\s*(?:utf-8|"utf-8")\s*)?$/i;
 
 export default {
 	async fetch(request, env): Promise<Response> {
 		const url = new URL(request.url);
 		const crash = url.pathname === "/v1/crashes";
-		if (url.pathname !== "/v1/usage" && !crash) {
+		const licActivate = url.pathname === "/v1/license/activate";
+		const licVerify = url.pathname === "/v1/license/verify";
+		if (url.pathname !== "/v1/usage" && !crash && !licActivate && !licVerify) {
 			return problem(404, "not_found", "Nothing is served here.");
 		}
 		if (request.method !== "POST") {
@@ -139,7 +158,7 @@ export default {
 		if (!success) {
 			return problem(429, "rate_limited", "Too many reports; try again later.", { "Retry-After": "60" });
 		}
-		if (crash && !/^application\/json\s*(?:;\s*charset\s*=\s*(?:utf-8|"utf-8")\s*)?$/i.test(request.headers.get("content-type") ?? "")) {
+		if ((crash || licActivate || licVerify) && !JSON_CT.test(request.headers.get("content-type") ?? "")) {
 			return problem(415, "unsupported_media_type", "Use application/json.");
 		}
 		const max = crash ? 128 * 1024 : MAX_BODY_BYTES;
@@ -161,6 +180,17 @@ export default {
 			body = JSON.parse(text);
 		} catch {
 			return problem(400, "bad_json", "The body is not JSON.");
+		}
+		if (licActivate || licVerify) {
+			try {
+				const res = licActivate
+					? await activateLicense(env.DB, env.LICENSE_SIGNING_KEY, body, Date.now())
+					: await verifyLicense(env.DB, body, Date.now());
+				return Response.json(res.body, { status: res.status, headers: { "Cache-Control": "no-store" } });
+			} catch (err) {
+				console.error("License request failed", err instanceof Error ? err.message : "error");
+				return problem(503, "unavailable", "License service temporarily unavailable.");
+			}
 		}
 		if (crash) {
 			if (!isObject(body) || Object.keys(body).length !== 2 || typeof body.id !== "string" || !INSTALL.test(body.id) ||

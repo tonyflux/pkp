@@ -7,6 +7,7 @@
  */
 import page from "./page.html";
 import crashesPage from "./crashes.html";
+import { createLicense, issueActivationCode, listLicenses, revokeLicense } from "../license";
 import { shiftDay, stats } from "./stats";
 
 const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
@@ -46,8 +47,74 @@ export default {
 			await env.DB.batch([env.DB.prepare("DELETE FROM crashes WHERE id = ?").bind(match[1])]);
 			return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
 		}
+		if (request.method === "POST" && (url.pathname === "/api/licenses" || url.pathname.startsWith("/api/licenses/"))) {
+			if (request.headers.get("Origin") !== url.origin || request.headers.get("Sec-Fetch-Site") !== "same-origin") {
+				return problem(403, "forbidden", "Same-origin request required.");
+			}
+			const maxBytes = 32 * 1024;
+			if (Number(request.headers.get("content-length") ?? "0") > maxBytes) {
+				return problem(413, "too_large", "The request body is too large.");
+			}
+			let rawText = "";
+			if (request.body) {
+				const reader = request.body.getReader();
+				const chunks: Uint8Array[] = [];
+				let size = 0;
+				for (;;) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					size += value.byteLength;
+					if (size > maxBytes) {
+						await reader.cancel();
+						return problem(413, "too_large", "The request body is too large.");
+					}
+					chunks.push(value);
+				}
+				const all = new Uint8Array(size);
+				let at = 0;
+				for (const c of chunks) {
+					all.set(c, at);
+					at += c.byteLength;
+				}
+				try {
+					rawText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(all);
+				} catch {
+					return problem(400, "bad_json", "The body is not valid UTF-8.");
+				}
+			}
+			let body: unknown = {};
+			if (rawText.trim()) {
+				try {
+					body = JSON.parse(rawText);
+				} catch {
+					return problem(400, "bad_json", "The body is not JSON.");
+				}
+			}
+			if (url.pathname === "/api/licenses") {
+				const res = await createLicense(env.DB, body, Date.now());
+				return Response.json(res.body, { status: res.status, headers: { "Cache-Control": "no-store" } });
+			}
+			const revokeMatch = /^\/api\/licenses\/([^/]+)\/revoke$/.exec(url.pathname);
+			if (revokeMatch) {
+				const res = await revokeLicense(env.DB, revokeMatch[1], Date.now());
+				return Response.json(res.body, { status: res.status, headers: { "Cache-Control": "no-store" } });
+			}
+			const codeMatch = /^\/api\/licenses\/([^/]+)\/codes$/.exec(url.pathname);
+			if (codeMatch) {
+				const res = await issueActivationCode(env.DB, codeMatch[1], body, Date.now());
+				return Response.json(res.body, { status: res.status, headers: { "Cache-Control": "no-store" } });
+			}
+			return problem(404, "not_found", "Nothing is served here.");
+		}
 		if (request.method !== "GET") {
 			return problem(405, "method_not_allowed", "Only GET is served.");
+		}
+
+		if (url.pathname === "/api/licenses") {
+			const raw = url.searchParams.get("page") ?? "0";
+			if (!/^(0|[1-9][0-9]{0,5})$/.test(raw)) return problem(400, "bad_page", "Invalid page.");
+			const res = await listLicenses(env.DB, Number(raw));
+			return Response.json(res.body, { status: res.status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
 		}
 
 		if (url.pathname === "/" || url.pathname === "/crashes") {

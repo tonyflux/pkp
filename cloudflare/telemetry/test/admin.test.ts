@@ -13,9 +13,16 @@ const TODAY = "2026-10-18";
 
 let db: DatabaseSync;
 
-function row(install: string, day: string, counts: Record<string, number>, over: Partial<{ version: string; os: string; arch: string; locale: string }> = {}) {
-	const r = { version: "1.0.0", os: "darwin", arch: "arm64", locale: "zh-Hans", ...over };
-	db.prepare("INSERT INTO daily VALUES (?, ?, ?, ?, ?, ?, ?, 0)").run(install, day, r.version, r.os, r.arch, r.locale, JSON.stringify(counts));
+function row(
+	install: string,
+	day: string,
+	counts: Record<string, number>,
+	over: Partial<{ version: string; os: string; arch: string; locale: string; userDay: string; userMonth: string }> = {},
+) {
+	const r = { version: "1.0.0", os: "darwin", arch: "arm64", locale: "zh-Hans", userDay: "", userMonth: "", ...over };
+	db.prepare(
+		"INSERT INTO daily (install_id, day, version, os, arch, locale, counts, updated_at, user_day, user_month) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+	).run(install, day, r.version, r.os, r.arch, r.locale, JSON.stringify(counts), r.userDay, r.userMonth);
 }
 
 /** A request as it reaches the Worker: through Access (signed in as email) or not. */
@@ -49,14 +56,25 @@ describe("stats", () => {
 	it("draws every date with active installations and earliest observed IDs", async () => {
 		const s = await stats(d1(db), TODAY, 7);
 		expect(s.daily.map((p) => p.day)).toEqual(["2026-10-12", "2026-10-13", "2026-10-14", "2026-10-15", "2026-10-16", "2026-10-17", "2026-10-18"]);
-		expect(s.daily.at(-2)).toEqual({ day: "2026-10-17", active: 2, firstSeen: 1 });
-		expect(s.daily.at(-1)).toEqual({ day: "2026-10-18", active: 2, firstSeen: 1 });
-		expect(s.daily[0]).toEqual({ day: "2026-10-12", active: 0, firstSeen: 0 });
+		expect(s.daily.at(-2)).toEqual({ day: "2026-10-17", active: 2, users: 2, firstSeen: 1 });
+		expect(s.daily.at(-1)).toEqual({ day: "2026-10-18", active: 2, users: 2, firstSeen: 1 });
+		expect(s.daily[0]).toEqual({ day: "2026-10-12", active: 0, users: 0, firstSeen: 0 });
 	});
 
 	it("sums the headline numbers over their own windows", async () => {
 		const s = await stats(d1(db), TODAY, 7);
-		expect(s.summary).toEqual({ today: 2, yesterday: 2, active7: 3, active30: 4, active: 3, firstSeen: 2, observed: 5 });
+		expect(s.summary).toEqual({
+			today: 2,
+			yesterday: 2,
+			todayUsers: 2,
+			yesterdayUsers: 2,
+			monthUsers: 4,
+			active7: 3,
+			active30: 4,
+			active: 3,
+			firstSeen: 2,
+			observed: 5,
+		});
 		// Older first-observed IDs enter a wider range, not the current daily count.
 		const q = await stats(d1(db), TODAY, 90);
 		expect(q.summary.firstSeen).toBe(5);
@@ -84,7 +102,7 @@ describe("stats", () => {
 		const s = await stats(d1(db), TODAY, 7);
 		expect(s.summary.firstSeen).toBe(1);
 		expect(s.summary.observed).toBe(5);
-		expect(s.daily.at(-1)).toEqual({ day: TODAY, active: 2, firstSeen: 0 });
+		expect(s.daily.at(-1)).toEqual({ day: TODAY, active: 2, users: 2, firstSeen: 0 });
 	});
 
 	it("returns installation statistics without exposing historical feature details", async () => {
@@ -108,6 +126,14 @@ describe("stats", () => {
 			{ value: "zh-Hans", installs: 2 },
 			{ value: "en", installs: 1 },
 		]);
+	});
+
+	it("deduplicates monthUsers when an installation gains a rotating hash mid-month", async () => {
+		const install = "5e6f7a8b-9c0d-4e1f-a2b3-4c5d6e7f8a9b";
+		row(install, "2026-10-05", { "app.open": 1 }, { userDay: "", userMonth: "" });
+		row(install, "2026-10-18", { "app.open": 1 }, { userDay: "a".repeat(32), userMonth: "b".repeat(32) });
+		const s = await stats(d1(db), TODAY, 30);
+		expect(s.summary.monthUsers).toBe(5);
 	});
 });
 

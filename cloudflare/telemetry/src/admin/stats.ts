@@ -9,6 +9,7 @@ const DAY_MS = 86_400_000;
 export interface DayPoint {
 	day: string;
 	active: number;
+	users: number;
 	firstSeen: number;
 }
 
@@ -23,6 +24,9 @@ export interface Stats {
 	summary: {
 		today: number;
 		yesterday: number;
+		todayUsers: number;
+		yesterdayUsers: number;
+		monthUsers: number;
 		active7: number;
 		active30: number;
 		/** Observed opt-in IDs active at least once in the range. */
@@ -57,7 +61,7 @@ export async function stats(db: D1Database, today: string, days: number): Promis
 	for (let i = 0; i < days; i++) {
 		const day = shiftDay(from, i);
 		const p = byDay.get(day);
-		series.push({ day, active: p?.active ?? 0, firstSeen: p?.firstSeen ?? 0 });
+		series.push({ day, active: p?.active ?? 0, users: p?.users ?? 0, firstSeen: p?.firstSeen ?? 0 });
 	}
 	const totals = (summary.results[0] ?? {}) as Omit<Stats["summary"], "firstSeen">;
 	const parts = breakdown.results as (Count & { kind: string })[];
@@ -70,6 +74,9 @@ export async function stats(db: D1Database, today: string, days: number): Promis
 		summary: {
 			today: totals.today ?? 0,
 			yesterday: totals.yesterday ?? 0,
+			todayUsers: totals.todayUsers ?? 0,
+			yesterdayUsers: totals.yesterdayUsers ?? 0,
+			monthUsers: totals.monthUsers ?? 0,
 			active7: totals.active7 ?? 0,
 			active30: totals.active30 ?? 0,
 			active: totals.active ?? 0,

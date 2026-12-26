@@ -73,9 +73,32 @@ describe("reports", () => {
 			{ install_id: OTHER, day: day(), version: "1.4.0", counts: '{"app.open":1}' },
 		]);
 		const s = await stats(d1(db), day(), 7);
-		expect(s.summary).toEqual({ today: 2, yesterday: 1, active7: 2, active30: 2, active: 2, firstSeen: 2, observed: 2 });
-		expect(s.daily.at(-2)).toEqual({ day: day(1), active: 1, firstSeen: 1 });
-		expect(s.daily.at(-1)).toEqual({ day: day(), active: 2, firstSeen: 1 });
+		expect(s.summary).toEqual({
+			today: 2,
+			yesterday: 1,
+			todayUsers: 2,
+			yesterdayUsers: 1,
+			monthUsers: 2,
+			active7: 2,
+			active30: 2,
+			active: 2,
+			firstSeen: 2,
+			observed: 2,
+		});
+		expect(s.daily.at(-2)).toEqual({ day: day(1), active: 1, users: 1, firstSeen: 1 });
+		expect(s.daily.at(-1)).toEqual({ day: day(), active: 2, users: 2, firstSeen: 1 });
+	});
+
+	it("deduplicates multiple installations sharing the same rotating user hash", async () => {
+		const userDay = "a".repeat(32);
+		const userMonth = "b".repeat(32);
+		expect((await post(report({ install: INSTALL, days: [{ day: day(), counts: { "app.open": 1 }, user_day: userDay, user_month: userMonth }] }))).status).toBe(204);
+		expect((await post(report({ install: OTHER, days: [{ day: day(), counts: { "app.open": 1 }, user_day: userDay, user_month: userMonth }] }))).status).toBe(204);
+		const s = await stats(d1(db), day(), 7);
+		expect(s.summary.today).toBe(2);
+		expect(s.summary.todayUsers).toBe(1);
+		expect(s.summary.monthUsers).toBe(1);
+		expect(s.daily.at(-1)).toEqual({ day: day(), active: 2, users: 1, firstSeen: 2 });
 	});
 
 	it("checks and discards bounded count maps without maintaining feature identifiers", async () => {
@@ -89,7 +112,15 @@ describe("reports", () => {
 	});
 
 	it("retains historical rows when another date is reported", async () => {
-		db.prepare("INSERT INTO daily VALUES (?, ?, ?, ?, ?, ?, ?, 0)").run(INSTALL, day(2), "1.3.0", "darwin", "arm64", "en", '{"search":5}');
+		db.prepare("INSERT INTO daily (install_id, day, version, os, arch, locale, counts, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0)").run(
+			INSTALL,
+			day(2),
+			"1.3.0",
+			"darwin",
+			"arm64",
+			"en",
+			'{"search":5}',
+		);
 		expect((await post(report())).status).toBe(204);
 		expect(rows()).toEqual([
 			{ install_id: INSTALL, day: day(2), version: "1.3.0", counts: '{"search":5}' },
@@ -99,6 +130,8 @@ describe("reports", () => {
 
 	const bad: [string, unknown][] = [
 		["an install id that is not a random UUID", report({ install: "user@example.com" })],
+		["a malformed user_day hash", report({ days: [{ day: day(), counts: { "app.open": 1 }, user_day: "raw-user-id" }] })],
+		["a malformed user_month hash", report({ days: [{ day: day(), counts: { "app.open": 1 }, user_month: "XYZ" }] })],
 		["a name that could carry content", report({ days: [{ day: day(), counts: { "Movie.2026.mkv": 1 } }] })],
 		["a path as a name", report({ days: [{ day: day(), counts: { "route/files": 1 } }] })],
 		["an excessively long name", report({ days: [{ day: day(), counts: { ["n".repeat(50)]: 1 } }] })],

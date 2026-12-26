@@ -430,9 +430,19 @@
           <div class="note">Partial day; not comparable with yesterday</div>
         </div>
         <div class="card kpi">
+          <div class="label">Deduplicated DAU</div>
+          <div class="value" id="k-today-users">–</div>
+          <div class="note">Rotating daily user hash (signed-in)</div>
+        </div>
+        <div class="card kpi">
           <div class="label">Active yesterday</div>
           <div class="value" id="k-yesterday">–</div>
           <div class="note">Received reports only</div>
+        </div>
+        <div class="card kpi">
+          <div class="label">Monthly users (MTD)</div>
+          <div class="value" id="k-month-users">–</div>
+          <div class="note">Rotating monthly user hash</div>
         </div>
         <div class="card kpi">
           <div class="label">7-day active</div>
@@ -581,7 +591,9 @@
         $("meta").textContent =
           `${data.viewer ? data.viewer + " · " : ""}Updated ${new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })} · through ${data.today}`;
         $("k-today").textContent = fmt.format(s.today);
+        $("k-today-users").textContent = fmt.format(s.todayUsers ?? 0);
         $("k-yesterday").textContent = fmt.format(s.yesterday);
+        $("k-month-users").textContent = fmt.format(s.monthUsers ?? 0);
         $("k-active7").textContent = fmt.format(s.active7);
         $("k-active30").textContent = fmt.format(s.active30);
         $("k-first-seen-label").textContent = `First-seen IDs in last ${data.days} days`;
