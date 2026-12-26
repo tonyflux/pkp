@@ -10559,7 +10559,8 @@ export function loadTasks(changed = false, account = currentId.value): Promise<v
 
 /**
  * walkTasks is one pass over every page of an account's tasks. The first
- * load shows each page as it lands. A refresh keeps the rows on screen and
+ * load shows the first page immediately and reports progress on every page.
+ * A refresh keeps the rows on screen and
  * swaps in the new list once it is whole, so the list never shrinks to one
  * page and grows back. A page that fails keeps what was there; only the
  * account on screen says so in a toast. Returns the server's expires_in, 0
@@ -10569,11 +10570,12 @@ export function loadTasks(changed = false, account = currentId.value): Promise<v
  */
 async function walkTasks(account: string, walk: { stale: boolean }): Promise<number> {
   const list = cloudEntry(account);
-  const progressive = list.tasks.length === 0;
+  let published = list.tasks;
+  const progressive = !published.length;
+  const all: TaskSummary[] = [];
   list.loading = true;
   list.loaded = 0;
   try {
-    const all: TaskSummary[] = [];
     let token = "";
     let expiresIn = 0;
     do {
@@ -10583,15 +10585,25 @@ async function walkTasks(account: string, walk: { stale: boolean }): Promise<num
           ? await run(t("传输列表"), () => DriveService.Tasks(account, from))
           : await DriveService.Tasks(account, from).catch(() => undefined);
       // Removed meanwhile: its list is gone with it.
-      if (!page || transfers.cloud[account] !== list) return 0;
+      if (walk.stale || transfers.cloud[account] !== list) return 0;
+      if (list.tasks !== published) {
+        void loadTasks(true, account);
+        return 0;
+      }
+      if (!page) {
+        if (progressive && all.length > published.length) list.tasks = markRaw(all);
+        return 0;
+      }
       all.push(...(page.tasks ?? []));
       list.loaded = all.length;
-      if (progressive && !walk.stale) list.tasks = all.slice();
       expiresIn = page.expiresIn;
-      // A token that does not move would walk forever.
       token = page.nextPageToken === token ? "" : page.nextPageToken;
+      // Doubling bounds total copies and list redraw work to O(n).
+      if (progressive && token && all.length >= Math.max(1, published.length * 2)) {
+        list.tasks = published = markRaw(all.slice());
+      }
     } while (token);
-    if (!walk.stale) list.tasks = all;
+    list.tasks = markRaw(all);
     list.updatedAt = new Date().toISOString();
     return expiresIn;
   } finally {
