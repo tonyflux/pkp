@@ -1365,12 +1365,15 @@ export interface Entry {
 }
 
 /**
- * ExternalOpen is an OS request awaiting the Cloud Add confirmation UI.
+ * Folder windows use the same acknowledged queue as OS opens. Only IDs cross
+ * the window boundary; the main page resolves them against the live sender.
  */
 export interface ExternalOpen {
     "id": number;
     "kind": string;
     "value": string;
+    "windowId"?: number;
+    "parentId"?: string;
 }
 
 /**
@@ -2515,7 +2518,7 @@ export interface PlayerCommand {
  * PlayerSession is the playback session as the main window's page holds it.
  */
 export interface PlayerSession {
-    "playlist": Entry[] | null;
+    "playlist": PlayerTrack[] | null;
     "index": number;
 
     /**
@@ -2529,6 +2532,7 @@ export interface PlayerSession {
      */
     "owner": Account;
     "source": string;
+    "stopOnClose": boolean;
     "resumePrompt": PlaybackResumePrompt | null;
     "resumePromptInPlayer": boolean;
 }
@@ -2604,6 +2608,22 @@ export interface PlayerState {
      */
     "subtitleDelay": number;
     "audioDelay": number;
+}
+
+/**
+ * PlayerTrack is the subset used by the detached queue and its download action.
+ * File-only metadata and the full browser record stay in the main window.
+ */
+export interface PlayerTrack {
+    "id": string;
+    "account"?: string;
+    "parentId": string;
+    "name": string;
+    "category": string;
+    "size": number;
+    "folder": boolean;
+    "thumbnail"?: string;
+    "duration": number;
 }
 
 /**
@@ -2710,6 +2730,7 @@ export interface ProxyTestResult {
 export interface QRSignInRequest {
     "account": string;
     "label": string;
+    "keepCurrent"?: boolean;
 }
 
 /**
@@ -3085,6 +3106,33 @@ export interface ShareSummary {
     "passCode": string;
 }
 
+export interface ShortcutItem {
+    "account": string;
+    "id": string;
+}
+
+export interface ShortcutProgress {
+    "id": number;
+    "done": number;
+}
+
+export interface ShortcutReport {
+    "created": number;
+    "processed": number;
+    "stopped": string;
+    "cancelled": boolean;
+    "filename": string;
+    "failedIndex": number;
+    "error": string;
+}
+
+export interface ShortcutTarget {
+    "account": string;
+    "entry": Entry;
+    "confirm": boolean;
+    "remember"?: string;
+}
+
 /**
  * SignInRequest is one sign-in form: the first account on the sign-in page,
  * another one from add account, or an account whose session ended, from
@@ -3109,6 +3157,11 @@ export interface SignInRequest {
      * changes nothing.
      */
     "account": string;
+
+    /**
+     * A shortcut can renew its owner without moving the main browser.
+     */
+    "keepCurrent"?: boolean;
 
     /**
      * Remember is remember account password: keep the account's password on this
@@ -3142,7 +3195,7 @@ export interface SignInResult {
     "message": string;
 
     /**
-     * Status is the account on screen afterwards: the one signed in.
+     * Status describes the browser; Account is the session just authenticated.
      */
     "status": DriveStatus;
     "account": Account;

@@ -18,8 +18,9 @@ import (
 
 // QRSignInRequest adds an account, or restores exactly Account when it is set.
 type QRSignInRequest struct {
-	Account string `json:"account"`
-	Label   string `json:"label"`
+	Account     string `json:"account"`
+	Label       string `json:"label"`
+	KeepCurrent bool   `json:"keepCurrent,omitempty"`
 }
 
 // QRSignInState exposes presentation data, never device codes or credentials.
@@ -34,19 +35,20 @@ type QRSignInState struct {
 }
 
 type qrSignInSession struct {
-	mu       sync.Mutex
-	ctx      context.Context
-	trial    *drive.TokenManager
-	target   *accountSession
-	label    string
-	code     string
-	deadline time.Time
-	nextPoll time.Time
-	scanned  bool
-	state    QRSignInState
+	mu          sync.Mutex
+	ctx         context.Context
+	trial       *drive.TokenManager
+	target      *accountSession
+	keepCurrent bool
+	label       string
+	code        string
+	deadline    time.Time
+	nextPoll    time.Time
+	scanned     bool
+	state       QRSignInState
 }
 
-func signInID() string {
+func randomLocalID() string {
 	var id [16]byte
 	_, _ = rand.Read(id[:])
 	return hex.EncodeToString(id[:])
@@ -69,15 +71,15 @@ func (d *DriveService) BeginQRSignIn(req QRSignInRequest) (QRSignInState, error)
 			return QRSignInState{}, errNoSuchAccount
 		}
 	}
-	deviceID := signInID()
+	deviceID := randomLocalID()
 	if target != nil && target.record().DeviceID != "" {
 		deviceID = target.record().DeviceID
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	q := &qrSignInSession{
-		ctx: ctx, target: target, label: label,
+		ctx: ctx, target: target, label: label, keepCurrent: req.KeepCurrent,
 		trial: drive.NewTokenManager(drive.TokenManagerConfig{AuthBaseURL: d.opts.AuthBaseURL, Profile: drive.WebProfile(), DeviceID: deviceID}),
-		state: QRSignInState{ID: signInID(), State: "waiting"},
+		state: QRSignInState{ID: randomLocalID(), State: "waiting"},
 	}
 	a := &signInAttempt{cancel: cancel, qr: q}
 	q.mu.Lock()
@@ -175,7 +177,7 @@ func (d *DriveService) PollQRSignIn(id string) (QRSignInState, error) {
 	case "complete":
 		// No password is supplied or forgotten by a QR sign-in. A matching
 		// account retains its login name and existing keychain preferences.
-		res, commitErr := d.finishSignIn(q.trial, result.Token, "", "", q.label, q.target, a, nil)
+		res, commitErr := d.finishSignIn(q.trial, result.Token, "", "", q.label, q.target, a, nil, q.keepCurrent)
 		q.code, q.state.URL = "", ""
 		if commitErr != nil {
 			d.log.Error("drive: QR sign-in commit failed", "error", commitErr)
@@ -222,7 +224,7 @@ func (d *DriveService) endQRSignIn(a *signInAttempt) {
 // commitQRSignIn holds signInCommitMu through preparation and publication.
 // Write the proposed account list before credentials; a failed credential write
 // restores only that list, never a stale token snapshot over a concurrent refresh.
-func (d *DriveService) commitQRSignIn(existing *accountSession, trial *drive.TokenManager, tok drive.Token, login, password, label string) (*accountSession, error) {
+func (d *DriveService) commitQRSignIn(existing *accountSession, trial *drive.TokenManager, tok drive.Token, login, password, label string, keepCurrent bool) (*accountSession, error) {
 	s := existing
 	if s == nil {
 		key := d.newKey(trial.DeviceID())
@@ -257,6 +259,9 @@ func (d *DriveService) commitQRSignIn(existing *accountSession, trial *drive.Tok
 		}
 		d.mu.RLock()
 		file := accountsFile{Version: accountsVersion, Current: s.key, Accounts: make([]accountRecord, 0, len(d.accounts)+1)}
+		if keepCurrent && d.current != nil {
+			file.Current = d.current.key
+		}
 		for _, account := range d.accounts {
 			if account == s {
 				file.Accounts = append(file.Accounts, proposed)
@@ -304,7 +309,9 @@ func (d *DriveService) commitQRSignIn(existing *accountSession, trial *drive.Tok
 		if existing == nil {
 			d.accounts = append(d.accounts, s)
 		}
-		d.current = s
+		if !keepCurrent {
+			d.selectAccountLocked(s)
+		}
 		d.mu.Unlock()
 		return nil
 	}()

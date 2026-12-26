@@ -18,8 +18,8 @@ import * as $models from "./models.js";
 /**
  * Ack removes only the request safely staged by the page, never a newer arrival.
  */
-export function Ack(id: number): $CancellablePromise<void> {
-    return $Call.ByID(4154450343, id);
+export function Ack(id: number, contentOpened: boolean): $CancellablePromise<void> {
+    return $Call.ByID(4154450343, id, contentOpened);
 }
 
 /**
@@ -28,6 +28,13 @@ export function Ack(id: number): $CancellablePromise<void> {
  */
 export function ClipboardShare(): $CancellablePromise<string> {
     return $Call.ByID(1588817503);
+}
+
+/**
+ * OpenFolderFile routes playback through the existing session, not a second player.
+ */
+export function OpenFolderFile(parent: string, id: string): $CancellablePromise<void> {
+    return $Call.ByID(374414012, parent, id);
 }
 
 /**

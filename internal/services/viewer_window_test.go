@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"testing/synctest"
 
 	"github.com/tonyflux/pkp/internal/drive"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -49,8 +50,38 @@ func TestViewerKeepsOpeningAccountAndNeverFallsBackAfterClose(t *testing.T) {
 	}
 }
 
+func TestViewerWindowMount(t *testing.T) {
+	for _, scenario := range []string{"ready", "failed", "closed", "expired", "locked", "timeout"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &DriveService{}
+				w := application.NewWindow(application.WebviewWindowOptions{Name: "viewer-test"})
+				ready := beginWindow(w)
+				d.ContentReady(previewTestContext(application.NewWindow(application.WebviewWindowOptions{})), true)
+				switch scenario {
+				case "timeout":
+				case "expired":
+					stop := make(chan struct{})
+					close(stop)
+					d.appDone = stop
+				case "closed":
+					finishWindow(w, false)
+					d.ContentReady(previewTestContext(w), true)
+				default:
+					d.appLock = &AppLockService{locked: scenario == "locked"}
+					d.menu = &MenuBarService{lock: d.appLock}
+					d.ContentReady(previewTestContext(w), scenario != "failed")
+				}
+				if awaitWindow(w, ready, d.appDone) != (scenario == "ready") {
+					t.Fatal("wrong window acknowledgement")
+				}
+			})
+		})
+	}
+}
+
 func TestViewerCloseInsideNativeCreation(t *testing.T) {
-	for _, scenario := range []string{"live", "expire", "user close", "shutdown"} {
+	for _, scenario := range []string{"live", "expire", "user close", "shutdown", "lock"} {
 		t.Run(scenario, func(t *testing.T) {
 			s := &accountSession{key: "a"}
 			d := &DriveService{current: s, accounts: []*accountSession{s}, player: &PlayerService{}}
@@ -74,6 +105,10 @@ func TestViewerCloseInsideNativeCreation(t *testing.T) {
 					if !d.viewerClosing(w.ID()) || !d.viewerClosing(w.ID()) {
 						t.Fatal("native close not cancelled while Run was active")
 					}
+				case "lock":
+					d.appLock = &AppLockService{locked: true}
+					d.menu = &MenuBarService{lock: d.appLock}
+					return
 				case "shutdown":
 					d.stopping.Store(true)
 					return

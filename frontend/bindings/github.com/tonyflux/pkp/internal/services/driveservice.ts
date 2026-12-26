@@ -22,6 +22,9 @@ import * as drive$0 from "../drive/models.js";
 import * as foldersync$0 from "../foldersync/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as index$0 from "../index/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as application$0 from "../../../../wailsapp/wails/v3/pkg/application/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -355,6 +358,14 @@ export function CancelShares(shareIDs: string[] | null): $CancellablePromise<voi
 }
 
 /**
+ * A stop may cross the bridge before its export. Reject older requests even
+ * after this one has finished; keep only the latest page/sequence number.
+ */
+export function CancelShortcutExport(id: number): $CancellablePromise<void> {
+    return $Call.ByID(1058835759, id);
+}
+
+/**
  * CancelSignIn calls off the sign-in in flight: the form was closed. A
  * sign-in the server accepts after this is not kept, so a late answer never
  * changes the account on screen.
@@ -408,6 +419,13 @@ export function ConnectedApps(): $CancellablePromise<$models.ConnectedApp[] | nu
  */
 export function Connectivity(): $CancellablePromise<$models.ConnectivityResult> {
     return $Call.ByID(2133629234);
+}
+
+/**
+ * ContentReady acknowledges the mounted viewer or the synchronized player.
+ */
+export function ContentReady(ok: boolean): $CancellablePromise<void> {
+    return $Call.ByID(3755110553, ok);
 }
 
 /**
@@ -500,6 +518,14 @@ export function Downloads(): $CancellablePromise<$models.DownloadTask[] | null> 
  */
 export function EmptyTrash(account: string): $CancellablePromise<$models.RemoveReport> {
     return $Call.ByID(716524516, account);
+}
+
+/**
+ * ExportShortcuts processes the original selection in order, with one deadline
+ * for the batch as well as the shorter deadline for each metadata walk.
+ */
+export function ExportShortcuts(batchID: number, items: $models.ShortcutItem[] | null, directory: string): $CancellablePromise<$models.ShortcutReport> {
+    return $Call.ByID(4247430534, batchID, items, directory);
 }
 
 /**
@@ -741,10 +767,11 @@ export function OpenDownload(account: string, id: string): $CancellablePromise<v
 }
 
 /**
- * OpenViewerWindow creates a detached viewer from the current file snapshot.
+ * OpenViewerWindow keeps the source account even if the main page changes
+ * before the native window is created. A detached caller cannot change owners.
  */
-export function OpenViewerWindow(state: $models.ViewerWindowState): $CancellablePromise<void> {
-    return $Call.ByID(2001815851, state);
+export function OpenViewerWindow(account: string, state: $models.ViewerWindowState): $CancellablePromise<void> {
+    return $Call.ByID(2001815851, account, state);
 }
 
 /**
@@ -830,6 +857,13 @@ export function PlayFileAtSpeed(account: string, fileID: string, speed: number):
  */
 export function PlayHistoryPage(account: string, pageToken: string): $CancellablePromise<$models.PlayHistoryPage> {
     return $Call.ByID(3374326718, account, pageToken);
+}
+
+/**
+ * PlayShortcut uses the actual PLAY response as the final identity check.
+ */
+export function PlayShortcut(account: string, id: string, parent: string, category: string, position: number, speed: number): $CancellablePromise<string> {
+    return $Call.ByID(460736929, account, id, parent, category, position, speed);
 }
 
 /**
@@ -980,6 +1014,13 @@ export function RelevantRecentIDs(account: string, ids: string[] | null, categor
 }
 
 /**
+ * RememberShortcut revalidates a legacy shortcut the user explicitly chose as the original.
+ */
+export function RememberShortcut(path: string, approval: string): $CancellablePromise<$models.ShortcutTarget> {
+    return $Call.ByID(2389716252, path, approval);
+}
+
+/**
  * RemoveAccount signs an account out of this computer and forgets it: its
  * stored session, remembered password, upload and download records, play
  * record and index. Its transfers stop and unfinished downloads are deleted;
@@ -1087,6 +1128,14 @@ export function RenewWebDAVPassword(username: string, password: string): $Cancel
  */
 export function RequestSync(account: string): $CancellablePromise<void> {
     return $Call.ByID(3903350585, account);
+}
+
+/**
+ * ResolveShortcut rechecks the live cloud object on every open. An empty entry
+ * with an account asks the UI to restore just that account, then resolve again.
+ */
+export function ResolveShortcut(path: string): $CancellablePromise<$models.ShortcutTarget> {
+    return $Call.ByID(3297232545, path);
 }
 
 /**
@@ -1473,6 +1522,29 @@ export function SetWebDAVEnabled(enabled: boolean): $CancellablePromise<void> {
  */
 export function ShareRestoreStatus(account: string, taskID: string): $CancellablePromise<$models.ShareRestoreResult> {
     return $Call.ByID(3943985972, account, taskID);
+}
+
+/**
+ * ShortcutChild checks ancestry and parent again when opening a file.
+ */
+export function ShortcutChild(windowID: number, parent: string, id: string): $CancellablePromise<$models.ShortcutTarget> {
+    return $Call.ByID(3798547387, windowID, parent, id);
+}
+
+/**
+ * ShortcutChildren reads one live metadata page. A nested folder may have
+ * moved out of the shortcut since the previous visit, including on Back.
+ */
+export function ShortcutChildren(req: $models.ListRequest): $CancellablePromise<$models.ListPage> {
+    return $Call.ByID(3646039148, req);
+}
+
+/**
+ * ShortcutPlaylist runs only after playback starts. A new account can play
+ * before its first index walk; in that case page just this folder, cancellably.
+ */
+export function ShortcutPlaylist(account: string, parent: string, category: string): $CancellablePromise<index$0.PlaylistItem[] | null> {
+    return $Call.ByID(3169666373, account, parent, category);
 }
 
 /**

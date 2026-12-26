@@ -15,10 +15,10 @@ import (
 
 type menuWindowRecorder struct {
 	application.Window
-	calls                 []string
-	wakes                 int
-	withdrawn             []uint
-	minimised, fullscreen bool
+	calls                          []string
+	wakes                          int
+	withdrawn                      []uint
+	minimised, fullscreen, focused bool
 }
 
 func (w *menuWindowRecorder) ID() uint { return 1 }
@@ -28,6 +28,7 @@ func (w *menuWindowRecorder) PositionWindow(application.Window, int) error {
 	return nil
 }
 func (w *menuWindowRecorder) NativeWindow() unsafe.Pointer { return nil }
+func (w *menuWindowRecorder) IsFocused() bool              { return w.focused }
 func (w *menuWindowRecorder) IsMinimised() bool            { return w.minimised }
 func (w *menuWindowRecorder) IsFullscreen() bool           { return w.fullscreen }
 func (w *menuWindowRecorder) UnFullscreen()                { w.calls = append(w.calls, "leave fullscreen") }
@@ -53,6 +54,163 @@ func (w *menuWindowRecorder) expect(t *testing.T, want ...string) {
 		t.Fatalf("window operations = %v, want %v", w.calls, want)
 	}
 	w.calls = nil
+}
+
+func TestMenuBarShortcutLaunch(t *testing.T) {
+	for _, scenario := range []string{"argv", "finder", "background", "visible", "explicit", "mixed", "locked", "signed-out"} {
+		t.Run(scenario, func(t *testing.T) {
+			d := &DriveService{current: &accountSession{key: "owner"}}
+			m := NewMenuBarService(d, nil, nil)
+			d.menu = m
+			main := &menuWindowRecorder{}
+			m.main, m.dispatch = main, func(fn func()) { fn() }
+			m.trayHost.Store(true)
+			m.MainPageLoading(1)
+			s := NewExternalOpenService()
+			dir := t.TempDir()
+			switch scenario {
+			case "locked":
+				m.lock = &AppLockService{locked: true}
+				d.appLock = m.lock
+			case "signed-out":
+				d.current = nil
+			case "explicit":
+				m.Open("files", "", "")
+			case "mixed":
+				s.OpenURL(externalTestMagnet)
+			case "visible", "background":
+				m.MainWindowReady(1)
+				main.expect(t, "show")
+				if scenario == "background" {
+					m.closeMain()
+					main.expect(t, "hide")
+				}
+			}
+			if scenario == "argv" || scenario == "mixed" {
+				s.OpenArgs([]string{"pkp", "doc.pkp"}, dir)
+			}
+			s.start(m, m.openExternal)
+			if len(s.Pending()) == 0 {
+				s.OpenFile("doc.pkp", dir)
+			}
+			if scenario == "visible" || scenario == "background" {
+				if main.wakes != 1 {
+					t.Fatal("initial workspace was not requested on a normal launch")
+				}
+			}
+			// Even a fast viewer acknowledgement must not re-enable the initial show.
+			main.expect(t)
+			s.Ack(s.Pending()[0].ID, true)
+			m.MainWindowReady(1)
+			switch scenario {
+			case "locked", "signed-out", "mixed", "explicit":
+				main.expect(t, "show", "focus")
+				return
+			case "visible":
+				main.expect(t, "hide")
+				m.MainPageLoading(2)
+				s.OpenFile("another.pkp", dir)
+				m.MainWindowReady(2)
+				main.expect(t)
+				return
+			}
+			m.MainPageLoading(2)
+			m.MainWindowReady(2)
+			main.expect(t)
+			if scenario != "background" && main.wakes != 0 {
+				t.Fatal("hidden shortcut loaded the workspace")
+			}
+			m.Open("app", "", "")
+			main.expect(t, "show", "focus")
+		})
+	}
+}
+
+func TestMenuBarShortcutClosedBeforeAck(t *testing.T) {
+	d := &DriveService{current: &accountSession{key: "a"}}
+	m := NewMenuBarService(d, nil, nil)
+	main := &menuWindowRecorder{}
+	m.main, m.dispatch = main, func(fn func()) { fn() }
+	m.MainPageLoading(1)
+	s := NewExternalOpenService()
+	s.OpenArgs([]string{"pkp", "movie.pkp"}, t.TempDir())
+	s.start(m, m.openExternal)
+	m.MainWindowReady(1)
+	s.Ack(s.Pending()[0].ID, false)
+	main.expect(t)
+	if m.quitting.Load() || !m.hidden.Load() {
+		t.Fatal("closing a shortcut should leave PKP running in the background")
+	}
+	m.Open("app", "", "")
+	main.expect(t, "show", "focus")
+}
+
+func TestMenuBarShortcutWithoutTray(t *testing.T) {
+	d := &DriveService{current: &accountSession{key: "a"}}
+	p := &PlayerService{}
+	m := NewMenuBarService(d, p, nil)
+	main := &menuWindowRecorder{}
+	m.main, m.dispatch = main, func(fn func()) { fn() }
+	m.MainPageLoading(1)
+	s := NewExternalOpenService()
+	s.OpenArgs([]string{"pkp", "folder.pkp"}, t.TempDir())
+	s.start(m, m.openExternal)
+	m.MainWindowReady(1)
+	m.restoreWithoutTray()
+	main.expect(t)
+	w := application.NewWindow(application.WebviewWindowOptions{Name: "viewer-test"})
+	d.registerViewer(viewerWindow{window: w, account: d.current})
+	s.Ack(s.Pending()[0].ID, true)
+	m.restoreWithoutTray()
+	main.expect(t)
+	p.popout = application.NewWindow(application.WebviewWindowOptions{Name: "player"})
+	d.viewerClosing(w.ID())
+	m.restoreWithoutTray()
+	main.expect(t)
+	p.popout = nil
+	m.restoreWithoutTray()
+	m.restoreWithoutTray()
+	main.expect(t, "show", "focus")
+}
+
+func TestMenuBarShortcutKeepsLaterWindowIntent(t *testing.T) {
+	d := &DriveService{current: &accountSession{key: "owner"}}
+	m := NewMenuBarService(d, nil, nil)
+	main := &menuWindowRecorder{}
+	m.main, m.dispatch = main, func(fn func()) { fn() }
+	m.trayHost.Store(true)
+	m.MainPageLoading(1)
+	m.MainWindowReady(1)
+	main.expect(t, "show")
+	s := NewExternalOpenService()
+	s.start(m, m.openExternal)
+	dir := t.TempDir()
+	for _, action := range []string{"failed", "child", "minimised", "fullscreen", "refocused", "reopened", "success"} {
+		main.minimised, main.fullscreen, main.focused = action == "minimised", action == "fullscreen", action == "refocused"
+		if action == "child" {
+			s.enqueue(ExternalOpen{Kind: "shortcut", WindowID: 3, Value: "file"})
+		} else {
+			s.OpenFile("doc.pkp", dir)
+		}
+		if action == "reopened" {
+			m.Open("app", "", "")
+			main.expect(t, "show", "focus")
+			ctx := previewTestContext(main)
+			if err := m.FinishOpen(ctx, m.NextOpen(ctx, 1).ID, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		id := s.Pending()[0].ID
+		s.Ack(id, action != "failed")
+		s.Ack(id, true)
+		if action == "success" {
+			main.expect(t, "hide")
+		} else {
+			main.expect(t)
+		}
+	}
+	m.Open("app", "", "")
+	main.expect(t, "show", "focus")
 }
 
 func TestMenuBarColdLaunchBeforeAttach(t *testing.T) {
@@ -118,6 +276,7 @@ func TestMenuBarPendingActionsAndQuit(t *testing.T) {
 	m.main, m.panel, m.tray = main, panel, panel
 	m.MainPageLoading(1)
 	m.MainWindowReady(1)
+	initialWakes := main.wakes
 	m.toggle()
 	m.Dismiss()
 	m.panelWindowReady()
@@ -137,7 +296,7 @@ func TestMenuBarPendingActionsAndQuit(t *testing.T) {
 	flush()
 	panel.expect(t)
 	main.expect(t)
-	if main.wakes != 0 || m.NextOpen(previewTestContext(main), 1) != nil {
+	if main.wakes != initialWakes || m.NextOpen(previewTestContext(main), 1) != nil {
 		t.Fatal("navigation during shutdown")
 	}
 }

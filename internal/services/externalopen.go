@@ -1,10 +1,12 @@
 package services
 
 import (
+	"context"
 	"encoding/hex"
 	"net/url"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -21,11 +23,16 @@ import (
 // stay behind the same App Lock gate as the other private service calls.
 const EventExternalOpen = "external:open"
 
-// ExternalOpen is an OS request awaiting the Cloud Add confirmation UI.
+// Folder windows use the same acknowledged queue as OS opens. Only IDs cross
+// the window boundary; the main page resolves them against the live sender.
 type ExternalOpen struct {
-	ID    uint   `json:"id"`
-	Kind  string `json:"kind"`
-	Value string `json:"value"`
+	ID       uint   `json:"id"`
+	Kind     string `json:"kind"`
+	Value    string `json:"value"`
+	WindowID uint   `json:"windowId,omitempty"`
+	ParentID string `json:"parentId,omitempty"`
+
+	mainIntent uint
 }
 
 // ExternalOpenService retains requests until the page has safely staged them.
@@ -34,7 +41,8 @@ type ExternalOpenService struct {
 	mu        sync.Mutex
 	nextID    uint
 	pending   []ExternalOpen
-	notify    func()
+	menu      *MenuBarService
+	notify    func(shortcut bool)
 	clipboard func() (string, bool)
 }
 
@@ -57,21 +65,26 @@ func (s *ExternalOpenService) Attach(app *application.App, menu *MenuBarService,
 			s.OpenFile(e.Context().Filename(), workingDir)
 		})
 	}
-	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		s.start(func() {
-			menu.Open("app", "", "")
+	// Hooks run before the startup listener that starts the main webview.
+	app.Event.RegisterApplicationEventHook(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		s.start(menu, func(shortcut bool) {
+			menu.openExternal(shortcut)
 			app.Event.Emit(EventExternalOpen)
 		})
 	})
 }
 
-func (s *ExternalOpenService) start(notify func()) {
+func (s *ExternalOpenService) start(menu *MenuBarService, notify func(bool)) {
 	s.mu.Lock()
-	s.notify = notify
+	s.menu, s.notify = menu, notify
 	pending := len(s.pending) != 0
+	if menu != nil {
+		menu.opening.Store(pending)
+	}
+	direct := !slices.ContainsFunc(s.pending, func(p ExternalOpen) bool { return p.Kind != "shortcut" })
 	s.mu.Unlock()
 	if pending {
-		notify()
+		notify(direct)
 	}
 }
 
@@ -83,15 +96,30 @@ func (s *ExternalOpenService) Pending() []ExternalOpen {
 }
 
 // Ack removes only the request safely staged by the page, never a newer arrival.
-func (s *ExternalOpenService) Ack(id uint) {
+func (s *ExternalOpenService) Ack(id uint, contentOpened bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var intent uint
 	for i, item := range s.pending {
 		if item.ID == id {
-			copy(s.pending[i:], s.pending[i+1:])
-			s.pending[len(s.pending)-1] = ExternalOpen{}
-			s.pending = s.pending[:len(s.pending)-1]
-			return
+			intent = item.mainIntent
+			s.pending = slices.Delete(s.pending, i, i+1)
+			break
+		}
+	}
+	menu := s.menu
+	if menu != nil {
+		menu.opening.Store(len(s.pending) != 0)
+	}
+	hide := contentOpened && intent != 0 && !slices.ContainsFunc(s.pending, func(p ExternalOpen) bool { return p.Kind != "shortcut" })
+	s.mu.Unlock()
+	if menu != nil {
+		if hide {
+			menu.shortcutOpened(intent)
+		}
+		// A cold shortcut can be closed before Ack. It never hid a visible
+		// workspace, so there is nothing to restore even without a tray.
+		if intent != 0 {
+			menu.recoverUnhosted()
 		}
 	}
 }
@@ -109,21 +137,54 @@ func (s *ExternalOpenService) ClipboardShare() string {
 	return externalShareURL(strings.TrimSpace(text))
 }
 
-// OpenURL accepts magnets, PikPak share URLs and explicit pkp://share wrappers.
+// OpenURL accepts magnets, PikPak share URLs, explicit pkp://share wrappers,
+// and pkp://activate?code=... license activation links.
 //
 //wails:ignore
 func (s *ExternalOpenService) OpenURL(value string) bool {
 	if externalMagnet(value) {
 		value = "magnet:" + value[len("magnet:"):]
-		s.enqueue("magnet", value)
+		s.enqueue(ExternalOpen{Kind: "magnet", Value: value})
+		return true
+	}
+	if code := externalActivateCode(value); code != "" {
+		s.enqueue(ExternalOpen{Kind: "activate", Value: code})
 		return true
 	}
 	canonical := externalShareURL(value)
 	if canonical == "" {
 		return false
 	}
-	s.enqueue("share", canonical)
+	s.enqueue(ExternalOpen{Kind: "share", Value: canonical})
 	return true
+}
+
+func externalActivateCode(value string) string {
+	if !externalText(value) || len(value) > 512 {
+		return ""
+	}
+	if !strings.HasPrefix(strings.ToLower(value), "pkp:") {
+		return ""
+	}
+	u, err := url.Parse(value)
+	if err != nil || !strings.EqualFold(u.Scheme, "pkp") || u.Host != "activate" || u.User != nil || u.Opaque != "" || u.Path != "" || u.Fragment != "" || strings.Contains(value, "#") {
+		return ""
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(query) != 1 || len(query["code"]) != 1 {
+		return ""
+	}
+	code := query.Get("code")
+	if len(code) < 8 || len(code) > 128 {
+		return ""
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if !(('0' <= c && c <= '9') || ('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z') || c == '-' || c == '_') {
+			return ""
+		}
+	}
+	return code
 }
 
 func externalShareURL(value string) string {
@@ -149,15 +210,19 @@ func externalShareURL(value string) string {
 }
 
 // OpenFile accepts filesystem input from the OS, not a browser URL callback.
-// Content validation belongs to ReadTorrent after the owner opens Cloud Add.
+// Do not read either kind of file until the page passes App Lock.
 //
 //wails:ignore
 func (s *ExternalOpenService) OpenFile(value, workingDir string) bool {
-	path := externalTorrentPath(value, workingDir)
+	path := externalFilePath(value, workingDir)
 	if path == "" {
 		return false
 	}
-	s.enqueue("torrent", path)
+	if shortcutSuffix(filepath.Ext(path)) {
+		s.enqueue(ExternalOpen{Kind: "shortcut", Value: path})
+	} else {
+		s.enqueue(ExternalOpen{Kind: "torrent", Value: path})
+	}
 	return true
 }
 
@@ -166,6 +231,12 @@ func (s *ExternalOpenService) OpenFile(value, workingDir string) bool {
 //
 //wails:ignore
 func (s *ExternalOpenService) OpenArgs(args []string, workingDir string) {
+	if runtime.GOOS == "windows" && len(args) == 2 && strings.HasPrefix(args[1], shortcutArg) {
+		if validShortcutKey(args[1][len(shortcutArg):]) {
+			s.enqueue(ExternalOpen{Kind: "shortcut", Value: args[1]})
+		}
+		return
+	}
 	for i, value := range args {
 		if i != 0 && !s.OpenURL(value) {
 			s.OpenFile(value, workingDir)
@@ -173,37 +244,49 @@ func (s *ExternalOpenService) OpenArgs(args []string, workingDir string) {
 	}
 }
 
-func (s *ExternalOpenService) enqueue(kind, value string) {
+// OpenFolderFile routes playback through the existing session, not a second player.
+func (s *ExternalOpenService) OpenFolderFile(ctx context.Context, parent, id string) error {
+	w := callerWindow(ctx)
+	if w == nil || !strings.HasPrefix(w.Name(), "viewer-") || !drive.ValidShareID(parent) || !drive.ValidShareID(id) {
+		return errShortcutInvalid
+	}
+	s.enqueue(ExternalOpen{Kind: "shortcut", Value: id, WindowID: w.ID(), ParentID: parent})
+	return nil
+}
+
+func (s *ExternalOpenService) enqueue(item ExternalOpen) {
 	s.mu.Lock()
-	for _, item := range s.pending {
-		if item.Kind == kind && item.Value == value {
-			notify := s.notify
-			s.mu.Unlock()
-			if notify != nil {
-				notify()
-			}
-			return
+	if !slices.ContainsFunc(s.pending, func(p ExternalOpen) bool {
+		p.ID, p.mainIntent = 0, 0
+		return p == item
+	}) {
+		// Only desktop opens may put away the main window, never a file
+		// selected inside an existing folder window.
+		if item.Kind == "shortcut" && item.WindowID == 0 && s.menu != nil {
+			s.menu.mu.Lock()
+			item.mainIntent = s.menu.mainIntent
+			s.menu.mu.Unlock()
+		}
+		s.nextID++
+		item.ID = s.nextID
+		s.pending = append(s.pending, item)
+		if s.menu != nil {
+			s.menu.opening.Store(true)
 		}
 	}
-	s.nextID++
-	s.pending = append(s.pending, ExternalOpen{ID: s.nextID, Kind: kind, Value: value})
 	notify := s.notify
 	s.mu.Unlock()
 	if notify != nil {
-		notify()
+		notify(item.Kind == "shortcut")
 	}
 }
 
+func externalControl(r rune) bool {
+	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+}
+
 func externalText(value string) bool {
-	if value == "" || !utf8.ValidString(value) {
-		return false
-	}
-	for _, r := range value {
-		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
-			return false
-		}
-	}
-	return true
+	return value != "" && utf8.ValidString(value) && !strings.ContainsFunc(value, externalControl)
 }
 
 func externalMagnet(value string) bool {
@@ -247,7 +330,7 @@ func externalMagnet(value string) bool {
 	return false
 }
 
-func externalTorrentPath(value, workingDir string) string {
+func externalFilePath(value, workingDir string) string {
 	if !externalText(value) {
 		return ""
 	}
@@ -271,14 +354,22 @@ func externalTorrentPath(value, workingDir string) string {
 			}
 		}
 	}
-	if !externalText(value) || !strings.EqualFold(filepath.Ext(value), ".torrent") {
+	ext := filepath.Ext(value)
+	shortcut := strings.EqualFold(ext, ".pkp") || runtime.GOOS == "windows" && strings.EqualFold(ext, ".lnk")
+	if !externalText(value) || (!strings.EqualFold(ext, ".torrent") && !shortcut) {
 		return ""
 	}
-	if !filepath.IsAbs(value) {
-		if filepath.VolumeName(value) != "" {
+	// Reject traversal before Join can erase it. A relative launch also
+	// inherits the volume and ancestors of the caller's working directory.
+	if shortcut {
+		path := filepath.ToSlash(value)
+		if len(filepath.VolumeName(value)) > 2 || strings.HasPrefix(path, "//") || strings.Contains("/"+path, "/../") ||
+			!filepath.IsAbs(value) && shortcutPath(workingDir) == "" {
 			return ""
 		}
-		if !filepath.IsAbs(workingDir) {
+	}
+	if !filepath.IsAbs(value) {
+		if filepath.VolumeName(value) != "" || !filepath.IsAbs(workingDir) {
 			return ""
 		}
 		value = filepath.Join(workingDir, value)

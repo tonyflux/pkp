@@ -284,6 +284,7 @@ type DriveService struct {
 	stopping atomic.Bool
 
 	menu           *MenuBarService
+	appLock        *AppLockService
 	viewerMu       sync.Mutex
 	viewerWindows  map[uint]viewerWindow
 	viewerDispatch func(func())
@@ -292,9 +293,11 @@ type DriveService struct {
 
 	// mu guards accounts and current. A session's own fields are under its
 	// own lock, taken after this one.
-	mu       sync.RWMutex
-	accounts []*accountSession
-	current  *accountSession
+	mu             sync.RWMutex
+	accounts       []*accountSession
+	current        *accountSession
+	shortcutID     uint64 // high-water mark, including stops received before submission
+	shortcutCancel context.CancelCauseFunc
 	// idxMu serialises index swaps. Closing an index waits for its walk,
 	// which may be mid-request, so the swap cannot run under mu.
 	idxMu sync.Mutex
@@ -489,6 +492,7 @@ func (d *DriveService) telemetryUserID() string {
 // ServiceStartup restores every stored session.
 func (d *DriveService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	d.appDone = ctx.Done()
+	context.AfterFunc(ctx, func() { d.stopShortcuts(context.Canceled) })
 	// Library users have no application event loop; explicit tests remain available.
 	if application.Get() != nil {
 		d.viewerDispatch = application.InvokeAsync
@@ -558,6 +562,7 @@ func (d *DriveService) shuttingDown() bool {
 // position it records.
 func (d *DriveService) ServiceShutdown() error {
 	d.stopping.Store(true)
+	d.stopShortcuts(context.Canceled)
 	d.closeMCP()
 	d.CancelSignIn()
 	// LAN preparation shares the account queues; revoke readers and settle it
@@ -1111,27 +1116,27 @@ func (d *DriveService) indexErr(err error) {
 // carries on in the account it was started in: the next video of a session
 // that keeps playing across a switch is still that account's.
 func (d *DriveService) PlayFile(account, fileID string) (string, error) {
-	return d.play(account, fileID, 0, nil)
+	return d.play(account, fileID, 0, nil, nil)
 }
 
 // ResumeFile is PlayFile starting at position seconds: Continue Watching picks a
 // video up where it was left.
 func (d *DriveService) ResumeFile(account, fileID string, position float64) (string, error) {
-	return d.play(account, fileID, max(position, 0), nil)
+	return d.play(account, fileID, max(position, 0), nil, nil)
 }
 
 // PlayFileAtSpeed opens a file at speed without changing the outgoing file's
 // speed while its links are being resolved.
 func (d *DriveService) PlayFileAtSpeed(account, fileID string, speed float64) (string, error) {
-	return d.play(account, fileID, 0, &speed)
+	return d.play(account, fileID, 0, &speed, nil)
 }
 
 // ResumeFileAtSpeed opens a file at position and speed.
 func (d *DriveService) ResumeFileAtSpeed(account, fileID string, position, speed float64) (string, error) {
-	return d.play(account, fileID, max(position, 0), &speed)
+	return d.play(account, fileID, max(position, 0), &speed, nil)
 }
 
-func (d *DriveService) play(account, fileID string, start float64, speed *float64) (string, error) {
+func (d *DriveService) play(account, fileID string, start float64, speed *float64, shortcut *Entry) (string, error) {
 	if speed != nil && !(*speed > 0) {
 		return "", i18n.New("播放速度必须大于 0")
 	}
@@ -1148,7 +1153,12 @@ func (d *DriveService) play(account, fileID string, start float64, speed *float6
 	// The link lookup is the first of the two waits a click incurs; the UI
 	// gets its loading state from the player for both.
 	d.player.setLoading(true)
+	epoch := s.sessionEpoch.Load()
 	file, err := d.getFile(context.Background(), s, fileID, drive.GetFileParams{Usage: drive.UsagePlay})
+	if err == nil && shortcut != nil && (s.sessionEpoch.Load() != epoch || d.byKey(account) != s || d.shortcutLocked() ||
+		file.ID != fileID || !shortcutChild(*file, s.record().UserID, shortcut.ParentID) || categoryOf(*file) != shortcut.Category) {
+		err = errShortcutCloud
+	}
 	if err != nil {
 		d.player.setLoading(false)
 		return "", err

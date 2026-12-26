@@ -137,6 +137,7 @@ type accountSession struct {
 	// Advanced on expiry and removal, not on a switch or a live token refresh.
 	// Viewers can check it without nesting the session lock under viewerMu.
 	sessionEpoch atomic.Uint64
+	shortcutMu   sync.Mutex // only publication and removal of this account's references
 
 	mu  sync.RWMutex
 	rec accountRecord
@@ -281,13 +282,20 @@ func (d *DriveService) SwitchAccount(id string) (DriveStatus, error) {
 	d.mu.Lock()
 	s := d.byKeyLocked(id)
 	if s != nil {
-		d.current = s
+		d.selectAccountLocked(s)
 	}
 	d.mu.Unlock()
 	if s == nil {
 		return d.Status(), errNoSuchAccount
 	}
 	return d.switchedAccount(s), nil
+}
+
+func (d *DriveService) selectAccountLocked(s *accountSession) {
+	if d.current != s && d.shortcutCancel != nil {
+		d.shortcutCancel(context.Canceled)
+	}
+	d.current = s
 }
 
 // The selected account is published; signInCommitMu still serializes switches.
@@ -338,10 +346,16 @@ func (d *DriveService) RenameAccount(id, label string) (Account, error) {
 // there is no account on screen. If its session cannot be cleared, nothing
 // is removed.
 func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
-	d.signInCommitMu.Lock()
-	defer d.signInCommitMu.Unlock()
 	s := d.byKey(id)
 	if s == nil {
+		return d.Status(), errNoSuchAccount
+	}
+	// Never wait for a slow shortcut destination under the global login lock.
+	s.shortcutMu.Lock()
+	defer s.shortcutMu.Unlock()
+	d.signInCommitMu.Lock()
+	defer d.signInCommitMu.Unlock()
+	if d.byKey(id) != s {
 		return d.Status(), errNoSuchAccount
 	}
 	// Resolve accepted sync writes while this account's queues and credentials
@@ -381,7 +395,7 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	d.mu.Lock()
 	d.accounts = slices.DeleteFunc(d.accounts, func(o *accountSession) bool { return o == s })
 	if d.current == s {
-		d.current = d.fallbackLocked()
+		d.selectAccountLocked(d.fallbackLocked())
 		if d.current != nil {
 			d.current.touch()
 		}
@@ -441,6 +455,11 @@ func (d *DriveService) removeAccountFiles(key string) {
 		return
 	}
 	d.removeMediaLibraryFile(key)
+	if drive.ValidShareID(key) {
+		if err := os.RemoveAll(d.accountFile(key, "shortcuts-", "")); err != nil {
+			d.log.Warn("drive: could not remove local shortcuts")
+		}
+	}
 	paths := []string{
 		d.credentialsPath(key),
 		d.accountFile(key, "index-", ".sqlite"),

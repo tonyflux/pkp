@@ -167,6 +167,7 @@ type MenuBarService struct {
 	visibility mainVisibility
 	hidden     atomic.Bool
 	trayHost   atomic.Bool
+	opening    atomic.Bool // external queue has not handed off its last request yet
 	// shown: the panel is up.
 	shown atomic.Bool
 	// reading: a cloud read is under way.
@@ -182,6 +183,7 @@ type MenuBarService struct {
 	// Only the most recently served main document can claim a delivery.
 	page, delivery       uint
 	mainReady, focusMain bool
+	mainIntent           uint // zero before first show; explicit opens supersede pending shortcuts
 	pendingOpen          []*menuRequest
 	// unsaved is what the main window's page has typed and not submitted,
 	// in its words; "" for nothing.
@@ -250,8 +252,8 @@ func (m *MenuBarService) Attach(app *application.App, main *application.WebviewW
 		e.Cancel()
 		go m.Open("app", "", "")
 	})
-	// The separate player window closed while the main one is closed too:
-	// the video went home to a window nobody sees.
+	// Pause unseen playback until the main page handles the close. Don't raise
+	// the library: even without a tray a normal PKP launch reopens this instance.
 	app.Event.On(EventPlayerWindowClosed, func(*application.CustomEvent) {
 		if m.hidden.Load() {
 			go m.quiet()
@@ -532,8 +534,17 @@ func (m *MenuBarService) MainWindowReady(page uint) {
 		return
 	}
 	m.mainReady = true
+	wake := !m.hidden.Load() && len(m.pendingOpen) == 0
+	if !m.hidden.Load() && m.mainIntent == 0 {
+		m.mainIntent++
+	}
 	m.mu.Unlock()
 	m.crashes.Window("main", "ready", false)
+	// Every new document subscribes before reporting its mount. A hidden
+	// shortcut launch stays dormant until the first explicit Open.
+	if wake {
+		m.main.EmitEvent(EventMenuBarOpen)
+	}
 	if m.lock != nil && m.lock.Locked() {
 		m.lock.shieldAll(true)
 	}
@@ -713,6 +724,62 @@ func (m *MenuBarService) fitPanel(height int) {
 	}
 }
 
+// Without a tray, keep one way back after the last content window disappears.
+func (m *MenuBarService) recoverUnhosted() {
+	if !m.canHideToTray() {
+		m.restoreWithoutTray()
+	}
+}
+
+func (m *MenuBarService) restoreWithoutTray() {
+	if !m.hidden.Load() || m.quitting.Load() || m.opening.Load() {
+		return
+	}
+	m.drive.viewerMu.Lock()
+	viewing := len(m.drive.viewerWindows) != 0
+	m.drive.viewerMu.Unlock()
+	if !viewing && (m.player == nil || !m.player.poppedOut()) {
+		m.Open("app", "", "")
+	}
+}
+
+// A Finder open can arrive after ApplicationStarted but before Vue mounts.
+// Suppress only the implicit first show, never a Dock click or an explicit destination.
+func (m *MenuBarService) openExternal(shortcut bool) {
+	if !shortcut || m.drive.shortcutLocked() || m.drive.isCurrent(nil) {
+		m.Open("app", "", "")
+		return
+	}
+	m.mu.Lock()
+	if m.mainIntent == 0 {
+		m.hidden.Store(true)
+	}
+	m.mu.Unlock()
+}
+
+// The detached window has accepted the file. This isn't a close: do not
+// lock the app, pause playback, discard a menu request or move a fullscreen Space.
+func (m *MenuBarService) shortcutOpened(intent uint) {
+	if m.hidden.Load() || !m.canHideToTray() {
+		return
+	}
+	m.dispatch(func() {
+		if m.quitting.Load() || m.visibility != mainShown || m.main.IsMinimised() || m.main.IsFullscreen() || m.main.IsFocused() {
+			return
+		}
+		m.mu.Lock()
+		hide := m.mainReady && m.mainIntent == intent && len(m.pendingOpen) == 0 && !m.drive.shortcutLocked()
+		if hide {
+			m.hidden.Store(true)
+		}
+		m.mu.Unlock()
+		if hide {
+			m.applyWindows()
+			m.mark()
+		}
+	})
+}
+
 // Open closes the panel, brings the main window back — the same window,
 // where it was, on the page it showed — and tells its page what to show:
 // target "app" (nothing more), "files", "transfers" (source and key pick the
@@ -732,6 +799,7 @@ func (m *MenuBarService) enqueue(req *menuRequest) bool {
 		return false
 	}
 	m.wantPanel, m.focusMain = false, true
+	m.mainIntent++
 	m.hidden.Store(false)
 	// Repeated launches only need one raise. Preserve explicit destinations.
 	if req.Target != "app" || len(m.pendingOpen) == 0 {
@@ -803,7 +871,7 @@ func (m *MenuBarService) SwitchViewerAccount(ctx context.Context, id uint) *Driv
 				pending.switched = true
 				pending.deadline.Reset(viewerAckWait)
 				target = view.account
-				d.current = target
+				d.selectAccountLocked(target)
 			}
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tonyflux/pkp/internal/i18n"
@@ -125,11 +126,47 @@ func (d *DriveService) previewOwner(ctx context.Context) previewOwnerKey {
 	return owner
 }
 
-// OpenViewerWindow creates a detached viewer from the current file snapshot.
-func (d *DriveService) OpenViewerWindow(ctx context.Context, state ViewerWindowState) error {
-	s, err := d.viewerAccount(ctx)
-	if err != nil {
-		return err
+// Only windows still booting have an entry. The native caller, never an ID
+// supplied by JavaScript, identifies the page that can complete a launch.
+var startingWindows sync.Map // *application.WebviewWindow -> chan bool
+
+func beginWindow(w *application.WebviewWindow) <-chan bool {
+	ready := make(chan bool, 1)
+	startingWindows.Store(w, ready)
+	return ready
+}
+
+func finishWindow(w application.Window, ok bool) {
+	if ch, found := startingWindows.LoadAndDelete(w); found {
+		ch.(chan bool) <- ok
+	}
+}
+
+// ContentReady acknowledges the mounted viewer or the synchronized player.
+func (d *DriveService) ContentReady(ctx context.Context, ok bool) {
+	finishWindow(callerWindow(ctx), ok && !d.shortcutLocked())
+}
+
+func awaitWindow(w *application.WebviewWindow, ready <-chan bool, stop <-chan struct{}) bool {
+	defer startingWindows.Delete(w)
+	select {
+	case ok := <-ready:
+		return ok
+	case <-stop:
+	case <-time.After(12 * time.Second):
+	}
+	return false
+}
+
+// OpenViewerWindow keeps the source account even if the main page changes
+// before the native window is created. A detached caller cannot change owners.
+func (d *DriveService) OpenViewerWindow(ctx context.Context, account string, state ViewerWindowState) error {
+	s := d.byKey(account)
+	if s == nil || account == "" {
+		return errNoSuchAccount
+	}
+	if d.menu != nil && !d.menu.mainCaller(ctx) || d.shortcutLocked() {
+		return context.Canceled
 	}
 	// Take the epoch before the liveness check: expiry during creation must
 	// invalidate the pending window even if the account signs back in.
@@ -144,10 +181,14 @@ func (d *DriveService) OpenViewerWindow(ctx context.Context, state ViewerWindowS
 	if d.shuttingDown() {
 		return context.Canceled
 	}
+	width, height := 1000, 760
+	if state.Entry.Folder {
+		width, height = 820, 540
+	}
 	window := application.NewWindow(application.WebviewWindowOptions{
 		Name:  "viewer-" + rand.Text(),
 		Title: state.Entry.Name,
-		Width: 1000, Height: 760, MinWidth: 480, MinHeight: 360,
+		Width: width, Height: height, MinWidth: 480, MinHeight: 360,
 		URL: "/?window=viewer", Hidden: true,
 		BackgroundColour: application.NewRGB(14, 16, 24),
 		Mac: application.MacWindow{
@@ -159,6 +200,7 @@ func (d *DriveService) OpenViewerWindow(ctx context.Context, state ViewerWindowS
 		if d.viewerClosing(window.ID()) {
 			event.Cancel()
 		}
+		finishWindow(window, false)
 	})
 	window.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
 		d.settingsMu.Lock()
@@ -166,9 +208,10 @@ func (d *DriveService) OpenViewerWindow(ctx context.Context, state ViewerWindowS
 		d.settingsMu.Unlock()
 		d.applyWebviewProxy(d.proxyConfig(settings))
 	})
-	ready := make(chan error, 1)
+	mounted := beginWindow(window)
+	created := make(chan error, 1)
 	d.viewerDispatch(func() {
-		ready <- d.createViewer(view, func() {
+		created <- d.createViewer(view, func() {
 			app.Window.Add(window)
 			window.Run()
 		}, func() {
@@ -177,11 +220,27 @@ func (d *DriveService) OpenViewerWindow(ctx context.Context, state ViewerWindowS
 		}, window.Close)
 	})
 	select {
-	case err := <-ready:
-		return err
+	case err := <-created:
+		if err != nil {
+			startingWindows.Delete(window)
+			return err
+		}
 	case <-d.appDone:
+		startingWindows.Delete(window)
 		return context.Canceled
 	}
+	ok := awaitWindow(window, mounted, d.appDone)
+	d.viewerMu.Lock()
+	current, live := d.viewerWindows[window.ID()]
+	d.viewerMu.Unlock()
+	if !live || current.expired() || d.shuttingDown() {
+		return context.Canceled
+	}
+	if !ok {
+		d.queueViewerClose(window.Close)
+		return i18n.New("无法打开查看窗口")
+	}
+	return nil
 }
 
 // WebView2 pumps messages inside Run. Even a callback on the UI thread can
@@ -196,7 +255,7 @@ func (d *DriveService) createViewer(view viewerWindow, create, show, closeWindow
 	d.viewerMu.Lock()
 	current := d.viewerWindows[id]
 	current.creating = false
-	current.closing = current.expired() || d.shuttingDown()
+	current.closing = current.expired() || d.shuttingDown() || d.shortcutLocked()
 	if current.closing {
 		delete(d.viewerWindows, id)
 	} else {
@@ -234,6 +293,7 @@ func (d *DriveService) viewerClosing(id uint) bool {
 func (d *DriveService) releaseViewer(id uint) {
 	if d.menu != nil {
 		d.menu.cancelReturn(id, nil)
+		d.menu.recoverUnhosted()
 	}
 	if d.player != nil {
 		d.player.closePreviewWindow(previewOwnerKey{windowID: id})
@@ -243,7 +303,7 @@ func (d *DriveService) releaseViewer(id uint) {
 func (d *DriveService) registerViewer(view viewerWindow) bool {
 	d.viewerMu.Lock()
 	defer d.viewerMu.Unlock()
-	if d.shuttingDown() || view.expired() {
+	if d.shuttingDown() || view.expired() || d.shortcutLocked() {
 		return false
 	}
 	if d.viewerWindows == nil {

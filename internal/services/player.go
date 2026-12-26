@@ -395,6 +395,20 @@ func (p *PlayerService) liveSurfaceWindow(window application.Window) bool {
 // webview cannot see the layer below it.
 func (p *PlayerService) SurfaceStats() mpv.SurfaceStats { return p.mpv.SurfaceStats() }
 
+// On the UI thread. A hidden main window cannot supply the first Core Animation
+// draw, so bootstrap on the player itself when a shortcut opened it first.
+func (p *PlayerService) surfaceWindow() *application.WebviewWindow {
+	p.popoutMu.Lock()
+	popout := p.popout
+	p.popoutMu.Unlock()
+	if popout != nil {
+		return popout
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.window
+}
+
 // ensureSurface binds the render context the first time it is needed. The
 // window's content view does not exist when the service starts, so this
 // cannot happen in ServiceStartup.
@@ -416,18 +430,14 @@ func (p *PlayerService) ensureSurface() error {
 		return err
 	}
 	var err error
+	var initial *application.WebviewWindow
 	p.onSurfaceThread(func() {
-		p.mu.Lock()
-		window, attached := p.window, p.attached
-		p.mu.Unlock()
-		if attached {
-			return
-		}
-		if window == nil || p.windowClosing {
+		initial = p.surfaceWindow()
+		if initial == nil || p.windowClosing {
 			err = i18n.New("没有可以显示视频的窗口")
 			return
 		}
-		err = p.mpv.AttachSurface(window.NativeWindow())
+		err = p.mpv.AttachSurface(initial.NativeWindow())
 	})
 	if err != nil {
 		return err
@@ -440,18 +450,13 @@ func (p *PlayerService) ensureSurface() error {
 			err = i18n.New("没有可以显示视频的窗口")
 			return
 		}
-		p.mu.Lock()
-		window := p.window
-		p.mu.Unlock()
-		if p.host != window.ID() {
-			p.popoutMu.Lock()
-			popout := p.popout
-			p.popoutMu.Unlock()
-			if popout != nil && popout.ID() == p.host {
-				err = p.mpv.MoveSurface(popout.NativeWindow())
-			}
+		// The player may have closed while the first frame was pending.
+		window := p.surfaceWindow()
+		if window != initial {
+			err = p.mpv.MoveSurface(window.NativeWindow())
 		}
 		if err == nil {
+			p.host = window.ID()
 			p.mu.Lock()
 			p.attached = true
 			p.mu.Unlock()

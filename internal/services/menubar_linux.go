@@ -38,10 +38,8 @@ func (m *MenuBarService) startTrayHostMonitor(ctx context.Context) {
 				available = err == nil && ok && registered
 			}
 			cancel()
-			m.trayHost.Store(available)
-			if !available && m.hidden.Load() {
-				// A panel disappearing must not strand an already-hidden window.
-				m.Open("app", "", "")
+			if m.trayHost.Swap(available) && !available {
+				m.recoverUnhosted()
 			}
 			select {
 			case <-ctx.Done():

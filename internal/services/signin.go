@@ -38,6 +38,8 @@ type SignInRequest struct {
 	// one. A sign-in that comes back as any other account is refused and
 	// changes nothing.
 	Account string `json:"account"`
+	// A shortcut can renew its owner without moving the main browser.
+	KeepCurrent bool `json:"keepCurrent,omitempty"`
 	SignInOptions
 }
 
@@ -53,7 +55,7 @@ type SignInResult struct {
 	// "other".
 	Failure string `json:"failure"`
 	Message string `json:"message"`
-	// Status is the account on screen afterwards: the one signed in.
+	// Status describes the browser; Account is the session just authenticated.
 	Status  DriveStatus `json:"status"`
 	Account Account     `json:"account"`
 	// Existed says the account was already on this computer: its session
@@ -140,12 +142,12 @@ func (d *DriveService) SignIn(req SignInRequest) (SignInResult, error) {
 		return failed(kind, message), nil
 	}
 
-	return d.finishSignIn(trial, tok, login, password, label, target, attempt, &req.SignInOptions)
+	return d.finishSignIn(trial, tok, login, password, label, target, attempt, &req.SignInOptions, req.KeepCurrent)
 }
 
 // finishSignIn shares identity checks and account commit across both login methods.
 // A nil options value preserves any existing password and its keychain choices.
-func (d *DriveService) finishSignIn(trial *drive.TokenManager, tok drive.Token, login, password, label string, target *accountSession, attempt *signInAttempt, options *SignInOptions) (SignInResult, error) {
+func (d *DriveService) finishSignIn(trial *drive.TokenManager, tok drive.Token, login, password, label string, target *accountSession, attempt *signInAttempt, options *SignInOptions, keepCurrent bool) (SignInResult, error) {
 	d.signInCommitMu.Lock()
 	defer d.signInCommitMu.Unlock()
 	existing := d.byUserID(tok.UserID)
@@ -185,10 +187,11 @@ func (d *DriveService) finishSignIn(trial *drive.TokenManager, tok drive.Token, 
 		}
 	}
 
+	keepCurrent = keepCurrent && target != nil
 	var s *accountSession
 	var err error
 	if options == nil {
-		s, err = d.commitQRSignIn(existing, trial, tok, login, password, label)
+		s, err = d.commitQRSignIn(existing, trial, tok, login, password, label, keepCurrent)
 		if err != nil {
 			return SignInResult{}, err
 		}
@@ -199,9 +202,11 @@ func (d *DriveService) finishSignIn(trial *drive.TokenManager, tok drive.Token, 
 			return SignInResult{}, err
 		}
 		d.keepSignIn(s, previousLogin, login, password, *options)
-		d.mu.Lock()
-		d.current = s
-		d.mu.Unlock()
+		if !keepCurrent {
+			d.mu.Lock()
+			d.selectAccountLocked(s)
+			d.mu.Unlock()
+		}
 		s.touch()
 		if err := d.saveAccounts(); err != nil {
 			d.log.Warn("drive: could not save the account list", "error", err)

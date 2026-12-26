@@ -50,6 +50,7 @@ func init() {
 	application.RegisterEvent[services.OrganizeProgress](services.EventOrganizeProgress)
 	application.RegisterEvent[services.RemoveProgress](services.EventRemoveProgress)
 	application.RegisterEvent[services.FileBatchProgress](services.EventFileBatchProgress)
+	application.RegisterEvent[services.ShortcutProgress](services.EventShortcutProgress)
 	// Organize on Import: an account's arrivals changed.
 	application.RegisterEvent[services.InboxChanged](services.EventInboxChanged)
 	application.RegisterEvent[services.InboxChanged](services.EventArrivalSuggestionsChanged)
@@ -59,7 +60,7 @@ func init() {
 	// the user's requests sent back, and the window going away.
 	application.RegisterEvent[services.PlayerSession](services.EventPlayerSession)
 	application.RegisterEvent[services.PlayerCommand](services.EventPlayerCommand)
-	application.RegisterEvent[application.Void](services.EventPlayerWindowClosed)
+	application.RegisterEvent[uint](services.EventPlayerWindowClosed)
 	// The menu bar panel's state, the desktop edge dock's state, and the main window brought back from them.
 	application.RegisterEvent[services.MenuBarState](services.EventMenuBarState)
 	application.RegisterEvent[application.Void](services.EventMenuBarOpen)

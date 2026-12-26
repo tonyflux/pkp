@@ -143,6 +143,25 @@ func TestOldClosingHookDoesNotCloseNewPopout(t *testing.T) {
 	}
 }
 
+func TestPlayerWindowStartupClose(t *testing.T) {
+	for _, userClose := range []bool{true, false} {
+		p := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
+		window := application.NewWindow(application.WebviewWindowOptions{Name: "player"})
+		p.popout = window
+		ready := beginWindow(window)
+		if userClose {
+			if err := p.closePopout(window); err != nil {
+				t.Fatal(err)
+			}
+		}
+		finishWindow(window, false)
+		id, err := p.awaitPlayerWindow(window, ready)
+		if id != 0 || (err == nil) != userClose || p.poppedOut() {
+			t.Fatalf("user close=%t: window=%d, err=%v, still detached=%t", userClose, id, err, p.poppedOut())
+		}
+	}
+}
+
 func TestPlayerOpenWindowConcurrentClose(t *testing.T) {
 	svc := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
 	main := application.NewWindow(application.WebviewWindowOptions{Name: "main"})
@@ -159,7 +178,7 @@ func TestPlayerOpenWindowConcurrentClose(t *testing.T) {
 	}
 
 	openErr := make(chan error, 1)
-	go func() { openErr <- svc.OpenWindow(true) }()
+	go func() { _, err := svc.OpenWindow(true); openErr <- err }()
 
 	var openStep func()
 	select {
@@ -225,7 +244,7 @@ func TestPlayerSurfaceThreadConcurrentAccess(t *testing.T) {
 			if i == 10 {
 				_ = svc.CloseWindow()
 			} else {
-				_ = svc.OpenWindow(i%2 == 0)
+				_, _ = svc.OpenWindow(i%2 == 0)
 			}
 		}(i)
 	}
@@ -236,7 +255,7 @@ func TestPlayerSurfaceThreadConcurrentAccess(t *testing.T) {
 	}
 	svc.windowClosing = true
 	svc.popout = popout
-	if err := svc.OpenWindow(false); err == nil {
+	if _, err := svc.OpenWindow(false); err == nil {
 		t.Fatal("OpenWindow succeeded while windowClosing was true")
 	}
 }

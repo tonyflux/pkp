@@ -86,6 +86,7 @@ export function Open(rawURL: string, headers: { [_ in string]?: string } | null)
 /**
  * OpenWindow opens the separate player window, or brings it forward when it
  * is already open. Only video claims the surface with HostVideo once it is up.
+ * An ID of zero means the user closed the window before it was ready.
  * 
  * Music resizes freely and keeps the standard window buttons visible.
  * It is a player's window, shaped like the picture, which it stays through
@@ -97,7 +98,7 @@ export function Open(rawURL: string, headers: { [_ in string]?: string } | null)
  * buttons in that title bar, and it is never maximised — its shape is the
  * picture's.
  */
-export function OpenWindow(audio: boolean): $CancellablePromise<void> {
+export function OpenWindow(audio: boolean): $CancellablePromise<number> {
     return $Call.ByID(2973222704, audio);
 }
 

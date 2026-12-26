@@ -313,6 +313,10 @@ func TestLockGateHoldsThePagesCallsUntilUnlocked(t *testing.T) {
 			t.Fatalf("AppLockService.%s held", name)
 		}
 	}
+	// An export must reach its lock check now, not resume writing after unlock.
+	if files["ExportShortcuts"] == 0 || !passes(0, files["ExportShortcuts"]) {
+		t.Fatal("shortcut export queued until unlock")
+	}
 	if !passes(0, panel["State"]) {
 		t.Fatal("MenuBarService.State held")
 	}

@@ -428,6 +428,31 @@ func TestQRSignInCanReturnToPasswordAndRestoreLegacyCredentials(t *testing.T) {
 	}
 }
 
+func TestShortcutReauthKeepsBrowserAccount(t *testing.T) {
+	api := newQRAccountsAPI(t)
+	api.accountsAPI.add("other@example.com", "other-pw", "other-user")
+	d := startAccounts(t, t.TempDir(), api.accountsAPI, &memoryVault{})
+	ref := SignInRequest{Login: api.login, Password: "unused-password"}
+	ref.Account = signIn(t, d, ref).Account.ID
+	ref.KeepCurrent = true
+	browser := signIn(t, d, SignInRequest{Login: "other@example.com", Password: "other-pw"}).Account.ID
+	for _, qr := range []bool{false, true} {
+		s := d.byKey(ref.Account)
+		client, _ := s.api()
+		d.expire(s, client)
+		var result SignInResult
+		if qr {
+			code := beginQR(t, d, QRSignInRequest{Account: ref.Account, KeepCurrent: true})
+			result = *pollQR(t, d, code.ID, "complete").Result
+		} else {
+			result = signIn(t, d, ref)
+		}
+		if result.Account.ID != ref.Account || result.Account.Current || result.Account.NeedsPassword || result.Status.AccountID != browser || d.loadAccounts().Current != browser {
+			t.Fatalf("reauthentication changed the browser or lost its owner, qr=%v", qr)
+		}
+	}
+}
+
 func TestQRExistingAccountPersistenceFailureKeepsSession(t *testing.T) {
 	for _, mode := range []string{"android-to-web", "web-reauth", "duplicate-live", "parked"} {
 		for _, failure := range []string{"accounts", "credentials"} {

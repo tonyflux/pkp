@@ -62,14 +62,14 @@ func TestExternalTorrentPathResolvesLaunchDirectory(t *testing.T) {
 		"space 文件.TORRENT", path, externalFileURL(path),
 		strings.Replace(externalFileURL(path), "file://", "file://localhost", 1),
 	} {
-		if got := externalTorrentPath(value, cwd); got != path {
+		if got := externalFilePath(value, cwd); got != path {
 			t.Errorf("path %q = %q, want %q", value, got, path)
 		}
 	}
-	if got := externalTorrentPath(filepath.Join("nested", "..", "a.torrent"), cwd); got != filepath.Join(cwd, "a.torrent") {
+	if got := externalFilePath(filepath.Join("nested", "..", "a.torrent"), cwd); got != filepath.Join(cwd, "a.torrent") {
 		t.Fatalf("relative argv was not resolved against launching cwd: %q", got)
 	}
-	if got := externalTorrentPath("100% ready.torrent", cwd); got != filepath.Join(cwd, "100% ready.torrent") {
+	if got := externalFilePath("100% ready.torrent", cwd); got != filepath.Join(cwd, "100% ready.torrent") {
 		t.Fatalf("literal filesystem percent was parsed as URL escaping: %q", got)
 	}
 	for _, value := range []string{
@@ -79,18 +79,18 @@ func TestExternalTorrentPathResolvesLaunchDirectory(t *testing.T) {
 		"file:///tmp/a.torrent?download=1", "file:///tmp/a.torrent?", "file:///tmp/a.torrent#",
 		"file:///tmp/a%0a.torrent", "file:///tmp/a%00.torrent", "file:///tmp/a%ZZ.torrent",
 	} {
-		if got := externalTorrentPath(value, cwd); got != "" {
+		if got := externalFilePath(value, cwd); got != "" {
 			t.Errorf("accepted unsupported file input %q as %q", value, got)
 		}
 	}
-	if got := externalTorrentPath("relative.torrent", ""); got != "" {
+	if got := externalFilePath("relative.torrent", ""); got != "" {
 		t.Fatalf("missing sender cwd fell back to receiver cwd: %q", got)
 	}
 	if runtime.GOOS == "windows" {
-		if got := externalTorrentPath(`C:\Downloads\a.TORRENT`, cwd); got != `C:\Downloads\a.TORRENT` {
+		if got := externalFilePath(`C:\Downloads\a.TORRENT`, cwd); got != `C:\Downloads\a.TORRENT` {
 			t.Fatalf("native Windows path = %q", got)
 		}
-		if got := externalTorrentPath(`C:relative.torrent`, cwd); got != "" {
+		if got := externalFilePath(`C:relative.torrent`, cwd); got != "" {
 			t.Fatalf("ambiguous drive-relative path accepted: %q", got)
 		}
 	}
@@ -106,7 +106,7 @@ func TestExternalOpenColdStartRetainsUntilAcknowledged(t *testing.T) {
 		t.Fatalf("cold-start queue = %+v", before)
 	}
 	var raised int
-	s.start(func() { raised++ })
+	s.start(nil, func(bool) { raised++ })
 	if raised != 1 || len(s.Pending()) != 2 {
 		t.Fatalf("startup did not notify retained requests: raised=%d, pending=%+v", raised, s.Pending())
 	}
@@ -118,13 +118,13 @@ func TestExternalOpenColdStartRetainsUntilAcknowledged(t *testing.T) {
 	if got := s.Pending(); len(got) != 2 || got[0].ID != before[0].ID {
 		t.Fatalf("Pending drained or renumbered requests: %+v", got)
 	}
-	s.Ack(before[1].ID)
+	s.Ack(before[1].ID, false)
 	if got := s.Pending(); len(got) != 1 || got[0].ID != before[0].ID {
 		t.Fatalf("Ack removed another request: %+v", got)
 	}
-	s.Ack(before[1].ID)
-	s.Ack(999999)
-	s.Ack(before[0].ID)
+	s.Ack(before[1].ID, false)
+	s.Ack(999999, false)
+	s.Ack(before[0].ID, false)
 	if got := s.Pending(); got == nil || len(got) != 0 {
 		t.Fatalf("empty queue must serialize as [], got %+v", got)
 	}
@@ -133,10 +133,38 @@ func TestExternalOpenColdStartRetainsUntilAcknowledged(t *testing.T) {
 	}
 }
 
+func TestExternalShortcutIsLocalAndSurvivesColdStart(t *testing.T) {
+	s := NewExternalOpenService()
+	cwd := t.TempDir()
+	path := filepath.Join(cwd, "剧集 02.mkv.PKP")
+	s.OpenArgs([]string{"pkp", filepath.Base(path), "https://host/file.pkp", "pkp://open/file.pkp", "file://host/a.pkp", "nested/../x.pkp", "//host/share/name.pkp"}, cwd)
+	if s.OpenFile("episode.pkp", cwd+string(filepath.Separator)+"..") {
+		t.Fatal("resolved a relative shortcut through an untrusted launch directory")
+	}
+	if s.OpenURL(externalFileURL(path)) || !s.OpenFile(externalFileURL(path), "") {
+		t.Fatal("file URL must be handled only as a local document")
+	}
+	var shortcut bool
+	s.start(nil, func(direct bool) { shortcut = direct })
+	got := s.Pending()
+	if len(got) != 1 || got[0].Kind != "shortcut" || got[0].Value != path || !shortcut {
+		t.Fatalf("cold start: %+v", got)
+	}
+	s.OpenArgs([]string{"pkp", path}, cwd)
+	if !shortcut || len(s.Pending()) != 1 {
+		t.Fatal("running shortcut raised the file browser or queued a duplicate")
+	}
+	s.Ack(got[0].ID, true)
+	s.OpenArgs([]string{"pkp", path, "new.torrent"}, cwd)
+	if shortcut || len(s.Pending()) != 2 || s.Pending()[0].ID == got[0].ID {
+		t.Fatal("explicit reopen or torrent wake was lost")
+	}
+}
+
 func TestExternalOpenRejectsWithoutRaising(t *testing.T) {
 	s := NewExternalOpenService()
 	raised := 0
-	s.start(func() { raised++ })
+	s.start(nil, func(bool) { raised++ })
 	cwd := t.TempDir()
 	if s.OpenURL(externalFileURL(filepath.Join(cwd, "a.torrent"))) {
 		t.Fatal("browser URL ingress accepted a local file")
@@ -180,7 +208,7 @@ func TestExternalShareURLsStageOnlyTrustedShareLinks(t *testing.T) {
 	if len(s.Pending()) != 1 {
 		t.Fatal("rejected URLs changed the retained share")
 	}
-	s.Ack(pending[0].ID)
+	s.Ack(pending[0].ID, false)
 	s.OpenArgs([]string{"pkp", link, externalTestMagnet}, t.TempDir())
 	again := s.Pending()
 	if len(again) != 2 || again[0].Kind != "share" || again[0].ID <= pending[0].ID || again[1].Kind != "magnet" {
@@ -199,7 +227,7 @@ func TestExternalOpenCoalescesPendingDuplicatesButAllowsReopening(t *testing.T) 
 	if len(pending) != 2 || pending[0].Kind != "magnet" || pending[1].Kind != "torrent" {
 		t.Fatalf("duplicate OS deliveries were queued again: %+v", pending)
 	}
-	s.Ack(pending[0].ID)
+	s.Ack(pending[0].ID, false)
 	s.OpenURL(externalTestMagnet)
 	reopened := s.Pending()
 	if len(reopened) != 2 || reopened[0] != pending[1] || reopened[1].Value != externalTestMagnet || reopened[1].ID <= pending[1].ID {
@@ -222,8 +250,8 @@ func TestExternalOpenAckDoesNotLoseConcurrentArrivals(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		s.Ack(staged.ID)
-		s.Ack(staged.ID)
+		s.Ack(staged.ID, false)
+		s.Ack(staged.ID, false)
 	}()
 	wg.Wait()
 	pending := s.Pending()
@@ -280,5 +308,31 @@ func TestClipboardShareNeverReadsServerClipboard(t *testing.T) {
 	}
 	if got := s.ClipboardShare(); got != "" {
 		t.Fatalf("server returned clipboard share %q", got)
+	}
+}
+
+func TestExternalActivateURLValidation(t *testing.T) {
+	s := NewExternalOpenService()
+	if !s.OpenURL("pkp://activate?code=PKP-ABCD1234-EFGH5678") {
+		t.Fatal("valid activate deeplink was rejected")
+	}
+	pending := s.Pending()
+	if len(pending) != 1 || pending[0].Kind != "activate" || pending[0].Value != "PKP-ABCD1234-EFGH5678" {
+		t.Fatalf("unexpected pending activate = %+v", pending)
+	}
+	for _, bad := range []string{
+		"pkp://activate?code=short",
+		"pkp://activate/extra?code=PKP-ABCD1234",
+		"pkp://user@activate?code=PKP-ABCD1234",
+		"pkp://activate?code=PKP-ABCD1234#",
+		"pkp://activate?code=PKP-ABCD1234&extra=1",
+		"pkp://activate?code=bad%20code%201234",
+	} {
+		if s.OpenURL(bad) {
+			t.Errorf("unsafe activate URL accepted: %q", bad)
+		}
+	}
+	if len(s.Pending()) != 1 {
+		t.Fatalf("rejected URLs altered pending items: %+v", s.Pending())
 	}
 }

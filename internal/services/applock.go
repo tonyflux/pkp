@@ -184,6 +184,7 @@ func NewAppLockService(drive *DriveService, player *PlayerService, menu *MenuBar
 		log:     slog.Default(),
 		open:    make(chan struct{}),
 	}
+	drive.appLock = l
 	l.freeIDs, l.freeNames = lockFreeMethods()
 	l.locked = drive.LocalSettings().AppLock
 	if !l.locked {
@@ -699,6 +700,7 @@ func (l *AppLockService) lock() {
 	gen := l.lockGen
 	l.stopLeaveLocked()
 	l.mu.Unlock()
+	l.drive.stopShortcuts(errAppLocked)
 	l.shieldAll(true)
 	l.publish()
 	go l.quiet(gen)
@@ -839,6 +841,8 @@ func lockFreeMethods() (map[uint32]bool, map[string]bool) {
 	add((*AppLockService)(nil))
 	add((*MenuBarService)(nil), "State", "Fit", "Dismiss", "Open", "Quit", "SetUnsaved")
 	add((*EdgeDockService)(nil), "State", "Resize", "Open")
+	// ExportShortcuts checks the lock itself. Never queue a disk write for unlock.
+	add((*DriveService)(nil), "ExportShortcuts")
 	return ids, names
 }
 

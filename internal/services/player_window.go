@@ -34,16 +34,31 @@ const (
 	EventPlayerCommand = "player:command"
 )
 
+// PlayerTrack is the subset used by the detached queue and its download action.
+// File-only metadata and the full browser record stay in the main window.
+type PlayerTrack struct {
+	ID        string  `json:"id"`
+	Account   string  `json:"account,omitempty"`
+	ParentID  string  `json:"parentId"`
+	Name      string  `json:"name"`
+	Category  string  `json:"category"`
+	Size      int64   `json:"size"`
+	Folder    bool    `json:"folder"`
+	Thumbnail string  `json:"thumbnail,omitempty"`
+	Duration  float64 `json:"duration"`
+}
+
 // PlayerSession is the playback session as the main window's page holds it.
 type PlayerSession struct {
-	Playlist []Entry `json:"playlist"`
-	Index    int     `json:"index"`
+	Playlist []PlayerTrack `json:"playlist"`
+	Index    int           `json:"index"`
 	// Mode is the play mode: "sequential", "one", "shuffle" or "stop".
 	Mode string `json:"mode"`
 	// Owner is the account the videos belong to, which the separate window
 	// names as the main window's player does.
 	Owner                Account               `json:"owner"`
 	Source               string                `json:"source"`
+	StopOnClose          bool                  `json:"stopOnClose"`
 	ResumePrompt         *PlaybackResumePrompt `json:"resumePrompt"`
 	ResumePromptInPlayer bool                  `json:"resumePromptInPlayer"`
 }
@@ -74,6 +89,7 @@ const playerWindowURL = "/?window=player"
 
 // OpenWindow opens the separate player window, or brings it forward when it
 // is already open. Only video claims the surface with HostVideo once it is up.
+// An ID of zero means the user closed the window before it was ready.
 //
 // Music resizes freely and keeps the standard window buttons visible.
 // It is a player's window, shaped like the picture, which it stays through
@@ -84,7 +100,7 @@ const playerWindowURL = "/?window=player"
 // buttons in: the window has no frame there, its page draws the caption
 // buttons in that title bar, and it is never maximised — its shape is the
 // picture's.
-func (p *PlayerService) OpenWindow(audio bool) error {
+func (p *PlayerService) OpenWindow(audio bool) (uint, error) {
 	p.openWindowMu.Lock()
 	defer p.openWindowMu.Unlock()
 	p.popoutMu.Lock()
@@ -105,39 +121,44 @@ func (p *PlayerService) OpenWindow(audio bool) error {
 				if changed {
 					p.configurePopoutOnSurface(popout, audio)
 				}
+				if popout.IsMinimised() {
+					popout.UnMinimise()
+				}
 				popout.Show()
 				popout.Focus()
 			}
 		})
 		if !live {
-			return i18n.New("无法打开播放窗口")
+			return 0, i18n.New("无法打开播放窗口")
 		}
-		return nil
+		return popout.ID(), nil
 	}
 	app := application.Get()
 	if app == nil {
 		p.popoutMu.Unlock()
-		return i18n.New("无法打开播放窗口")
+		return 0, i18n.New("无法打开播放窗口")
 	}
 	p.popoutMu.Unlock()
 
 	onWindows := runtime.GOOS == "windows"
 	width, height, minHeight := 960, 540, 270
+	url := playerWindowURL
 	if audio {
+		url += "&audio=1"
 		width, height, minHeight = 560, 700, 420
 	}
 	maximise := application.ButtonEnabled
 	if onWindows && !audio {
 		maximise = application.ButtonHidden
 	}
-	popout := app.Window.NewWithOptions(application.WebviewWindowOptions{
+	popout := application.NewWindow(application.WebviewWindowOptions{
 		Name:      "player",
 		Title:     i18n.T("PKP 播放器"),
 		Width:     width,
 		Height:    height,
 		MinWidth:  480,
 		MinHeight: minHeight,
-		URL:       playerWindowURL,
+		URL:       url,
 		// Shown once shaped like the picture, so it never jumps.
 		Hidden: true,
 		// Letterboxing and the moment before the first frame are black, as
@@ -156,13 +177,16 @@ func (p *PlayerService) OpenWindow(audio bool) error {
 			DisableFramelessWindowDecorations: true,
 		},
 	})
-	// Closing leaves the same session in the main window's playback bar.
+	ready := beginWindow(popout)
+	// The main page decides whether to stop or keep playing after the surface returns.
 	popout.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		var err error
 		p.onSurfaceThread(func() { err = p.closePopout(popout) })
 		if err != nil {
 			p.log.Warn("player: video surface could not return to the main window", "error", err)
 			e.Cancel()
+		} else {
+			finishWindow(popout, false)
 		}
 	})
 	// Fullscreen ignores the proportions; coming out, the frame is the one
@@ -185,6 +209,8 @@ func (p *PlayerService) OpenWindow(audio bool) error {
 	for _, back := range []events.WindowEventType{events.Windows.WindowUnFullscreen, events.Windows.WindowUnMinimise} {
 		popout.OnWindowEvent(back, func(*application.WindowEvent) { p.shapePopout(true) })
 	}
+	app.Window.Add(popout)
+	popout.Run()
 	opened := false
 	p.onSurfaceThread(func() {
 		if p.windowClosing {
@@ -202,11 +228,28 @@ func (p *PlayerService) OpenWindow(audio bool) error {
 		p.shapePopout(true)
 	})
 	if !opened {
+		startingWindows.Delete(popout)
 		popout.Close()
-		return i18n.New("无法打开播放窗口")
+		return 0, i18n.New("无法打开播放窗口")
 	}
+	return p.awaitPlayerWindow(popout, ready)
+}
 
-	return nil
+// Never block the UI thread: the page needs it to host the surface.
+func (p *PlayerService) awaitPlayerWindow(popout *application.WebviewWindow, ready <-chan bool) (uint, error) {
+	if awaitWindow(popout, ready, p.stop) && p.poppedOut() {
+		return popout.ID(), nil
+	}
+	var closed *application.WebviewWindow
+	var err error
+	p.onSurfaceThread(func() { closed, err = p.returnHome(popout) })
+	if closed == nil && err == nil {
+		return 0, nil // The closing hook already returned the surface.
+	}
+	if closed != nil {
+		closed.Close()
+	}
+	return 0, i18n.New("无法打开播放窗口")
 }
 
 func (p *PlayerService) configurePopoutOnSurface(window *application.WebviewWindow, audio bool) {
@@ -368,7 +411,7 @@ func (p *PlayerService) returnHome(expected *application.WebviewWindow) (*applic
 	p.popoutMu.Unlock()
 	delete(p.seeThrough, popout.ID())
 	if app := application.Get(); app != nil {
-		app.Event.Emit(EventPlayerWindowClosed)
+		app.Event.Emit(EventPlayerWindowClosed, popout.ID())
 	}
 	return popout, nil
 }
