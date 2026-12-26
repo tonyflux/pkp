@@ -2,6 +2,14 @@
 
 [简体中文](CHANGELOG.md) · English
 
+## 1.0.7 · 2026-12-27
+
+- Create desktop shortcuts for cloud files and folders, individually or in batches, without downloading the originals. Rename shortcuts in place without changing their target. Windows uses native `.lnk` files; macOS and Linux use `.pkp` files.
+- Open folders, previews, music and videos in separate windows. Closing a shortcut player saves progress and stops playback. A player detached manually still returns to the playback bar.
+- Improve sign-in, file context menus, startup recovery and playback queues. Fix upload cancellation and folder sync recovery after interruptions.
+- Usage statistics now include daily and monthly hashes of the signed-in user ID to deduplicate across devices. No raw user ID is sent in usage reports. Turn statistics off in Settings → Privacy & Security, including before sign-in. [Privacy notice](https://github.com/tonyflux/pkp/blob/v1.0.7/PRIVACY.en.md)
+- The previous cloud configuration panel has been removed. License controls are hidden unless the service and verification key are configured. No activation is required to use this release.
+
 ## 1.0.6 · 2026-12-17
 
 - Customize the seek interval, remember playback speed and choose a resume policy in playback settings; the music player also offers speed controls.
