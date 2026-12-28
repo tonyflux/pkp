@@ -596,6 +596,12 @@ export interface Account {
     "needsPassword": boolean;
 
     /**
+     * Only the public identity and its state cross the webview boundary.
+     */
+    "pkpId"?: string;
+    "pkpState"?: string;
+
+    /**
      * UsedAt is when the account was last on screen, RFC 3339.
      */
     "usedAt": string;
@@ -1087,6 +1093,7 @@ export interface DriveStatus {
      */
     "needsPassword": boolean;
     "licenseConfigured"?: boolean;
+    "identityConfigured"?: boolean;
 }
 
 /**

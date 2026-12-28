@@ -1,0 +1,302 @@
+package services
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/tonyflux/pkp/internal/drive"
+	"github.com/tonyflux/pkp/internal/netproxy"
+)
+
+var (
+	errIdentityInvalid = errors.New("invalid PKP identity")
+	errIdentityRefused = errors.New("PKP authentication refused")
+	errIdentityService = errors.New("invalid PKP service response")
+)
+
+const identityRefresh = 7 * 24 * time.Hour
+
+type pkpSession struct {
+	ID        string `json:"id"`
+	Token     string `json:"sessionToken"`
+	ExpiresAt int64  `json:"expiresAt"`
+}
+
+// Only the system vault may persist this. Never put the credential in the
+// account list, the file index or the webview.
+type identityCache struct {
+	Login                                identityLogin
+	Session                              pkpSession
+	Issuer, Folder, File, Modified, Hash string
+	Checked                              int64
+}
+
+func (d *DriveService) identityKey(key, user string) string {
+	h := sha256.Sum256([]byte(d.configDir + "\x00" + key + "\x00" + user))
+	return "pkp-identity/" + hex.EncodeToString(h[:])
+}
+
+func (d *DriveService) forgetIdentity(key, user string) {
+	if user != "" && d.vault != nil && d.vault.DeletePassword(d.identityKey(key, user)) != nil {
+		d.log.Warn("PKP: could not remove the cached identity")
+	}
+}
+
+func (op *cloudOp) cachedIdentity(base string) identityCache {
+	var cache identityCache
+	if op.d.vault == nil {
+		return cache
+	}
+	raw, err := op.d.vault.Password(op.d.identityKey(op.s.key, op.user))
+	if err != nil || json.Unmarshal([]byte(raw), &cache) != nil || cache.Issuer != base || cache.Folder == "" || cache.File == "" ||
+		!validSecret(cache.Login.Credential) || cache.Login.ID != identityID(cache.Login.Credential) || cache.Checked > time.Now().Unix() {
+		return identityCache{}
+	}
+	if !cache.Session.reusable(cache.Login.ID) {
+		cache.Session = pkpSession{}
+	}
+	return cache
+}
+
+func (op *cloudOp) rememberIdentity(cache identityCache) {
+	if op.d.vault == nil {
+		return
+	}
+	data, err := json.Marshal(cache)
+	if err != nil || op.d.vault.SetPassword(op.d.identityKey(op.s.key, op.user), string(data)) != nil {
+		op.d.log.Debug("PKP: using an in-memory session only")
+	}
+}
+
+// Reuse the drive's existing sync. Its index is an invalidation hint only:
+// never create a credential based on a missing or stale index entry.
+func (c *identityCache) changed(s *accountSession) bool {
+	idx := s.index()
+	if idx == nil {
+		return false
+	}
+	p := idx.syncer.Progress()
+	if !p.Ready || p.Phase != "idle" || p.Error != "" {
+		return false
+	}
+	if synced, err := time.Parse(time.RFC3339, p.SyncedAt); err == nil && synced.Unix() < c.Checked {
+		return false
+	}
+	dir, found, err := idx.store.Get(c.Folder)
+	if err != nil {
+		return false
+	}
+	if !found || dir.Trashed || dir.ParentID != "" || dir.Name != ".pkp" || dir.Kind != drive.KindFolder {
+		return true
+	}
+	file, found, err := idx.store.Get(c.File)
+	return err == nil && (!found || file.Trashed || file.ParentID != c.Folder || file.Name != identityFile || file.Kind != drive.KindFile ||
+		(c.Modified != "" && file.ModifiedTime != c.Modified) || (c.Hash != "" && file.Hash != c.Hash))
+}
+
+func (s *accountSession) stopPKPLocked() {
+	if s.pkpCancel != nil {
+		s.pkpCancel()
+	}
+	s.pkpCancel, s.pkpSync = nil, nil
+	s.pkp, s.pkpState = pkpSession{}, ""
+}
+
+func identityBase(raw string) string {
+	base, err := url.Parse(raw)
+	if err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" ||
+		(base.Scheme != "https" && !(base.Scheme == "http" && (base.Hostname() == "localhost" || base.Hostname() == "127.0.0.1" || base.Hostname() == "::1"))) {
+		return ""
+	}
+	return base.JoinPath("v1/identity").String()
+}
+
+func (d *DriveService) startPKP(s *accountSession) {
+	base := identityBase(d.opts.IdentityAPIURL)
+	license := d.licenseConfigured()
+	if d.opts.IdentityAPIURL == "" && !license {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d.shuttingDown() || s.client == nil || s.needsPassword || s.pkpCancel != nil {
+		return
+	}
+	if d.opts.IdentityAPIURL != "" && base == "" {
+		s.pkpState = "config"
+	}
+	if base == "" && !license {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.pkpCancel = cancel
+	var wake chan struct{}
+	if base != "" {
+		wake = make(chan struct{}, 1)
+		s.pkpSync, s.pkpState = wake, "pending"
+	}
+	op := cloudOp{d: d, s: s, client: s.client, user: s.rec.UserID, generation: s.licenseGeneration}
+	s.pkpWG.Go(func() {
+		s.pkpRun.Lock()
+		defer s.pkpRun.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		if base == "" {
+			_, _ = d.CheckLicense(ctx, s.key)
+			return
+		}
+		op.identityLoop(ctx, base, wake, license)
+	})
+}
+
+func validSecret(text string) bool {
+	if len(text) != 64 {
+		return false
+	}
+	var raw [32]byte
+	_, err := hex.Decode(raw[:], []byte(text))
+	return err == nil
+}
+
+func identityServiceError(status int, err error) error {
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return errIdentityRefused
+	case status == 0 && err != nil, status == http.StatusTooManyRequests, status >= 500:
+		return err
+	default:
+		return errIdentityService
+	}
+}
+
+func (session pkpSession) reusable(id string) bool {
+	remaining := time.Until(time.Unix(session.ExpiresAt, 0))
+	return session.ID == id && validSecret(session.Token) && remaining > time.Minute && remaining <= 25*time.Hour
+}
+
+func (op *cloudOp) exchange(ctx context.Context, base string, login identityLogin) (pkpSession, error) {
+	var session pkpSession
+	status, _, err := postPKPJSON(ctx, netproxy.Client(), base+"/login", login, &session)
+	if err != nil || !session.reusable(login.ID) {
+		return pkpSession{}, identityServiceError(status, err)
+	}
+	return session, op.live(ctx)
+}
+
+func (op *cloudOp) publish(ctx context.Context, session pkpSession, state string) {
+	s := op.s
+	s.mu.Lock()
+	if ctx.Err() != nil || s.client != op.client || s.licenseGeneration != op.generation || op.d.shuttingDown() {
+		s.mu.Unlock()
+		return
+	}
+	changed := s.pkpState != state || s.pkp.ID != session.ID
+	s.pkp, s.pkpState = session, state
+	s.mu.Unlock()
+	if changed {
+		op.d.emitAccounts()
+	}
+}
+
+func (op *cloudOp) identityLoop(ctx context.Context, base string, wake <-chan struct{}, license bool) {
+	s, d := op.s, op.d
+	cache := op.cachedIdentity(base)
+	defer func() {
+		s.mu.RLock()
+		expired := s.needsPassword
+		s.mu.RUnlock()
+		if expired {
+			d.forgetIdentity(s.key, op.user)
+		}
+	}()
+	backoff := time.Minute
+	for ctx.Err() == nil {
+		attempt, cancel := context.WithTimeout(ctx, driveTimeout)
+		err := op.live(attempt)
+		if err == nil && cache.File != "" && (time.Since(time.Unix(cache.Checked, 0)) >= identityRefresh || cache.changed(s)) {
+			d.forgetIdentity(s.key, op.user)
+			cache = identityCache{}
+			op.publish(ctx, pkpSession{}, "pending")
+		}
+		var dirty bool
+		if err == nil && cache.File == "" {
+			cache, err = op.roam(attempt, base, license)
+			license = false
+			if err == nil {
+				cache.Issuer, dirty = base, true
+			}
+		}
+		if err == nil && !cache.Session.reusable(cache.Login.ID) {
+			if err = op.live(attempt); err == nil {
+				var session pkpSession
+				session, err = op.exchange(attempt, base, cache.Login)
+				if err == nil {
+					cache.Session, dirty = session, true
+				}
+			}
+		}
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		if sessionEnded(err) {
+			d.classify(s, op.client, err)
+			return
+		}
+		state, delay := "offline", backoff
+		backoff = min(2*backoff, 30*time.Minute)
+		switch {
+		case err == nil:
+			state, backoff = "ready", time.Minute
+			delay = min(time.Until(time.Unix(cache.Session.ExpiresAt, 0))-time.Minute, time.Until(time.Unix(cache.Checked, 0).Add(identityRefresh)))
+		case errors.Is(err, errIdentityInvalid), errors.Is(err, errLicenseInvalid), errors.Is(err, errLicenseConflict), errors.Is(err, errLicenseOwner):
+			d.forgetIdentity(s.key, op.user)
+			op.publish(ctx, pkpSession{}, "conflict")
+			return
+		case errors.Is(err, errIdentityRefused):
+			state = "refused"
+			d.forgetIdentity(s.key, op.user)
+			cache = identityCache{}
+		case errors.Is(err, errIdentityService):
+			state = "service"
+		case !errors.Is(err, errLicenseIdentity) && time.Now().Unix() < cache.Session.ExpiresAt:
+			state = "ready"
+			delay = min(delay, time.Until(time.Unix(cache.Session.ExpiresAt, 0)))
+		}
+		if dirty && cache.File != "" {
+			op.rememberIdentity(cache)
+		}
+		session := cache.Session
+		if state != "ready" {
+			session = pkpSession{}
+		}
+		op.publish(ctx, session, state)
+		timer := time.NewTimer(delay)
+		if license {
+			_, _ = d.CheckLicense(ctx, s.key)
+			license = false
+		}
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				break wait
+			case <-wake:
+				if cache.File != "" && cache.changed(s) {
+					timer.Stop()
+					break wait
+				}
+			}
+		}
+	}
+}

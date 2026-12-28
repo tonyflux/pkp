@@ -99,6 +99,16 @@ var version string
 // verify signed /.pkp/license.json roaming documents (-X main.licensePublicKey=…).
 var licensePublicKey string
 
+func identityAPI() string {
+	if api, ok := os.LookupEnv("PKP_IDENTITY_API"); ok {
+		return api
+	}
+	if releaseBuild {
+		return defaultTelemetryAPI
+	}
+	return ""
+}
+
 func licenseAPI() string {
 	if api, ok := os.LookupEnv("PKP_LICENSE_API"); ok {
 		return api
@@ -216,6 +226,7 @@ func main() {
 		APIBaseURL:       os.Getenv("PKP_DRIVE_API"),
 		AuthBaseURL:      os.Getenv("PKP_AUTH_API"),
 		SubsrelayURL:     subsrelayAPI(),
+		IdentityAPIURL:   identityAPI(),
 		LicenseAPIURL:    licenseAPI(),
 		LicensePublicKey: parseLicensePublicKey(),
 	}, player)

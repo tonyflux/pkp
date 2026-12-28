@@ -1,6 +1,37 @@
 import type { Messages } from "./types";
 
 export default {
+  "登录后将自动登录 PKP，凭证保存在云盘 /.pkp/identity.json。请勿分享。": {
+    tw: "登入後將自動登入 PKP，憑證儲存在雲端 /.pkp/identity.json。請勿分享。",
+    en: "Signing in also signs you in to PKP. Keep the credential in /.pkp/identity.json on your drive private.",
+    ja: "PKP にも自動でログインします。ドライブの /.pkp/identity.json に保存される認証情報は共有しないでください。",
+    ko: "PKP에도 자동으로 로그인합니다. 드라이브의 /.pkp/identity.json에 저장된 인증 정보를 공유하지 마세요.",
+  },
+  "PKP 已登录": { tw: "PKP 已登入", en: "Signed in to PKP", ja: "PKP にログイン済み", ko: "PKP 로그인됨" },
+  "PKP 登录中…": { tw: "PKP 登入中…", en: "Signing in to PKP…", ja: "PKP にログイン中…", ko: "PKP 로그인 중…" },
+  "PKP 暂未连接，将自动重试": { tw: "PKP 暫未連線，將自動重試", en: "PKP offline. Will retry automatically.", ja: "PKP はオフラインです。自動で再試行します。", ko: "PKP에 연결할 수 없습니다. 자동으로 다시 시도합니다." },
+  "PKP 登录服务地址无效，请检查 PKP_IDENTITY_API。": {
+    tw: "PKP 登入服務位址無效，請檢查 PKP_IDENTITY_API。",
+    en: "Invalid PKP sign-in address. Check PKP_IDENTITY_API.",
+    ja: "PKP ログイン先が無効です。PKP_IDENTITY_API を確認してください。",
+    ko: "PKP 로그인 주소가 잘못되었습니다. PKP_IDENTITY_API를 확인하세요.",
+  },
+  "PKP 登录被拒绝，将自动重试": {
+    tw: "PKP 登入遭拒，將自動重試", en: "PKP sign-in refused. Will retry automatically.",
+    ja: "PKP ログインが拒否されました。自動で再試行します。", ko: "PKP 로그인이 거부되었습니다. 자동으로 다시 시도합니다.",
+  },
+  "PKP 响应异常，请检查系统时间。将自动重试。": {
+    tw: "PKP 回應異常，請檢查系統時間。將自動重試。",
+    en: "Unexpected PKP response. Check your clock. Will retry automatically.",
+    ja: "PKP の応答が異常です。システム時刻を確認してください。自動で再試行します。",
+    ko: "PKP 응답 오류입니다. 시스템 시간을 확인하세요. 자동으로 다시 시도합니다.",
+  },
+  "PKP 凭证异常，请检查云盘 /.pkp/identity.json 后重启。": {
+    tw: "PKP 憑證異常，請檢查雲端 /.pkp/identity.json 後重新啟動。",
+    en: "PKP credential error. Check /.pkp/identity.json on your drive and restart the app.",
+    ja: "PKP 認証情報に問題があります。ドライブの /.pkp/identity.json を確認し、アプリを再起動してください。",
+    ko: "PKP 인증 정보 오류입니다. 드라이브의 /.pkp/identity.json을 확인하고 앱을 다시 시작하세요.",
+  },
   "网络连接失败，请重试": { tw: "網路連線失敗，請重試", en: "Connection failed. Please retry.", ja: "接続に失敗しました。再試行してください", ko: "연결에 실패했습니다. 다시 시도하세요" },
   "登录后可在账号菜单中添加本机备注": { tw: "登入後可在帳號選單中新增本機備註", en: "Add a local nickname from the account menu after signing in", ja: "ログイン後、アカウントメニューでローカルメモを追加できます", ko: "로그인 후 계정 메뉴에서 로컬 메모를 추가할 수 있습니다" },
   登录方式: { tw: "登入方式", en: "Sign-in method", ja: "ログイン方法", ko: "로그인 방식" },

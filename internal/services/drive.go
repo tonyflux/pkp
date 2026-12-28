@@ -96,6 +96,8 @@ type DriveOptions struct {
 	TMDBBaseURL string
 	TMDBHTTP    *http.Client
 
+	// IdentityAPIURL enables background PKP sign-in, independently of paid licenses.
+	IdentityAPIURL string
 	// LicenseAPIURL, LicensePublicKey, and LicenseHTTP configure paid roaming
 	// license verification and activation.
 	LicenseAPIURL    string
@@ -122,8 +124,9 @@ type DriveStatus struct {
 	ConfigDir   string `json:"configDir"`
 	// NeedsPassword marks an account on screen whose session died. The
 	// account is known, the password is not: the UI asks for it in place.
-	NeedsPassword     bool `json:"needsPassword"`
-	LicenseConfigured bool `json:"licenseConfigured,omitempty"`
+	NeedsPassword      bool `json:"needsPassword"`
+	LicenseConfigured  bool `json:"licenseConfigured,omitempty"`
+	IdentityConfigured bool `json:"identityConfigured,omitempty"`
 }
 
 // Entry is one row of the file browser.
@@ -503,6 +506,9 @@ func (d *DriveService) ServiceStartup(ctx context.Context, _ application.Service
 		// user still needs the UI to fix it.
 		d.log.Warn("drive: no usable session", "error", err)
 	}
+	for _, s := range d.sessions() {
+		d.startPKP(s)
+	}
 	if manager, err := d.syncManager(); err != nil {
 		d.log.Error("sync: durable store unavailable", "error", err)
 	} else {
@@ -514,10 +520,11 @@ func (d *DriveService) ServiceStartup(ctx context.Context, _ application.Service
 // Status describes the account on screen.
 func (d *DriveService) Status() DriveStatus {
 	status := DriveStatus{
-		LicenseConfigured: d.licenseConfigured(),
-		ClientID:          d.profile().ClientID,
-		APIBaseURL:        d.apiBaseURL(),
-		ConfigDir:         d.configDir,
+		LicenseConfigured:  d.licenseConfigured(),
+		IdentityConfigured: d.opts.IdentityAPIURL != "",
+		ClientID:           d.profile().ClientID,
+		APIBaseURL:         d.apiBaseURL(),
+		ConfigDir:          d.configDir,
 	}
 	s, err := d.active()
 	if err != nil {
@@ -563,6 +570,12 @@ func (d *DriveService) shuttingDown() bool {
 func (d *DriveService) ServiceShutdown() error {
 	d.stopping.Store(true)
 	d.stopShortcuts(context.Canceled)
+	for _, s := range d.sessions() {
+		s.mu.Lock()
+		s.stopPKPLocked()
+		s.mu.Unlock()
+		s.pkpWG.Wait()
+	}
 	d.closeMCP()
 	d.CancelSignIn()
 	// LAN preparation shares the account queues; revoke readers and settle it
@@ -1683,6 +1696,7 @@ func (d *DriveService) expire(s *accountSession, client *drive.Client) {
 	// It was turned down, or there was none: the next sign-in brings one.
 	s.password = ""
 	s.needsPassword = true
+	s.stopPKPLocked()
 	epoch := s.sessionEpoch.Add(1)
 	s.mu.Unlock()
 	d.closeIndexLocked(s)
@@ -1825,6 +1839,15 @@ func (d *DriveService) syncLoop(s *accountSession, idx *indexSession, client *dr
 	ticker := time.NewTicker(indexSyncInterval)
 	defer ticker.Stop()
 	ended := func(err error) bool {
+		if err == nil {
+			s.mu.RLock()
+			wake := s.pkpSync
+			s.mu.RUnlock()
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
 		if !sessionEnded(err) {
 			return false
 		}

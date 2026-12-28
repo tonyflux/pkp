@@ -43,6 +43,8 @@ type licenseFixture struct {
 	devices     map[string]bool
 	trashCalls  int
 	failUpload  bool
+	requests    map[string]int
+	vault       memoryVault
 }
 
 func newLicenseFixture(t *testing.T) (*licenseFixture, *httptest.Server) {
@@ -63,6 +65,7 @@ func newLicenseFixture(t *testing.T) (*licenseFixture, *httptest.Server) {
 		data:       map[string][]byte{},
 		maxDevices: 2,
 		devices:    map[string]bool{},
+		requests:   map[string]int{},
 	}
 	api.Config.Handler = http.HandlerFunc(lf.serveDrive)
 	licSrv := httptest.NewServer(http.HandlerFunc(lf.serveLicense))
@@ -87,6 +90,9 @@ func (f *licenseFixture) userForAuth(r *http.Request) string {
 }
 
 func (f *licenseFixture) serveDrive(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.requests[r.Method+" "+r.URL.Path]++
+	f.mu.Unlock()
 	if strings.HasPrefix(r.URL.Path, "/cloud-content/") {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -175,7 +181,7 @@ func (f *licenseFixture) serveDrive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		if strings.HasPrefix(id, "temp-") && r.URL.Query().Get("usage") == "" {
+		if strings.HasPrefix(id, "temp-") && f.data[id] != nil {
 			file.Phase = drive.PhaseComplete
 			f.files[user][id] = file
 		}
@@ -191,6 +197,13 @@ func (f *licenseFixture) serveDrive(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.writes = append(f.writes, "rename:"+id)
+		for _, other := range f.files[user] {
+			if other.ParentID == file.ParentID && other.Name == body.Name && other.ID != id {
+				w.WriteHeader(http.StatusBadRequest)
+				writeLicenseJSON(w, map[string]string{"error": "file_duplicated_name"})
+				return
+			}
+		}
 		file.Name = body.Name
 		f.files[user][id] = file
 		writeLicenseJSON(w, file)
@@ -331,6 +344,9 @@ func startLicenseService(t *testing.T, f *licenseFixture, licURL string, pub ed2
 	t.Cleanup(func() { _ = svc.ServiceShutdown() })
 	a := signIn(t, svc, SignInRequest{Login: "a@example.com", Password: "pw-a"}).Account.ID
 	b := signIn(t, svc, SignInRequest{Login: "b@example.com", Password: "pw-b"}).Account.ID
+	for _, s := range svc.sessions() {
+		s.pkpWG.Wait()
+	}
 	return svc, a, b
 }
 

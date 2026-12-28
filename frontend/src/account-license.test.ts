@@ -170,6 +170,16 @@ describe("account PKP license in Settings", () => {
     expect(row("b").querySelector(".license-panel")).toBeNull();
   });
 
+  it.each(["config", "refused", "service", "offline"])("does not blame the cloud file for %s failures", async (pkpState) => {
+    backend.list[0].pkpState = pkpState;
+    backend.list[1].pkpState = "conflict";
+    accounts.list = backend.list;
+    await mount();
+    const msg = row("a").querySelector(".pkp-state")!.textContent;
+    expect(msg).toContain(pkpState === "config" ? "PKP_IDENTITY_API" : "自动重试");
+    expect(msg).not.toContain("identity.json");
+    expect(row("b").querySelector(".pkp-state")!.textContent).toContain("identity.json");
+  });
   it("does not check licenses automatically on mount", async () => {
     await mount();
     expect(backend.check).not.toHaveBeenCalled();

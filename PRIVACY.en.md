@@ -59,9 +59,21 @@ Development deployments may override the subtitle endpoint with `PKP_SUBSRELAY_A
 
 TMDB title-matching requests are sent to the TMDB API only after users configure their own TMDB credentials. They do not use shared developer credentials or a PKP TMDB proxy. Requests include the title query used for matching, the language, and credentials; no requests are made to TMDB when it is not configured. Matching information returned by TMDB, such as titles, is not sent directly as model context, but content that has become part of users’ directory names may still be sent as part of paths.
 
+## Automatic PKP sign-in
+
+In production, after each successful PikPak sign-in and at startup for every signed-in account, including free accounts, PKP registers or signs in to a PKP account in the background without another prompt. This is independent of licensing and **continues when usage statistics are off**. Failure does not block PikPak sign-in or normal drive use.
+
+- **In PikPak:** PKP creates or reuses `/.pkp/identity.json` containing a random secret and a PKP ID, not the raw PikPak user ID. The app derives a credential locally from the secret and the current PikPak user ID. The PKP ID itself is the account-specific fingerprint: `pkp_` followed by the first 32 hexadecimal characters of the credential’s SHA-256 digest. Other devices signed in to the same PikPak account can reuse this identity. PKP does not overwrite malformed or conflicting files. **Never share the file or a folder containing it.**
+- **Sent to PKP:** The HTTPS registration/sign-in payload sent to `https://telemetry.pkpapp.cc` by default contains only the PKP ID and derived credential, not the login name, raw PikPak user ID, secret, password, drive tokens, API keys or statistics installation ID. Cloudflare processes connection information such as your IP address. The stable ID links sign-ins across devices. The service verifies possession of the credential, not PikPak account ownership or paid access.
+- **First creation:** Only when the credential is missing, the app separately submits a digest of the PikPak user ID and `.pkp` folder ID so concurrent devices can share one file. The D1 reservation expires after 90 seconds and is purged daily. A local record of the temporary upload location allows cleanup after interruptions.
+- **Local cache:** The system credential store keeps the derived credential, cloud file identifiers and 24-hour session per account. If unavailable, PKP uses memory only. PKP reuses live sessions and reads the drive again when index sync detects deletion or replacement, or when the cache reaches seven days even without an index. Cloud deletion does not immediately revoke sessions. Confirmed absence creates a new identity. Removing a local account clears its cache, not cloud or server data.
+- **Server retention:** Cloudflare D1 retains the PKP ID and credential digest until manually deleted. Daily cleanup removes expired session digests.
+
+Set `PKP_IDENTITY_API` explicitly to an empty string before launching to disable automatic PKP sign-in. Development builds have no default identity endpoint.
+
 ## Optional PKP Licenses
 
-Standard releases disable licensing by default. With a configured service and verification key, activation sends the activation code, actual PikPak user ID and device ID to the license service. Online verification also uses the license ID and roaming token. Credentials are cached locally per account and written to `/.pkp/license.json` in PikPak if you choose cloud roaming. Do not share this file. These operations are independent of usage statistics.
+Standard releases disable licensing by default. With a configured service and verification key, activation sends the activation code, actual PikPak user ID and device ID to the license service. Online verification also uses the license ID and roaming token. PKP caches licenses locally per account and automatically checks for a roaming license to restore. It writes `/.pkp/license.json` in PikPak only when you choose cloud roaming during activation or explicitly sync the license. Do not share this file. These operations are independent of usage statistics and automatic PKP sign-in.
 
 ## Usage Statistics
 

@@ -4,12 +4,11 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2026-10-18",
 	"upload_source_maps": true,
-	// The app's address (main.go defaultTelemetryAPI): this Worker's own
-	// Custom Domain: POST /v1/usage and POST /v1/crashes are the only public routes.
+	// Public usage, crash, license and identity endpoints share this Custom Domain.
 	"routes": [{ "pattern": "telemetry.pkpapp.cc", "custom_domain": true }],
 	"workers_dev": false,
 	"preview_urls": false,
-	// Purge crash reports daily, independently of dashboard traffic.
+	// Purge old crash reports, expired identity sessions and creation claims daily.
 	"triggers": { "crons": ["0 0 * * *"] },
 	"d1_databases": [
 		{

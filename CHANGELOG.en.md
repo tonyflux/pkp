@@ -2,6 +2,10 @@
 
 [简体中文](CHANGELOG.md) · English
 
+## Unreleased
+
+- Production builds now [sign in to PKP automatically](PRIVACY.en.md#automatic-pkp-sign-in) after PikPak sign-in and at startup for all signed-in accounts, including free accounts. Keep `/.pkp/identity.json` private. This is independent of statistics and licensing. When licensing is configured, PKP also checks for a roaming license to restore.
+
 ## 1.0.7 · 2026-12-27
 
 - Create desktop shortcuts for cloud files and folders, individually or in batches, without downloading the originals. Rename shortcuts in place without changing their target. Windows uses native `.lnk` files; macOS and Linux use `.pkp` files.

@@ -962,6 +962,15 @@ onBeforeUnmount(() => {
             <li v-for="a in accounts.list" :key="a.id" class="account-row">
               <AccountIdentity :account="a" class="who">
                 <MembershipBadge v-if="!a.needsPassword" :account="a.id" class="membership" />
+                <small v-if="!a.needsPassword && a.pkpState" class="pkp-state" :title="a.pkpId" role="status">
+                  <template v-if="a.pkpState === 'ready'">{{ t("PKP 已登录") }} · {{ a.pkpId?.slice(-8) }}</template>
+                  <template v-else-if="a.pkpState === 'pending'">{{ t("PKP 登录中…") }}</template>
+                  <template v-else-if="a.pkpState === 'conflict'">{{ t("PKP 凭证异常，请检查云盘 /.pkp/identity.json 后重启。") }}</template>
+                  <template v-else-if="a.pkpState === 'config'">{{ t("PKP 登录服务地址无效，请检查 PKP_IDENTITY_API。") }}</template>
+                  <template v-else-if="a.pkpState === 'refused'">{{ t("PKP 登录被拒绝，将自动重试") }}</template>
+                  <template v-else-if="a.pkpState === 'service'">{{ t("PKP 响应异常，请检查系统时间。将自动重试。") }}</template>
+                  <template v-else>{{ t("PKP 暂未连接，将自动重试") }}</template>
+                </small>
               </AccountIdentity>
               <div class="row-side">
                 <span class="row-state" :class="accountState(a).tone">{{ accountState(a).text }}</span>
@@ -1075,7 +1084,7 @@ onBeforeUnmount(() => {
                     </form>
                   </template>
                 </template>
-                <p>{{ t("免费用户不会在云盘创建 .pkp 目录。激活后若勾选云端漫游，将写入带 Ed25519 签名与当前 PikPak 用户 ID 绑定的 /.pkp/license.json，用于其他设备无感恢复。") }}</p>
+                <p>{{ t("启用许可证漫游后，其他设备可通过云盘 /.pkp/license.json 恢复付费权益。请勿分享此文件。") }}</p>
               </div>
             </li>
           </ul>
@@ -2308,6 +2317,13 @@ onBeforeUnmount(() => {
 
 .account-row .membership {
   margin-top: 3px;
+}
+
+.account-row .pkp-state {
+  margin-top: 3px;
+  color: var(--fg-dim);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .row-side {

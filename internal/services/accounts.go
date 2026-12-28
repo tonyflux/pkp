@@ -81,6 +81,9 @@ type Account struct {
 	// NeedsPassword marks an account whose session ended: it stays listed,
 	// its uploads wait, and it needs sign-in again before anything of it works.
 	NeedsPassword bool `json:"needsPassword"`
+	// Only the public identity and its state cross the webview boundary.
+	PKPID    string `json:"pkpId,omitempty"`
+	PKPState string `json:"pkpState,omitempty"`
 	// UsedAt is when the account was last on screen, RFC 3339.
 	UsedAt string `json:"usedAt"`
 	// AIConsent is the account's Before Sending to AI choice for L1 metadata
@@ -158,7 +161,13 @@ type accountSession struct {
 	// a password, a closed one that only lists the records.
 	downloads *download.Queue
 	plays     *playLog
-	// licenseMu serializes explicit .pkp/license.json cloud operations for this session.
+	pkp       pkpSession
+	pkpState  string
+	pkpCancel context.CancelFunc
+	pkpSync   chan struct{}
+	pkpWG     sync.WaitGroup
+	pkpRun    sync.Mutex // serialize vault access across re-authentication
+	// Serialize cloud identity and license operations sharing the .pkp folder.
 	licenseMu sync.Mutex
 	// licenseGeneration also fences re-logins that reuse the client.
 	licenseGeneration uint64
@@ -253,6 +262,8 @@ func (s *accountSession) view(current bool) Account {
 		Avatar:           s.rec.Avatar,
 		Current:          current,
 		NeedsPassword:    s.needsPassword,
+		PKPID:            s.pkp.ID,
+		PKPState:         s.pkpState,
 		UsedAt:           s.rec.UsedAt,
 		AIConsent:        s.rec.AIConsent,
 		AIContentConsent: s.rec.AIContentConsent,
@@ -381,6 +392,7 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	s.mu.Lock()
 	uploads, downloads := s.uploads, s.downloads
 	s.client, s.uploads, s.downloads, s.plays, s.password = nil, nil, nil, nil, ""
+	s.stopPKPLocked()
 	s.sessionEpoch.Add(1)
 	s.mu.Unlock()
 	d.closeIndexLocked(s)
@@ -414,6 +426,8 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	}); err != nil {
 		d.log.Warn("drive: could not save the sign-in choices", "error", err)
 	}
+	s.pkpWG.Wait()
+	d.forgetIdentity(s.key, rec.UserID)
 	d.removeAccountFiles(s.key)
 	if err := d.saveAccounts(); err != nil {
 		d.log.Warn("drive: could not save the account list", "error", err)
@@ -467,6 +481,8 @@ func (d *DriveService) removeAccountFiles(key string) {
 		d.accountFile(key, "index-", ".sqlite-shm"),
 		d.accountFile(key, "plays-", ".json"),
 		d.accountFile(key, "license-", ".json"),
+		d.accountFile(key, "pkp-stage-", ".json"),
+		d.accountFile(key, "pkp-stage-", ".json.tmp"),
 		d.accountFile(key, "uploads-", ".json"),
 		d.accountFile(key, "downloads-", ".json"),
 		d.organizePath(key),

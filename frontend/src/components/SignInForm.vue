@@ -147,6 +147,7 @@ async function submit() {
         </div>
       </template>
     </div>
+    <p v-if="drive.status?.identityConfigured" class="foot">{{ t("登录后将自动登录 PKP，凭证保存在云盘 /.pkp/identity.json。请勿分享。") }}</p>
   </form>
 </template>
 

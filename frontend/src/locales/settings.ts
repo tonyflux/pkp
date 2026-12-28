@@ -625,11 +625,11 @@ export default {
     ko: "/.pkp/license.json에 로밍 자격 증명 저장",
   },
   激活许可证: { tw: "啟用授權", en: "Activate license", ja: "ライセンスを有効化", ko: "라이선스 활성화" },
-  "免费用户不会在云盘创建 .pkp 目录。激活后若勾选云端漫游，将写入带 Ed25519 签名与当前 PikPak 用户 ID 绑定的 /.pkp/license.json，用于其他设备无感恢复。": {
-    tw: "免費用戶不會在雲端建立 .pkp 目錄。啟用後若勾選雲端漫遊，將寫入附帶 Ed25519 簽章並與目前 PikPak 使用者 ID 綁定的 /.pkp/license.json，用於其他裝置無感恢復。",
-    en: "Free users never get a .pkp folder on their drive. When activated with cloud roaming enabled, an Ed25519-signed /.pkp/license.json bound to this PikPak user ID is saved for seamless recovery on other devices.",
-    ja: "無料ユーザーのドライブには .pkp フォルダは作成されません。クラウドローミングを有効にしてアクティベートすると、現在の PikPak ユーザー ID に紐づく Ed25519 署名付き /.pkp/license.json が保存され、他の端末で自動復元できます。",
-    ko: "무료 사용자의 드라이브에는 .pkp 폴더를 만들지 않습니다. 클라우드 로밍을 켜고 활성화하면 현재 PikPak 사용자 ID에 바인딩된 Ed25519 서명 /.pkp/license.json이 저장되어 다른 기기에서 자동으로 복원됩니다.",
+  "启用许可证漫游后，其他设备可通过云盘 /.pkp/license.json 恢复付费权益。请勿分享此文件。": {
+    tw: "啟用授權漫遊後，其他裝置可透過雲端 /.pkp/license.json 恢復付費權益。請勿分享此檔案。",
+    en: "With license roaming enabled, other devices can restore paid features from /.pkp/license.json on your drive. Do not share this file.",
+    ja: "ライセンスのローミングを有効にすると、他の端末でドライブの /.pkp/license.json から有料機能を復元できます。このファイルは共有しないでください。",
+    ko: "라이선스 로밍을 켜면 다른 기기에서 드라이브의 /.pkp/license.json으로 유료 기능을 복원할 수 있습니다. 이 파일을 공유하지 마세요.",
   },
   "{n} 个账号": {
     tw: "{n} 個帳號",

@@ -214,8 +214,10 @@ func (d *DriveService) finishSignIn(trial *drive.TokenManager, tok drive.Token, 
 	}
 	s.mu.Lock()
 	s.licenseGeneration++
+	s.stopPKPLocked()
 	s.mu.Unlock()
 	d.refreshProfile(s)
+	d.startPKP(s)
 	d.emitAccounts()
 	d.notifySignIn()
 	return SignInResult{Status: d.Status(), Account: s.view(d.isCurrent(s)), Existed: existing != nil}, nil
