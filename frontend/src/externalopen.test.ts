@@ -7,6 +7,7 @@ const backend = vi.hoisted(() => ({
   pendingRead: null as null | (() => Promise<ExternalOpen[]>),
   tucked: [] as number[],
   account: "a",
+  ownerExpired: false,
   resolve: vi.fn(),
   remember: vi.fn(),
   queue: vi.fn(),
@@ -49,7 +50,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
     if (name === "InspectShare") return { shareId: "Share_123", url: args[1], title: "Travel collection", owner: "Sample owner", status: "OK", statusText: "", fileCount: 1, entries: [], nextPageToken: "", passCodeToken: "share-capability" };
     if (name === "SwitchAccount") backend.account = args[0] as string;
     if (name === "SwitchAccount" || name === "Status") return { configured: true, accountId: backend.account };
-    if (name === "Accounts") return [{ id: "a", label: "Account A" }, { id: "b", label: "Account B" }];
+    if (name === "Accounts") return [{ id: "a", label: "Account A" }, { id: "b", label: "Account B", needsPassword: backend.ownerExpired }];
     if (name === "SyncFolders") { backend.folderCalls.push(args); return backend.folderRead ? backend.folderRead(args[0] as string, args[1] as string) : backend.folders; }
     if (name === "SearchFolders") return { ready: true, folders: backend.folders.map((folder) => ({ ...folder, trail: [{ id: folder.id, name: folder.name }] })) };
     return null;
@@ -114,6 +115,7 @@ beforeEach(async () => {
   assistant.busy = "";
   assistant.running = false;
   backend.account = "a";
+  backend.ownerExpired = false;
   for (const mock of [backend.resolve, backend.remember, backend.queue, backend.track, backend.viewer, backend.children, backend.child]) mock.mockReset();
   backend.send.mockReset();
   Object.assign(player, { owner: "", presentation: "off", index: -1, playlist: [], stopOnClose: false });
@@ -275,6 +277,72 @@ describe("local PKP shortcuts", () => {
     if (remember) expect(backend.remember).toHaveBeenCalledWith(item.value, "approval");
     else expect(backend.remember).not.toHaveBeenCalled();
     expect(backend.viewer).toHaveBeenCalledWith("b", expect.objectContaining({ entry: document.entry }));
+  });
+
+  it.each([true, false])("rechecks the original account and asks again after expiry during approval (remember=%s)", async remember => {
+    drive.status = status();
+    const expired = { account: "b", entry: {} };
+    const fresh = { ...document, confirm: true, remember: "fresh" };
+    backend.resolve.mockResolvedValueOnce({ ...fresh, remember: "old" });
+    if (remember) backend.remember.mockResolvedValueOnce(expired).mockResolvedValue(document);
+    else backend.resolve.mockResolvedValueOnce(expired);
+    backend.resolve.mockResolvedValue(fresh);
+    add(item);
+    await vi.waitFor(() => expect(shortcutReview.value?.path).toBe(item.value));
+    shortcutReview.value!.resolve(remember ? "remember" : true);
+    await vi.waitFor(() => expect(accounts.dialog).toMatchObject({ kind: "signin", account: "b" }));
+    expect(backend.pending).toEqual([item]);
+    await completeQRSignIn({ status: status(), account: { id: "b" }, existed: true } as SignInResult);
+    await vi.waitFor(() => expect(shortcutReview.value?.name).toBe(document.entry.name));
+    expect(backend.viewer).not.toHaveBeenCalled();
+    expect(backend.remember).toHaveBeenCalledTimes(remember ? 1 : 0);
+    shortcutReview.value!.resolve(remember ? "remember" : true);
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    if (remember) expect(backend.remember).toHaveBeenLastCalledWith(item.value, "fresh");
+    expect(backend.viewer).toHaveBeenCalledWith("b", expect.objectContaining({ entry: document.entry }));
+    expect(backend.account).toBe("a");
+  });
+
+  it("offers sign-in if the account expires with a review visible and respects cancellation", async () => {
+    drive.status = status();
+    backend.resolve.mockResolvedValue({ ...document, confirm: true, remember: "old" });
+    add(item);
+    await vi.waitFor(() => expect(shortcutReview.value?.name).toBe(document.entry.name));
+    backend.ownerExpired = true;
+    await loadAccounts();
+    await vi.waitFor(() => expect(accounts.dialog).toMatchObject({ kind: "signin", account: "b" }));
+    expect(shortcutReview.value).toBeNull();
+    closeAccountDialog();
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(backend.viewer).not.toHaveBeenCalled();
+    expect(backend.remember).not.toHaveBeenCalled();
+  });
+
+  it("does not follow a swapped shortcut after restoring its owner", async () => {
+    drive.status = status();
+    backend.resolve.mockResolvedValueOnce({ ...document, confirm: true }).mockResolvedValueOnce({ account: "b", entry: {} }).mockResolvedValue(video);
+    add(item);
+    await vi.waitFor(() => expect(shortcutReview.value?.path).toBe(item.value));
+    shortcutReview.value!.resolve(true);
+    await vi.waitFor(() => expect(accounts.dialog?.kind).toBe("signin"));
+    await completeQRSignIn({ status: status(), account: { id: "b" }, existed: true } as SignInResult);
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(backend.track).not.toHaveBeenCalled();
+    expect(backend.viewer).not.toHaveBeenCalled();
+    expect(ui.message).toContain("目标已变化");
+  });
+
+  it("does not open the viewer if saving the original fails", async () => {
+    drive.status = status();
+    backend.resolve.mockResolvedValue({ ...document, confirm: true, remember: "approval" });
+    backend.remember.mockRejectedValue(new Error("无法保存原件记录"));
+    add(item);
+    await vi.waitFor(() => expect(shortcutReview.value?.canRemember).toBe(true));
+    shortcutReview.value!.resolve("remember");
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(backend.viewer).not.toHaveBeenCalled();
+    expect(backend.tucked).toEqual([]);
+    expect(ui.message).toContain("无法保存原件记录");
   });
 
   it("confirms an unknown shell source without exposing the local key", async () => {

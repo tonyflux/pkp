@@ -61,6 +61,13 @@ type PlayerSession struct {
 	StopOnClose          bool                  `json:"stopOnClose"`
 	ResumePrompt         *PlaybackResumePrompt `json:"resumePrompt"`
 	ResumePromptInPlayer bool                  `json:"resumePromptInPlayer"`
+	ResumeNotice         *PlaybackResumeNotice `json:"resumeNotice"`
+}
+
+// PlaybackResumeNotice offers a restart only for the play that actually resumed.
+type PlaybackResumeNotice struct {
+	ID       int64   `json:"id"`
+	Position float64 `json:"position"`
 }
 
 // PlayerCommand is a session change asked for in the separate window.
@@ -71,7 +78,7 @@ type PlayerCommand struct {
 	Index int `json:"index"`
 	// Mode is the play mode for "mode", as in PlayerSession.
 	Mode string `json:"mode,omitempty"`
-	// PromptID identifies the resume question answered by the player window.
+	// PromptID identifies the resume question or restart notice in the player window.
 	PromptID int64 `json:"promptId,omitempty"`
 }
 

@@ -96,6 +96,9 @@ type DriveOptions struct {
 	TMDBBaseURL string
 	TMDBHTTP    *http.Client
 
+	// PersonalAPIURL is the independent, opt-in PKP sign-in service.
+	PersonalAPIURL string
+
 	// LicenseAPIURL, LicensePublicKey, and LicenseHTTP configure paid roaming
 	// license verification and activation.
 	LicenseAPIURL    string
@@ -492,7 +495,7 @@ func (d *DriveService) telemetryUserID() string {
 // ServiceStartup restores every stored session.
 func (d *DriveService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	d.appDone = ctx.Done()
-	context.AfterFunc(ctx, func() { d.stopShortcuts(context.Canceled) })
+	context.AfterFunc(ctx, func() { d.stopWorkspaceOperations(context.Canceled) })
 	// Library users have no application event loop; explicit tests remain available.
 	if application.Get() != nil {
 		d.viewerDispatch = application.InvokeAsync
@@ -562,7 +565,7 @@ func (d *DriveService) shuttingDown() bool {
 // position it records.
 func (d *DriveService) ServiceShutdown() error {
 	d.stopping.Store(true)
-	d.stopShortcuts(context.Canceled)
+	d.stopWorkspaceOperations(context.Canceled)
 	d.closeMCP()
 	d.CancelSignIn()
 	// LAN preparation shares the account queues; revoke readers and settle it
@@ -1683,6 +1686,7 @@ func (d *DriveService) expire(s *accountSession, client *drive.Client) {
 	// It was turned down, or there was none: the next sign-in brings one.
 	s.password = ""
 	s.needsPassword = true
+	s.resetPersonalLocked()
 	epoch := s.sessionEpoch.Add(1)
 	s.mu.Unlock()
 	d.closeIndexLocked(s)

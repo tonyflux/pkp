@@ -119,6 +119,8 @@ type accountRecord struct {
 	// same for L2 content. Each account decides for its own files.
 	AIConsent        bool `json:"aiConsent,omitempty"`
 	AIContentConsent bool `json:"aiContentConsent,omitempty"`
+	// Empty asks once, "off" declines, otherwise the public key pinned on consent.
+	PersonalLogin string `json:"personalLogin,omitempty"`
 }
 
 type accountsFile struct {
@@ -158,10 +160,12 @@ type accountSession struct {
 	// a password, a closed one that only lists the records.
 	downloads *download.Queue
 	plays     *playLog
-	// licenseMu serializes explicit .pkp/license.json cloud operations for this session.
-	licenseMu sync.Mutex
-	// licenseGeneration also fences re-logins that reuse the client.
-	licenseGeneration uint64
+	// Serialize operations on the shared /.pkp directory, never across accounts.
+	cloudMu sync.Mutex
+	// cloudGeneration also fences re-logins that reuse the client.
+	cloudGeneration uint64
+	personal        personalSession
+	personalCancel  context.CancelFunc
 }
 
 func (s *accountSession) record() accountRecord {
@@ -292,8 +296,8 @@ func (d *DriveService) SwitchAccount(id string) (DriveStatus, error) {
 }
 
 func (d *DriveService) selectAccountLocked(s *accountSession) {
-	if d.current != s && d.shortcutCancel != nil {
-		d.shortcutCancel(context.Canceled)
+	if d.current != s {
+		d.stopWorkspaceOperationsLocked(context.Canceled)
 	}
 	d.current = s
 }
@@ -381,6 +385,7 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	s.mu.Lock()
 	uploads, downloads := s.uploads, s.downloads
 	s.client, s.uploads, s.downloads, s.plays, s.password = nil, nil, nil, nil, ""
+	s.resetPersonalLocked()
 	s.sessionEpoch.Add(1)
 	s.mu.Unlock()
 	d.closeIndexLocked(s)
@@ -593,7 +598,14 @@ func (d *DriveService) saveAccounts() error {
 	}
 	d.accountsMu.Lock()
 	defer d.accountsMu.Unlock()
+	return d.writeAccounts(d.accountsSnapshot())
+}
+
+// Called under accountsMu. Consent changes persist the proposed snapshot
+// before publishing it, so a failed write can never authorize a later login.
+func (d *DriveService) accountsSnapshot() accountsFile {
 	d.mu.RLock()
+	defer d.mu.RUnlock()
 	file := accountsFile{Version: accountsVersion, Accounts: make([]accountRecord, 0, len(d.accounts))}
 	if d.current != nil {
 		file.Current = d.current.key
@@ -601,9 +613,7 @@ func (d *DriveService) saveAccounts() error {
 	for _, s := range d.accounts {
 		file.Accounts = append(file.Accounts, s.record())
 	}
-	d.mu.RUnlock()
-
-	return d.writeAccounts(file)
+	return file
 }
 
 // writeAccounts replaces the list while accountsMu is held.

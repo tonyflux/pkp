@@ -582,6 +582,7 @@ export const player = reactive({
   presentation: "off" as Presentation,
   // Belongs to this popout, not the track: a manual popout after returning home keeps playing.
   stopOnClose: false,
+  resumeNotice: null as PlayerSession["resumeNotice"],
   // The route the immersive player returns to.
   returnRoute: "files" as Route,
   // The owner of the file currently playing; aggregate queues may span accounts.
@@ -643,8 +644,9 @@ function applyTheme() {
 
 export function setThemeMode(mode: ThemeMode) {
   ui.themeMode = mode;
-  preferences.setItem("pkp.theme", mode);
+  const saved = preferences.setItem("pkp.theme", mode);
   applyTheme();
+  return saved;
 }
 
 // macOS switching appearance (by hand, or Auto at dusk) reaches Follow System at once.
@@ -736,7 +738,7 @@ export function forgetWallpaper() {
 
 export function setLayout(layout: "grid" | "list") {
   ui.layout = layout;
-  preferences.setItem("pkp.layout", layout);
+  return preferences.setItem("pkp.layout", layout);
 }
 
 export const videoWorksShown = computed(() => ui.view !== "trash" && ui.view !== "recent" && !(ui.view === "all" && ui.scope === "accounts") && ui.category === "video" && ui.videoLayout === "works" && !localSearchShown.value);
@@ -1449,7 +1451,11 @@ export async function loadAccounts() {
   if (!inPlayerWindow && !inMenuBarWindow && !inEdgeDockWindow) {
     for (const a of list) if (a.id !== status.accountId) void loadInbox(a.id);
   }
-  if (shortcutReview.value && !list.some((a) => a.id === shortcutReview.value?.account && !a.needsPassword)) shortcutReview.value.resolve(false);
+  if (shortcutReview.value) {
+    const owner = accountById(shortcutReview.value.account);
+    if (!owner) shortcutReview.value.resolve(false);
+    else if (owner.needsPassword) shortcutReview.value.resolve("signin");
+  }
   if (player.owner && player.presentation !== "off") {
     const owner = list.find((a) => a.id === player.owner);
     if (!owner || owner.needsPassword) void ownerLost(before.find((a) => a.id === player.owner) ?? null, !owner);
@@ -1785,7 +1791,7 @@ export function openPikPakShare(value: string): boolean {
 }
 
 // An unfamiliar location needs an explicit decision, not a modal account switch.
-type ShortcutDecision = boolean | "remember";
+type ShortcutDecision = boolean | "remember" | "signin";
 export const shortcutReview = ref<{ account: string; name: string; path: string; canRemember: boolean; resolve: (open: ShortcutDecision) => void } | null>(null);
 
 function raiseMain() {
@@ -1818,34 +1824,37 @@ async function deliverShortcut(item: ExternalOpen): Promise<OpenOutcome | "retry
     let target = item.windowId
       ? await DriveService.ShortcutChild(item.windowId, item.parentId ?? "", item.value)
       : await DriveService.ResolveShortcut(item.value);
-    if (menuBlocked.value || externalAccountChanges) return "retry";
-    if (!target.entry.id) {
-      raiseMain();
-      const account = target.account;
-      if (!accountById(account)) throw new Error(t("需要重新登录"));
-      const signedIn = await new Promise<boolean>((shortcut) => { accounts.dialog = { kind: "signin", account, shortcut }; });
-      if (!signedIn) return "cancelled";
-      target = await DriveService.ResolveShortcut(item.value);
-      if (target.account !== account || !target.entry.id) throw new Error(t("需要重新登录"));
-    }
-    if (menuBlocked.value || externalAccountChanges) return "retry";
-    const { account, entry } = target;
-    if (target.confirm) {
-      raiseMain();
-      const approval = target.remember;
-      // The supported macOS 12 WebKit predates Promise.withResolvers.
-      const accepted = await new Promise<ShortcutDecision>((resolve) => {
-        const path = item.value.startsWith("--pkp-shortcut=") ? t("未知来源") : item.value;
-        shortcutReview.value = { account, name: entry.name, path, canRemember: !!approval, resolve };
-      });
-      shortcutReview.value = null;
-      if (!accepted) return "cancelled";
+    const account = target.account;
+    let restored = false;
+    let reviewed: Entry | undefined;
+    while (!target.entry.id || target.confirm) {
       if (menuBlocked.value || externalAccountChanges) return "retry";
-      // Never follow a swapped reference after the user confirmed a different target.
-      target = accepted === "remember" && approval
-        ? await DriveService.RememberShortcut(item.value, approval)
+      raiseMain();
+      let decision: ShortcutDecision = "signin";
+      if (target.entry.id) {
+        reviewed = target.entry;
+        decision = await new Promise<ShortcutDecision>((resolve) => {
+          const path = item.value.startsWith("--pkp-shortcut=") ? t("未知来源") : item.value;
+          shortcutReview.value = { account, name: target.entry.name, path, canRemember: !!target.remember, resolve };
+        });
+        shortcutReview.value = null;
+        if (!decision) return "cancelled";
+        if (menuBlocked.value || externalAccountChanges) return "retry";
+      }
+      if (decision === "signin") {
+        if (restored || !accountById(account)) throw new Error(t("需要重新登录"));
+        const signedIn = await new Promise<boolean>((shortcut) => { accounts.dialog = { kind: "signin", account, shortcut }; });
+        if (!signedIn) return "cancelled";
+        restored = true;
+      }
+      // A login restores the owner, never the previous approval. Resolve again before opening.
+      target = decision === "remember" && target.remember
+        ? await DriveService.RememberShortcut(item.value, target.remember)
         : await DriveService.ResolveShortcut(item.value);
-      if (target.account !== account || target.entry.id !== entry.id || target.entry.name !== entry.name) throw new Error(t("快捷方式目标已变化，请重新打开"));
+      if (target.account !== account || (reviewed && target.entry.id && (target.entry.id !== reviewed.id || target.entry.name !== reviewed.name))) {
+        throw new Error(t("快捷方式目标已变化，请重新打开"));
+      }
+      if (decision !== "signin" && target.entry.id) break;
     }
     if (menuBlocked.value || externalAccountChanges) return "retry";
     const result = await openShortcutEntry(account, target.entry);
@@ -11610,10 +11619,6 @@ export function answerResumePrompt(answer: ResumeAnswer) {
 }
 
 function askResume(entry: Track, position: number, error = false): Promise<ResumeAnswer> {
-  if (entry.shortcut) {
-    resumePromptInPlayer.value = player.presentation === "window";
-    if (!resumePromptInPlayer.value) raiseMain();
-  }
   promptAnswer?.("cancel");
   // Promise.withResolvers is unavailable on the project's supported WebKit versions.
   return new Promise((resolve) => {
@@ -11627,6 +11632,7 @@ function askResume(entry: Track, position: number, error = false): Promise<Resum
 }
 
 function beginPlaybackRequest(kind: "play" | "queue" | "cancel" = "cancel") {
+  player.resumeNotice = null;
   promptAnswer?.("cancel");
   playbackRequestFromQueue = kind === "queue";
   const request = ++playRequest;
@@ -11657,14 +11663,15 @@ async function resolvePlaybackStart(account: string, entry: Track, request: numb
       const current = player.owner === account && player.playlist[player.index]?.id === entry.id && !player.state.loading ? player.state : null;
       const candidate = current && record ? current : record;
       const position = candidate && Number.isFinite(candidate.position) && candidate.position >= 5 && !playFinished(candidate.position, candidate.duration) ? candidate.position : 0;
+      if (entry.shortcut) return position;
       const answer = await askResume(entry, position, true);
       if (answer === "retry") continue;
       return answer === "start" ? 0 : answer === "resume" && position > 0 ? position : null;
     }
     if (request !== playRequest) return null;
     if (!record || !record.available || !Number.isFinite(record.position) || record.position < 5 || playFinished(record.position, record.duration)) return 0;
-    if (continueExplicitly || resumePolicy.value === "auto" || (automatic && resumePolicy.value === "ask")) return record.position;
-    if (resumePolicy.value === "start") return 0;
+    if (!continueExplicitly && resumePolicy.value === "start") return 0;
+    if (entry.shortcut || continueExplicitly || automatic || resumePolicy.value === "auto") return record.position;
     const answer = await askResume(entry, record.position);
     return answer === "resume" ? record.position : answer === "start" ? 0 : null;
   }
@@ -11718,7 +11725,7 @@ async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], st
       temporaryWindow = player.presentation === "bar" ? "bar" : "off";
       player.presentation = "window";
     }
-    // A minimised window must be restored before it can ask for progress.
+    // Restore a minimised player before looking up progress.
     const opened = await trackNativePlayback(showPlayerWindow(windowAudio));
     if (request !== playRequest) return "cancelled";
     if (!opened) return opened === false ? "cancelled" : "failed";
@@ -11755,7 +11762,10 @@ async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], st
   const result = await trackNativePlayback(commit(position));
   if (request !== playRequest) return "cancelled";
   if (result !== "opened") return result;
-  if (shortcut) void loadShortcutPlaylist(account, entry, playlist);
+  if (shortcut) {
+    if (position > 0) player.resumeNotice = { id: request, position };
+    void loadShortcutPlaylist(account, entry, playlist);
+  }
   await applyRememberedVolume();
   return request === playRequest ? "opened" : "cancelled";
 
@@ -11981,12 +11991,13 @@ function playerWindowClosed(id: number) {
   lastClosedWindow = Math.max(id, lastClosedWindow);
   if (id !== playerWindowID) return;
   playerWindowID = 0;
+  player.resumeNotice = null;
   if (player.presentation !== "window") return;
   temporaryWindow = undefined;
   if (restoreOnClose) showImmersive();
   else if (player.stopOnClose) void stopPlayback();
   else {
-    // A pending shortcut lookup must not prompt in the main window after X.
+    // Don't start a pending shortcut after its window was closed.
     if (!playbackRequestFromQueue || !nowPlaying.value) beginPlaybackRequest();
     else if (resumePromptInPlayer.value) promptAnswer?.("cancel");
     player.presentation = nowPlaying.value ? "bar" : "off";
@@ -12006,12 +12017,37 @@ function publishSession(sync = false) {
   const owner = accountById(player.owner) ?? { id: "", login: "", label: "", nickname: "", avatar: "", current: false, needsPassword: false, usedAt: "", aiConsent: false, aiContentConsent: false };
   const playlist = sync || sentPlaylist !== player.playlist ? player.playlist : null;
   sentPlaylist = player.playlist;
-  const session: PlayerSession = { playlist, index: player.index, mode: player.mode, owner, source: player.source, stopOnClose: player.stopOnClose, resumePrompt: resumePrompt.value, resumePromptInPlayer: resumePromptInPlayer.value };
+  const session: PlayerSession = {
+    playlist, index: player.index, mode: player.mode, owner, source: player.source, stopOnClose: player.stopOnClose,
+    resumePrompt: resumePrompt.value, resumePromptInPlayer: resumePromptInPlayer.value, resumeNotice: player.resumeNotice,
+  };
   void Events.Emit(PlayerSessionEvent, session).catch(() => { sentPlaylist = undefined; });
 }
 
 function sendPlayerCommand(command: PlayerCommand) {
   void Events.Emit(PlayerCommandEvent, command);
+}
+
+// The native open returns before the first frame. Don't spend the notice's lifetime loading.
+export const resumeToast = computed(() => {
+  if (!player.resumeNotice || appLocked.value) return null;
+  const state = player.state;
+  return state.running && !state.loading && !state.buffering && !state.seeking && !state.error && !state.eof ? player.resumeNotice : null;
+});
+
+// The owner clears the notice for both windows, including later session snapshots.
+if (!inPlayerWindow) watch(resumeToast, (notice, _, onCleanup) => {
+  if (!notice) return;
+  const timer = window.setTimeout(() => { player.resumeNotice = null; }, 6000);
+  onCleanup(() => window.clearTimeout(timer));
+});
+
+// The coordinator rejects a delayed click from a previous track, even on replay of the same file.
+export function restartResumedTrack(id: number) {
+  if (appLocked.value || player.resumeNotice?.id !== id) return;
+  player.resumeNotice = null;
+  if (inPlayerWindow) sendPlayerCommand({ name: "restart", index: 0, promptId: id });
+  else void trackNativePlayback(playerCommands.seekTo(0));
 }
 
 /** onPlayerCommand carries out, here, what the separate window asked for. */
@@ -12037,6 +12073,9 @@ function onPlayerCommand(command: PlayerCommand) {
       break;
     case "mode":
       if (command.mode) setPlayMode(command.mode as PlayMode);
+      break;
+    case "restart":
+      if (command.promptId) restartResumedTrack(command.promptId);
       break;
     case "resume:resume":
     case "resume:start":
@@ -12084,6 +12123,7 @@ export async function playAt(index: number, automatic = false, fromPlayerWindow 
   temporaryWindow = undefined;
   player.index = index;
   player.owner = owner;
+  if (entry.shortcut && startAt > 0 && request === playRequest) player.resumeNotice = { id: request, position: startAt };
   await applyRememberedVolume();
 }
 
@@ -12413,7 +12453,7 @@ export async function bootstrap() {
       task.processed = Math.max(task.processed, Math.min(p.done, task.items.length));
     });
     watch(
-      [() => player.playlist, () => player.index, () => player.mode, () => player.presentation, () => playingOwner.value, () => player.source, () => player.stopOnClose, resumePrompt, resumePromptInPlayer],
+      [() => player.playlist, () => player.index, () => player.mode, () => player.presentation, () => playingOwner.value, () => player.source, () => player.stopOnClose, () => player.resumeNotice, resumePrompt, resumePromptInPlayer],
       () => publishSession(),
     );
     // The window came back from the menu bar, desktop edge dock (or the Dock), maybe with something to show.
@@ -12504,6 +12544,7 @@ export async function bootstrapPlayerWindow() {
   document.documentElement.dataset.skin = ui.skin;
   applyTransparency();
   player.presentation = "window";
+  const initialState = player.state;
   Events.On(PlayerStateEvent, (event: { data: PlayerState }) => {
     player.state = event.data;
   });
@@ -12519,6 +12560,7 @@ export async function bootstrapPlayerWindow() {
     player.mode = event.data.mode as PlayMode;
     player.source = event.data.source;
     player.stopOnClose = event.data.stopOnClose;
+    player.resumeNotice = event.data.resumeNotice;
     resumePrompt.value = event.data.resumePrompt;
     resumePromptInPlayer.value = event.data.resumePromptInPlayer;
     player.ownerInfo = event.data.owner?.id ? event.data.owner : null;
@@ -12527,7 +12569,8 @@ export async function bootstrapPlayerWindow() {
   });
   sendPlayerCommand({ name: "sync", index: 0 });
   const [state] = await Promise.all([PlayerService.State(), sessionReady]);
-  player.state = state;
+  // A live position may have arrived while waiting for the main window's queue.
+  if (player.state === initialState) player.state = state;
   // A first video shortcut has no published track yet. Confirm the native
   // host before acknowledging it, not after the main window is put away.
   const audio = nowPlaying.value ? nowPlaying.value.category === "audio" : new URLSearchParams(location.search).has("audio");

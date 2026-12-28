@@ -1,0 +1,392 @@
+package services
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/tonyflux/pkp/internal/drive"
+)
+
+// Run the real desktop protocol against an isolated PikPak + OSS fixture.
+// Only values an independent PKP service should see are accepted here.
+func personalServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var requests atomic.Int32
+	var challenge, owner, token, latest string
+	var rejectOnce bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		for _, value := range []string{"user-a", "user-b", "example.com", "pw-a", "theme", "layout", "secret", "login.json", "preferences-"} {
+			if bytes.Contains(body, []byte(value)) || strings.Contains(r.Header.Get("Authorization"), value) {
+				t.Error("unexpected account data sent to PKP")
+			}
+		}
+		if r.URL.RawQuery != "" || r.Header.Get("X-Device-Id") != "" || r.Header.Get("Cookie") != "" {
+			t.Error("unexpected metadata")
+		}
+		pointer := func() personalPointer {
+			if latest == "" {
+				return personalPointer{}
+			}
+			return personalPointer{latest, "2026-12-25T18:00:00Z"}
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/challenge":
+			if len(body) != 0 || r.Header.Get("Authorization") != "" {
+				t.Error("challenge leaked context")
+			}
+			challenge = randomLocalID() + randomLocalID()
+			writeLicenseJSON(w, map[string]string{"challenge": challenge})
+		case "POST /v1/login":
+			var proof map[string]string
+			if json.Unmarshal(body, &proof) != nil || len(proof) != 3 || proof["challenge"] != challenge || challenge == "" || r.Header.Get("Authorization") != "" {
+				t.Error("wrong proof envelope")
+				w.WriteHeader(401)
+				return
+			}
+			key, _ := hex.DecodeString(proof["publicKey"])
+			sig, _ := hex.DecodeString(proof["signature"])
+			if len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, []byte("pkp-personal-v1\n"+challenge), sig) || owner != "" && owner != proof["publicKey"] {
+				t.Error("incorrect proof or changed identity")
+				w.WriteHeader(401)
+				return
+			}
+			owner = proof["publicKey"]
+			challenge = ""
+			token = randomLocalID() + randomLocalID()
+			writeLicenseJSON(w, personalSession{Token: token, ExpiresAt: time.Now().Unix() + 1800, personalPointer: pointer()})
+		default:
+			if token == "" || r.Header.Get("Authorization") != "Bearer "+token {
+				w.WriteHeader(401)
+				return
+			}
+			switch r.Method + " " + r.URL.Path {
+			case "GET /v1/preferences":
+				writeLicenseJSON(w, pointer())
+			case "PUT /v1/preferences":
+				var b map[string]string
+				if json.Unmarshal(body, &b) != nil || len(b) != 2 || !personalHex(b["id"], 16) || b["previous"] != latest {
+					t.Error("bad compare-and-set")
+					w.WriteHeader(409)
+					return
+				}
+				if !rejectOnce {
+					rejectOnce = true
+					w.WriteHeader(401)
+					return
+				}
+				latest = b["id"]
+				writeLicenseJSON(w, pointer())
+			case "DELETE /v1/session":
+				token = ""
+				w.WriteHeader(204)
+			default:
+				t.Error("unknown route")
+				w.WriteHeader(400)
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, &requests
+}
+
+func personalDevice(t *testing.T, f *licenseFixture, server *httptest.Server, dir string) (*DriveService, string) {
+	t.Helper()
+	d := startAccounts(t, dir, f.api, &memoryVault{})
+	d.opts.PersonalAPIURL = server.URL
+	if !d.Status().Configured {
+		signIn(t, d, SignInRequest{Login: "a@example.com", Password: "pw-a"})
+	}
+	return d, d.Status().AccountID
+}
+
+func TestPersonalConsentAndRoaming(t *testing.T) {
+	ctx := t.Context()
+	f, _ := newLicenseFixture(t)
+	server, calls := personalServer(t)
+	dir := t.TempDir()
+	d, id := personalDevice(t, f, server, dir)
+	st, err := d.PersonalState(ctx, id)
+	if err != nil || st.Choice != "ask" || st.SignedIn {
+		t.Fatalf("initial: %+v %v", st, err)
+	}
+	want := PersonalPreferences{Theme: "dark", Layout: "list"}
+	if _, err = d.ResumePersonalLogin(ctx, id); !errors.Is(err, errPersonalOff) {
+		t.Fatal(err)
+	}
+	if _, err = d.BackupPreferences(ctx, id, want); !errors.Is(err, errPersonalOff) {
+		t.Fatal(err)
+	}
+	if _, err = d.RestorePreferences(ctx, id); !errors.Is(err, errPersonalOff) {
+		t.Fatal(err)
+	}
+	if _, err = d.SetPersonalLogin(ctx, id, false); err != nil {
+		t.Fatal(err)
+	}
+	d, id = personalDevice(t, f, server, dir)
+	if st, err = d.PersonalState(ctx, id); err != nil || st.Choice != "off" || calls.Load() != 0 || len(f.writes) > 0 {
+		t.Fatalf("decline was not local: %+v %v", st, err)
+	}
+	if _, err = d.ResumePersonalLogin(ctx, id); !errors.Is(err, errPersonalOff) {
+		t.Fatal(err)
+	}
+	st, err = d.SetPersonalLogin(ctx, id, true)
+	if err != nil || !st.SignedIn || st.Choice != "on" || st.BackedUpAt != "" || calls.Load() != 2 {
+		t.Fatalf("explicit sign-in: %+v %v", st, err)
+	}
+	var cred personalCredential
+	for key, file := range f.files["user-a"] {
+		if file.Name == personalLoginFile {
+			if file.ParentID != "folder" || json.Unmarshal(f.data[key], &cred) != nil || bytes.Contains(f.data[key], []byte("user-a")) {
+				t.Fatal("credential not scoped to /.pkp")
+			}
+		}
+	}
+	if len(cred.Secret) != 32 || len(f.files["user-a"]) != 2 {
+		t.Fatal("unexpected initial files")
+	}
+	saved, err := os.ReadFile(d.accountsPath())
+	encoded, _ := json.Marshal(cred.Secret)
+	bridge, _ := json.Marshal(st)
+	if err != nil || bytes.Contains(saved, encoded) || bytes.Contains(bridge, []byte(cred.PublicKey)) || bytes.Contains(bridge, encoded) || bytes.Contains(saved, []byte(d.byKey(id).personal.Token)) {
+		t.Fatal("credential or session exposed")
+	}
+	if _, err = d.RestorePreferences(ctx, id); !errors.Is(err, errPersonalBackup) {
+		t.Fatal(err)
+	}
+	if _, err = d.BackupPreferences(ctx, id, PersonalPreferences{Theme: "dark", Layout: "bad"}); !errors.Is(err, errPersonalBackup) {
+		t.Fatal(err)
+	}
+	st, err = d.BackupPreferences(ctx, id, want)
+	if err != nil || st.BackedUpAt == "" {
+		t.Fatalf("backup after server expiry: %+v %v", st, err)
+	}
+	written := len(f.writes)
+	d, id = personalDevice(t, f, server, dir)
+	if st, err = d.PersonalState(ctx, id); err != nil || st.Choice != "on" || st.SignedIn {
+		t.Fatalf("cold start: %+v %v", st, err)
+	}
+	if st, err = d.ResumePersonalLogin(ctx, id); err != nil || !st.SignedIn || st.BackedUpAt == "" {
+		t.Fatalf("auto-login: %+v %v", st, err)
+	}
+	other, key := personalDevice(t, f, server, t.TempDir())
+	if st, err = other.PersonalState(ctx, key); err != nil || st.Choice != "ask" {
+		t.Fatal("consent propagated to another device")
+	}
+	if st, err = other.SetPersonalLogin(ctx, key, true); err != nil || !st.SignedIn || st.BackedUpAt == "" {
+		t.Fatalf("roaming: %+v %v", st, err)
+	}
+	if got, err := other.RestorePreferences(ctx, key); err != nil || got != want || len(f.writes) != written {
+		t.Fatalf("read-only recovery: %+v %v", got, err)
+	}
+	want = PersonalPreferences{Theme: "system", Layout: "grid"}
+	if _, err = other.BackupPreferences(ctx, key, want); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.RestorePreferences(ctx, id); err != nil || got != want || len(f.files["user-a"]) != 4 || f.trashCalls != 0 {
+		t.Fatalf("latest signed revision: %+v %v", got, err)
+	}
+	for k, file := range f.files["user-a"] {
+		if file.Name == preferenceFilename(d.byKey(id).personal.BackupID) {
+			f.data[k] = bytes.Replace(f.data[k], []byte("system"), []byte("light"), 1)
+		}
+	}
+	if got, err := d.RestorePreferences(ctx, id); !errors.Is(err, errPersonalBackup) || got != (PersonalPreferences{}) {
+		t.Fatal("tampered backup applied")
+	}
+	before := calls.Load()
+	if st, err = d.SetPersonalLogin(ctx, id, false); err != nil || st.Choice != "off" || st.SignedIn || calls.Load() != before+1 || !d.Status().Configured || len(f.files["user-a"]) != 4 {
+		t.Fatalf("sign out: %+v %v", st, err)
+	}
+}
+
+func TestPersonalWrongOwnerAndMissingCredential(t *testing.T) {
+	ctx := t.Context()
+	f, _ := newLicenseFixture(t)
+	server, calls := personalServer(t)
+	d, a := personalDevice(t, f, server, t.TempDir())
+	f.seedCloudLicense("user-a", f.signDoc("user-a", "roam", f.now, f.now.Add(time.Hour), nil))
+	f.files["user-a"]["legacy"] = drive.File{ID: "legacy", Name: "account.json", Kind: drive.KindFile, ParentID: "folder", UserID: "user-a"}
+	if _, err := d.SetPersonalLogin(ctx, a, true); err != nil {
+		t.Fatal(err)
+	}
+	if f.files["user-a"]["legacy"].Name != "account.json" || f.files["user-a"]["lic-file"].Name != "license.json" || f.trashCalls != 0 {
+		t.Fatal("login disturbed other files")
+	}
+	b := signIn(t, d, SignInRequest{Login: "b@example.com", Password: "pw-b"}).Account.ID
+	writes := len(f.writes)
+	requests := calls.Load()
+	for k, file := range f.files["user-a"] {
+		if file.Name == personalLoginFile || file.Name == ".pkp" {
+			file.UserID = "user-b"
+			f.files["user-b"][k] = file
+			if file.Name == personalLoginFile {
+				delete(f.files["user-a"], k)
+			}
+		}
+	}
+	if _, err := d.SetPersonalLogin(ctx, b, true); !errors.Is(err, errPersonalKey) {
+		t.Fatal("copied credential accepted")
+	}
+	if _, err := d.SetPersonalLogin(ctx, a, true); !errors.Is(err, errLicenseIdentity) {
+		t.Fatal("background account accepted")
+	}
+	if _, err := d.SwitchAccount(a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.BackupPreferences(ctx, a, PersonalPreferences{Theme: "light", Layout: "list"}); !errors.Is(err, errPersonalKey) {
+		t.Fatal("missing credential accepted")
+	}
+	if _, err := d.ResumePersonalLogin(ctx, a); !errors.Is(err, errPersonalKey) {
+		t.Fatal("new identity created implicitly")
+	}
+	if st, _ := d.PersonalState(ctx, a); st.SignedIn || st.Choice != "on" || len(f.writes) != writes || calls.Load() != requests {
+		t.Fatal("wrong, lost or copied credential issued requests")
+	}
+}
+
+func TestPersonalRejectsCloudConflicts(t *testing.T) {
+	for _, problem := range []string{"file-at-root", "invalid", "duplicate", "incomplete", "foreign"} {
+		t.Run(problem, func(t *testing.T) {
+			f, _ := newLicenseFixture(t)
+			server, calls := personalServer(t)
+			d, a := personalDevice(t, f, server, t.TempDir())
+			files := f.files["user-a"]
+			root := drive.File{ID: "folder", Name: ".pkp", Kind: drive.KindFolder, UserID: "user-a"}
+			login := drive.File{ID: "login", Name: personalLoginFile, Kind: drive.KindFile, UserID: "user-a", ParentID: "folder", Phase: drive.PhaseComplete}
+			switch problem {
+			case "file-at-root":
+				root.Kind = drive.KindFile
+			case "foreign":
+				root.UserID = "user-b"
+			case "incomplete":
+				login.Phase = drive.PhasePending
+			case "duplicate":
+				dup := login
+				dup.ID = "other"
+				files[dup.ID] = dup
+			}
+			files[root.ID] = root
+			files[login.ID] = login
+			f.data[login.ID] = []byte("not a PKP credential")
+			if st, err := d.SetPersonalLogin(t.Context(), a, true); err == nil || st.SignedIn || len(f.writes) != 0 || calls.Load() != 0 {
+				t.Fatalf("existing cloud content changed: %+v %v", st, err)
+			}
+		})
+	}
+}
+
+func TestPersonalNoLateConsent(t *testing.T) {
+	for _, event := range []string{"switch-back", "lock", "disable", "remove", "sign-in"} {
+		t.Run(event, func(t *testing.T) {
+			f, _ := newLicenseFixture(t)
+			started, release := make(chan struct{}), make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/challenge" {
+					t.Error("request after cancellation")
+					w.WriteHeader(401)
+					return
+				}
+				close(started)
+				<-release
+				writeLicenseJSON(w, map[string]string{"challenge": strings.Repeat("a", 64)})
+			}))
+			t.Cleanup(server.Close)
+			defer close(release)
+			d, a := personalDevice(t, f, server, t.TempDir())
+			ctx := t.Context()
+			b := signIn(t, d, SignInRequest{Login: "b@example.com", Password: "pw-b"}).Account.ID
+			if _, err := d.SwitchAccount(a); err != nil {
+				t.Fatal(err)
+			}
+			lock := NewAppLockService(d, nil, nil)
+			done := make(chan error, 1)
+			go func() { _, err := d.SetPersonalLogin(ctx, a, true); done <- err }()
+			select {
+			case <-started:
+			case err := <-done:
+				t.Fatalf("early finish %v", err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing challenge")
+			}
+			switch event {
+			case "switch-back":
+				_, _ = d.SwitchAccount(b)
+				_, _ = d.SwitchAccount(a)
+			case "lock":
+				lock.lock()
+				lock.unlock()
+			case "disable":
+				if _, err := d.SetPersonalLogin(ctx, a, false); err != nil {
+					t.Fatal(err)
+				}
+			case "remove":
+				if _, err := d.RemoveAccount(a); err != nil {
+					t.Fatal(err)
+				}
+			case "sign-in":
+				signIn(t, d, SignInRequest{Login: "a@example.com", Password: "pw-a"})
+			}
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("cancelled approval accepted")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("request not cancelled")
+			}
+			if st, _ := d.PersonalState(ctx, a); st.Choice == "on" || st.SignedIn || len(f.writes) != 0 {
+				t.Fatal("late approval changed state")
+			}
+		})
+	}
+}
+
+func TestPersonalServiceFailureIsPrivateAndRetryable(t *testing.T) {
+	var leaked atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked.Store(true) }))
+	defer target.Close()
+	f, _ := newLicenseFixture(t)
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/secret", http.StatusTemporaryRedirect)
+	}))
+	defer bad.Close()
+	d, id := personalDevice(t, f, bad, t.TempDir())
+	ctx := context.Background()
+	if _, err := d.SetPersonalLogin(ctx, id, true); !errors.Is(err, errPersonalService) || leaked.Load() || len(f.writes) != 0 {
+		t.Fatalf("redirect reached the cloud: %v", err)
+	}
+	if st, _ := d.PersonalState(ctx, id); st.Choice != "ask" || st.SignedIn {
+		t.Fatal("failed login silently authorized")
+	}
+	server, calls := personalServer(t)
+	d.opts.PersonalAPIURL = server.URL
+	f.failUpload = true
+	if _, err := d.SetPersonalLogin(ctx, id, true); !errors.Is(err, errPersonalDrive) || calls.Load() != 1 {
+		t.Fatal("registered unavailable credential")
+	}
+	f.failUpload = false
+	if st, err := d.SetPersonalLogin(ctx, id, true); err != nil || !st.SignedIn {
+		t.Fatalf("retry failed: %v", err)
+	}
+	main, aux := shortcutWindows(d, d.byKey(id), "folder")
+	if _, err := d.SetPersonalLogin(previewTestContext(aux), id, false); err == nil {
+		t.Fatal("viewer disabled login")
+	}
+	if st, err := d.PersonalState(previewTestContext(main), id); err != nil || !st.SignedIn {
+		t.Fatal("main window lost login")
+	}
+}

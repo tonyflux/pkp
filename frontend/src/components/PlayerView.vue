@@ -13,6 +13,7 @@ import AISubtitleStatus from "./AISubtitleStatus.vue";
 import SelectMenu, { type SelectOption } from "./SelectMenu.vue";
 import SubtitleSettings from "./SubtitleSettings.vue";
 import PlaylistQueue from "./PlaylistQueue.vue";
+import PlaybackResumeToast from "./PlaybackResumeToast.vue";
 import RangeSlider from "./RangeSlider.vue";
 import SeekSettings from "./SeekSettings.vue";
 import { bytes, clock } from "../format";
@@ -42,6 +43,7 @@ import {
   player,
   playerCommands,
   popOut,
+  resumeToast,
   returnToMain,
   run,
   setFullscreen,
@@ -726,6 +728,7 @@ onBeforeUnmount(() => {
               {{ revealFileLabel }}
             </button>
           </div>
+          <PlaybackResumeToast v-else-if="resumeToast" :key="resumeToast.id" :notice="resumeToast" class="next" :class="{ beside: listOpen }" />
           <div v-else-if="showNext" key="next" class="next" :class="{ low: controlsHidden, beside: listOpen }">
             <span class="next-text">
               <span class="next-label">{{ player.mode === "one" ? t("即将重播") : t("即将播放") }}</span>
@@ -1655,6 +1658,11 @@ onBeforeUnmount(() => {
 
 @container stage (max-width: 600px) {
   .next:not(.low) { bottom: 180px; }
+}
+
+/* Keep the restart button stationary as the mouse wakes the dock. */
+@container stage (max-width: 600px) and (max-height: 310px) {
+  .next.resume-toast { bottom: 159px; padding-block: 5px; }
 }
 
 /* No trailing button: even padding on both ends. */

@@ -11,27 +11,47 @@
 #include <pthread.h>
 #include "platform_darwin.h"
 
+static int volume_attributes(const struct statfs *mount, unsigned char *uuid, int *case_sensitive) {
+ struct attrlist attrs = {0};
+ attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
+ attrs.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_FSID;
+ attrs.volattr = ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES | ATTR_VOL_UUID;
+ struct __attribute__((packed, aligned(4))) {
+  uint32_t length;
+  attribute_set_t returned;
+  fsid_t fsid;
+  vol_capabilities_attr_t caps;
+  unsigned char uuid[16];
+ } result = {0};
+ // Keep fixed offsets for missing attributes; only the returned mask makes them valid.
+ if (getattrlist(mount->f_mntonname, &attrs, &result, sizeof(result), FSOPT_NOFOLLOW | FSOPT_RETURN_REALDEV | FSOPT_PACK_INVAL_ATTRS) != 0) return errno;
+ if (result.length != sizeof(result) || !(result.returned.commonattr & ATTR_CMN_FSID) ||
+     memcmp(&result.fsid, &mount->f_fsid, sizeof(fsid_t))) return ESTALE;
+ unsigned char zero[16] = {0};
+ if (!(result.returned.volattr & ATTR_VOL_UUID) || !memcmp(result.uuid, zero, 16)) return ENOTSUP;
+ if (case_sensitive) {
+  if (!(result.returned.volattr & ATTR_VOL_CAPABILITIES) ||
+      !(result.caps.valid[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_CASE_SENSITIVE)) return ENOTSUP;
+  *case_sensitive = !!(result.caps.capabilities[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_CASE_SENSITIVE);
+ }
+ memcpy(uuid, result.uuid, 16);
+ return 0;
+}
+
 int pkp_sync_volume(const char *path, unsigned char *uuid, int *case_sensitive) {
  struct statfs mount;
  if (statfs(path, &mount) != 0) return errno;
  // APFS and HFS+ have documented Unicode canonical-equivalence semantics.
  // Unknown/network drivers cannot safely be guessed from the OS default.
  if (strcmp(mount.f_fstypename, "apfs") && strcmp(mount.f_fstypename, "hfs")) return ENOTSUP;
- struct attrlist attrs = {0};
- attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
- attrs.volattr = ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES | ATTR_VOL_UUID;
- struct __attribute__((packed, aligned(4))) {
-  uint32_t length;
-  vol_capabilities_attr_t caps;
-  unsigned char uuid[16];
- } result = {0};
- if (getattrlist(mount.f_mntonname, &attrs, &result, sizeof(result), FSOPT_NOFOLLOW) != 0) return errno;
- if (!(result.caps.valid[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_CASE_SENSITIVE)) return ENOTSUP;
- unsigned char zero[16] = {0};
- if (!memcmp(result.uuid, zero, 16)) return ENOTSUP;
- memcpy(uuid, result.uuid, 16);
- *case_sensitive = !!(result.caps.capabilities[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_CASE_SENSITIVE);
- return 0;
+ return volume_attributes(&mount, uuid, case_sensitive);
+}
+
+int pkp_file_volume(int fd, unsigned char *uuid, int *root_data) {
+ struct statfs mount;
+ if (fstatfs(fd, &mount) != 0) return errno;
+ *root_data = !!(mount.f_flags_ext & MNT_EXT_ROOT_DATA_VOL);
+ return volume_attributes(&mount, uuid, NULL);
 }
 
 int pkp_sync_rename(int fromfd, const char *from, int tofd, const char *to) {

@@ -15,6 +15,7 @@ import Orbit from "./Orbit.vue";
 import RangeSlider from "./RangeSlider.vue";
 import SelectMenu from "./SelectMenu.vue";
 import SeekSettings from "./SeekSettings.vue";
+import PlaybackResumeToast from "./PlaybackResumeToast.vue";
 import SpeedOptions from "./SpeedOptions.vue";
 import { Window } from "@wailsio/runtime";
 import Thumb from "./Thumb.vue";
@@ -35,6 +36,7 @@ import {
   playingOwner,
   playNextTrack,
   playPreviousTrack,
+  resumeToast,
   setFullscreen,
   setPlayMode,
   stopPlayback,
@@ -378,6 +380,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
           </ol>
         </div>
 
+        <PlaybackResumeToast v-if="resumeToast" :key="resumeToast.id" :notice="resumeToast" class="music-resume" />
         <div class="queue-bottom">
           <span class="queue-divider" aria-hidden="true" />
           <p>{{ folderName ? t("同一文件夹中的音频") : t("这一次的播放队列") }}</p>
@@ -967,6 +970,13 @@ h1 {
   padding: 28px 18px 22px;
   border: 1px solid var(--line);
   background: #262628;
+}
+
+.music-resume {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  max-width: calc(100% - 24px);
 }
 
 .queue-top {

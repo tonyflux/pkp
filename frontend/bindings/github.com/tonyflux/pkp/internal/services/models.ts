@@ -2466,6 +2466,24 @@ export interface OrganizeUndo {
 }
 
 /**
+ * PersonalPreferences is an allowlist, not a snapshot of local settings.
+ */
+export interface PersonalPreferences {
+    "theme": string;
+    "layout": string;
+}
+
+/**
+ * PersonalStatus contains no PikPak credentials, login keys or bearer tokens.
+ */
+export interface PersonalStatus {
+    "accountId": string;
+    "choice": string;
+    "signedIn": boolean;
+    "backedUpAt": string;
+}
+
+/**
  * PlayHistoryPage is one cloud history page merged with current local records.
  */
 export interface PlayHistoryPage {
@@ -2477,6 +2495,14 @@ export interface PlayHistoryPage {
      * UnavailableIDs reserves gone files so older pages cannot revive them.
      */
     "unavailableIds": string[] | null;
+}
+
+/**
+ * PlaybackResumeNotice offers a restart only for the play that actually resumed.
+ */
+export interface PlaybackResumeNotice {
+    "id": number;
+    "position": number;
 }
 
 /**
@@ -2509,7 +2535,7 @@ export interface PlayerCommand {
     "mode"?: string;
 
     /**
-     * PromptID identifies the resume question answered by the player window.
+     * PromptID identifies the resume question or restart notice in the player window.
      */
     "promptId"?: number;
 }
@@ -2535,6 +2561,7 @@ export interface PlayerSession {
     "stopOnClose": boolean;
     "resumePrompt": PlaybackResumePrompt | null;
     "resumePromptInPlayer": boolean;
+    "resumeNotice": PlaybackResumeNotice | null;
 }
 
 /**

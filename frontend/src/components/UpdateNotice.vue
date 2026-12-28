@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import { updates, remindUpdateLater, ignoreUpdate } from "../updatestore";
 import { openSettings } from "../store";
 import { t } from "../i18n";
 import { preferences } from "../preferences";
 const introduced = ref(preferences.getItem("pkp.updateNotice") === "1");
+const emit = defineEmits<{ (e: "open-change", open: boolean): void }>();
+const openNotice = computed(() => !!updates.state?.supported && (updates.state.notice || (!introduced.value && updates.state.automatic)));
+watch(openNotice, (value) => emit("open-change", value), { immediate: true });
+onBeforeUnmount(() => emit("open-change", false));
 const busy = computed(() => updates.pending || ["checking", "downloading", "preparing", "confirming", "installing"].includes(updates.state?.phase ?? ""));
 function dismissIntro() { introduced.value = true; preferences.setItem("pkp.updateNotice", "1"); }
 function open() { dismissIntro(); openSettings("updates"); }
 </script>
 <template>
-  <aside v-if="updates.state?.supported && (updates.state.notice || (!introduced && updates.state.automatic))" class="update-notice glass glass-sheet" role="status">
+  <aside v-if="updates.state && openNotice" class="update-notice glass glass-sheet" role="status">
     <Icon name="info" :size="18" />
     <span>{{ updates.state.notice ? t("PKP {version} 已发布", { version: updates.state.info?.version ?? '' }) : t("PKP 会自动从 GitHub 检查新版本（不会自动下载或安装），可在「关于与更新」中关闭。") }}</span>
     <div class="actions">

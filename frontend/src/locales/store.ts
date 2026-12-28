@@ -7,7 +7,7 @@ const files = (n: string) => (n === "1" ? "1 file" : `${n} files`);
 export default {
   "快捷方式目标已变化，请重新打开": { tw: "捷徑目標已變更，請重新開啟", en: "The shortcut target changed. Open it again.", ja: "ショートカットの対象が変わりました。もう一度開いてください。", ko: "바로 가기 대상이 변경되었습니다. 다시 열어 주세요." },
   "打开来自其他位置的快捷方式？": { tw: "開啟來自其他位置的捷徑？", en: "Open a shortcut from a different location?", ja: "別の場所にあるショートカットを開きますか？", ko: "다른 위치의 바로 가기를 여시겠습니까?" },
-  "快捷方式已改名或移动，请核对目标": { tw: "捷徑已改名或移動，請核對目標", en: "Shortcut renamed or moved. Check the target:", ja: "ショートカットの名前または場所が変わりました。対象を確認してください：", ko: "바로 가기의 이름이나 위치가 바뀌었습니다. 대상을 확인하세요:" },
+  "请核对旧快捷方式的账号、路径和目标：": { tw: "請核對舊捷徑的帳號、路徑和目標：", en: "Check the account, path and target of this older shortcut:", ja: "旧ショートカットのアカウント、パス、対象を確認してください：", ko: "이전 바로 가기의 계정, 경로, 대상을 확인하세요:" },
   设为原件并打开: { tw: "設為原件並開啟", en: "Set as original and open", ja: "元のショートカットとして開く", ko: "원본으로 지정하고 열기" },
   "登录后继续打开快捷方式，不切换浏览账号。": { tw: "登入後繼續開啟捷徑，不切換瀏覽帳號。", en: "After sign-in, the shortcut will open without switching the account you’re browsing.", ja: "ログイン後、閲覧中のアカウントを切り替えずにショートカットを開きます。", ko: "로그인 후 탐색 중인 계정을 전환하지 않고 바로 가기를 엽니다." },
   按修改时间: { tw: "按修改時間", en: "By date modified", ja: "更新日時順", ko: "수정한 날짜순" },
