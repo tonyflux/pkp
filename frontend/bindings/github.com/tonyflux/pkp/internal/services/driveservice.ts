@@ -328,6 +328,10 @@ export function AttachWebview(window: application$0.WebviewWindow | null): $Canc
     return $Call.ByID(1131828075, window);
 }
 
+export function BackupPreferences(account: string, prefs: $models.PersonalPreferences): $CancellablePromise<$models.PersonalStatus> {
+    return $Call.ByID(3964662659, account, prefs);
+}
+
 /**
  * BeginQRSignIn starts an anonymous grant for the web QR client. The same
  * client and stable device identity are retained for token refresh.
@@ -804,6 +808,13 @@ export function PauseDownload(account: string, id: string): $CancellablePromise<
 }
 
 /**
+ * PersonalState is local, including when the user has never answered.
+ */
+export function PersonalState(account: string): $CancellablePromise<$models.PersonalStatus> {
+    return $Call.ByID(3850112446, account);
+}
+
+/**
  * PickFolders lists the folders directly under parentID ("" = root) of
  * account, sorted by name, for a destination picker.
  */
@@ -1154,6 +1165,10 @@ export function RestoreFiles(account: string, fileIDs: string[] | null): $Cancel
     return $Call.ByID(3113181308, account, fileIDs);
 }
 
+export function RestorePreferences(account: string): $CancellablePromise<$models.PersonalPreferences> {
+    return $Call.ByID(867503585, account);
+}
+
 /**
  * RestoreShare is the only share-import mutation, called after confirmation.
  * Retain every possibly accepted write independently of its presentation status.
@@ -1183,6 +1198,13 @@ export function ResumeFile(account: string, fileID: string, position: number): $
  */
 export function ResumeFileAtSpeed(account: string, fileID: string, position: number, speed: number): $CancellablePromise<string> {
     return $Call.ByID(2639090900, account, fileID, position, speed);
+}
+
+/**
+ * ResumePersonalLogin cannot create files or turn a refusal into consent.
+ */
+export function ResumePersonalLogin(account: string): $CancellablePromise<$models.PersonalStatus> {
+    return $Call.ByID(2949465295, account);
 }
 
 /**
@@ -1446,6 +1468,14 @@ export function SetParallelDownloads(n: number): $CancellablePromise<void> {
  */
 export function SetParallelUploads(n: number): $CancellablePromise<void> {
     return $Call.ByID(1084572250, n);
+}
+
+/**
+ * SetPersonalLogin is the only call allowed to initialize a cloud identity.
+ * Decline and sign-out have no dependency on the network or the cloud folder.
+ */
+export function SetPersonalLogin(account: string, enabled: boolean): $CancellablePromise<$models.PersonalStatus> {
+    return $Call.ByID(1428102000, account, enabled);
 }
 
 /**

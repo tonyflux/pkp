@@ -73,6 +73,17 @@ func startIdentity(t *testing.T, f *licenseFixture, dir, endpoint, license strin
 	return d
 }
 
+// These identity-only fixtures have no preference server. Seed a locally
+// approved public key; the joint consent flow is exercised in personal_test.go.
+func approveIdentity(t *testing.T, d *DriveService, key string) {
+	t.Helper()
+	s := d.byKey(key)
+	if err := d.storePersonalChoice(s, strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	d.startPKP(s, false)
+}
+
 func identityState(t *testing.T, svc *DriveService, key, want string) Account {
 	t.Helper()
 	var found Account
@@ -90,6 +101,7 @@ func TestPKPIdentityRoamsAcrossStartupAndDevices(t *testing.T) {
 	d := startIdentity(t, f, dir, server, "")
 	req := SignInRequest{Login: "a@example.com", Password: "pw-a"}
 	key := signIn(t, d, req).Account.ID
+	approveIdentity(t, d, key)
 	account := identityState(t, d, key, "ready")
 	var doc identityDocument
 	for _, file := range f.files["user-a"] {
@@ -108,6 +120,7 @@ func TestPKPIdentityRoamsAcrossStartupAndDevices(t *testing.T) {
 		t.Fatal("private credential escaped to the webview")
 	}
 	other := signIn(t, d, SignInRequest{Login: "b@example.com", Password: "pw-b"}).Account.ID
+	approveIdentity(t, d, other)
 	second := identityState(t, d, other, "ready")
 	if second.PKPID == account.PKPID || d.Status().AccountID != other {
 		t.Fatal("accounts shared a PKP identity or switched during login")
@@ -126,6 +139,7 @@ func TestPKPIdentityRoamsAcrossStartupAndDevices(t *testing.T) {
 	f.seedCloudLicense("user-a", f.signDoc("user-a", "pkp_roam_"+strings.Repeat("a", 64), f.now.Add(-time.Hour), f.now.Add(time.Hour), []string{"sync"}))
 	fresh := startIdentity(t, f, t.TempDir(), server, lic.URL)
 	freshKey := signIn(t, fresh, req).Account.ID
+	approveIdentity(t, fresh, freshKey)
 	if identityState(t, fresh, freshKey, "ready").PKPID != doc.ID {
 		t.Fatal("second device did not reuse cloud identity")
 	}
@@ -164,6 +178,7 @@ func TestPKPIdentityRejectsConflictsWithoutOverwrite(t *testing.T) {
 			})
 			d := startIdentity(t, f, t.TempDir(), server, "")
 			key := signIn(t, d, SignInRequest{Login: "a@example.com", Password: "pw-a"}).Account.ID
+			approveIdentity(t, d, key)
 			if a := identityState(t, d, key, "conflict"); a.PKPID != "" || len(f.writes) != 0 || f.trashCalls != 0 || !d.Status().Configured {
 				t.Fatal("bad identity replaced, accepted, or blocked PikPak")
 			}
@@ -199,6 +214,7 @@ func TestPKPIdentityQRAndRemovalDuringLogin(t *testing.T) {
 	code := beginQR(t, d, QRSignInRequest{})
 	state := pollQR(t, d, code.ID, "complete")
 	key := state.Result.Account.ID
+	approveIdentity(t, d, key)
 	s := d.byKey(key)
 	select {
 	case <-entered:
@@ -224,6 +240,7 @@ func TestPKPIdentityOfflineRecoveryAndRefusal(t *testing.T) {
 			d := startIdentity(t, f, t.TempDir(), server, "")
 			req := SignInRequest{Login: "a@example.com", Password: "pw-a"}
 			key := signIn(t, d, req).Account.ID
+			approveIdentity(t, d, key)
 			state := map[int]string{503: "offline", 401: "refused"}[code]
 			if a := identityState(t, d, key, state); a.PKPID != "" || !d.Status().Configured || a.NeedsPassword {
 				t.Fatal("failed PKP login changed PikPak state or exposed an unauthenticated identity")
@@ -231,6 +248,7 @@ func TestPKPIdentityOfflineRecoveryAndRefusal(t *testing.T) {
 			writes := len(f.writes)
 			d2 := startIdentity(t, f, t.TempDir(), identityServer(t, nil), "")
 			key2 := signIn(t, d2, req).Account.ID
+			approveIdentity(t, d2, key2)
 			if identityState(t, d2, key2, "ready").PKPID == "" || len(f.writes) != writes {
 				t.Fatal("reconnecting regenerated the saved identity")
 			}

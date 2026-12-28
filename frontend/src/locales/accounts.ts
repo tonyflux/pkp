@@ -1,11 +1,11 @@
 import type { Messages } from "./types";
 
 export default {
-  "登录后将自动登录 PKP，凭证保存在云盘 /.pkp/identity.json。请勿分享。": {
-    tw: "登入後將自動登入 PKP，憑證儲存在雲端 /.pkp/identity.json。請勿分享。",
-    en: "Signing in also signs you in to PKP. Keep the credential in /.pkp/identity.json on your drive private.",
-    ja: "PKP にも自動でログインします。ドライブの /.pkp/identity.json に保存される認証情報は共有しないでください。",
-    ko: "PKP에도 자동으로 로그인합니다. 드라이브의 /.pkp/identity.json에 저장된 인증 정보를 공유하지 마세요.",
+  "PKP 身份和偏好服务仅在你同意后启用。请勿分享云盘中的 /.pkp 文件夹。": {
+    tw: "PKP 身分和偏好設定服務只會在你同意後啟用。請勿分享雲端硬碟中的 /.pkp 資料夾。",
+    en: "PKP identity and preferences are optional and require your consent. Keep the /.pkp folder on your drive private.",
+    ja: "PKP の認証と設定サービスは同意後にのみ有効になります。ドライブの /.pkp フォルダは共有しないでください。",
+    ko: "PKP 인증 및 환경설정 서비스는 동의한 후에만 켜집니다. 드라이브의 /.pkp 폴더를 공유하지 마세요.",
   },
   "PKP 已登录": { tw: "PKP 已登入", en: "Signed in to PKP", ja: "PKP にログイン済み", ko: "PKP 로그인됨" },
   "PKP 登录中…": { tw: "PKP 登入中…", en: "Signing in to PKP…", ja: "PKP にログイン中…", ko: "PKP 로그인 중…" },

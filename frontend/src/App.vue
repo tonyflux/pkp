@@ -38,13 +38,14 @@ import AccountDialogs from "./components/AccountDialogs.vue";
 import AccountScreen from "./components/AccountScreen.vue";
 import AppLockPasswordSheet from "./components/AppLockPasswordSheet.vue";
 import TelemetryNoticeSheet from "./components/TelemetryNoticeSheet.vue";
+import PersonalSheet from "./components/PersonalSheet.vue";
 import CrashFeedbackSheet from "./components/CrashFeedbackSheet.vue";
 import ConnectivityNotice from "./components/ConnectivityNotice.vue";
 import UpdateSettings from "./components/UpdateSettings.vue";
 import PrivacySettings from "./components/PrivacySettings.vue";
 import UpdateNotice from "./components/UpdateNotice.vue";
 import PlaybackResumePrompt from "./components/PlaybackResumePrompt.vue";
-import { watchUpdates } from "./updatestore";
+import { updates, watchUpdates } from "./updatestore";
 import { watchConnectivity } from "./connectivity";
 import { WORKSPACE_QUERY, onMac, onWindows, useMedia } from "./dom";
 import { t } from "./i18n";
@@ -78,11 +79,12 @@ const bootHandoff = ref(false);
 const bootContentReady = computed(() => !signedIn.value || !drive.status?.configured || ui.route !== "files" || (!drive.listLoading && (drive.total >= 0 || drive.live || drive.listError)));
 const showTelemetryNotice = computed(() => !!telemetry.state?.needsNotice && !booting.value && !appLocked.value);
 watch(
-  () => appLocked.value || (!booting.value && (showTelemetryNotice.value || ui.route === "player" || !!shortcutReview.value)),
+  () => appLocked.value || (!booting.value && (showTelemetryNotice.value || ui.route === "player" || !!shortcutReview.value || !!accounts.dialog)),
   (urgent) => { if (urgent) { bootSplashShown.value = false; bootHandoff.value = false; } },
   { immediate: true, flush: "sync" },
 );
 const crashSheetOpen = ref(false);
+const updateNoticeOpen = ref(false);
 const crashSheetActive = computed(() => !accounts.switching && !booting.value && !appLocked.value && !!telemetry.state && !showTelemetryNotice.value && ui.route !== "player");
 
 // File browsing — the list, or the viewer on top of it — has the context
@@ -191,7 +193,7 @@ onMounted(() => {
       <aside v-if="shortcutReview && !appLocked" class="shortcut-review" role="region" aria-labelledby="shortcut-review-title" @keydown.stop @keydown.esc="shortcutReview.resolve(false)">
         <AccountIdentity :account="accountById(shortcutReview.account)" dense :size="28" />
         <div aria-live="polite">
-          <strong id="shortcut-review-title">{{ shortcutReview.canRemember ? t('快捷方式已改名或移动，请核对目标') : t('打开来自其他位置的快捷方式？') }} <bdi>{{ shortcutReview.name }}</bdi></strong>
+          <strong id="shortcut-review-title">{{ shortcutReview.canRemember ? t('请核对旧快捷方式的账号、路径和目标：') : t('打开来自其他位置的快捷方式？') }} <bdi>{{ shortcutReview.name }}</bdi></strong>
           <small dir="ltr" :title="shortcutReview.path">{{ shortcutReview.path }}</small>
         </div>
         <button @click="shortcutReview.resolve(false)">{{ t('取消') }}</button>
@@ -267,7 +269,8 @@ onMounted(() => {
   <AppLockPasswordSheet v-if="!signedIn" />
   <TelemetryNoticeSheet v-if="showTelemetryNotice" />
   <CrashFeedbackSheet :active="crashSheetActive" @open-change="crashSheetOpen = $event" @sent="notify(t('崩溃报告已发送'), 'success')" />
-  <UpdateNotice :active="!booting && !bootSplashShown && !appLocked && !showTelemetryNotice && !crashSheetOpen && !accounts.switching && !shortcutReview && !immersive && !nowPlaying" />
+  <UpdateNotice :active="!booting && !bootSplashShown && !appLocked && !showTelemetryNotice && !crashSheetOpen && !accounts.switching && !shortcutReview && !immersive && !nowPlaying" @open-change="updateNoticeOpen = $event" />
+  <PersonalSheet :blocked="bootSplashShown || showTelemetryNotice || crashSheetOpen || updateNoticeOpen || (ui.route !== 'settings' && (!crashSheetActive || updates.pending))" />
 
 </template>
 

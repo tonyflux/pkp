@@ -3,7 +3,7 @@ import type { Messages } from "./types";
 export default {
   "从上次位置继续？": { tw: "從上次位置繼續？", en: "Resume from last position?", ja: "前回の位置から再生しますか？", ko: "마지막 위치부터 이어서 재생할까요?" },
   "上次播放至 {time}": { tw: "上次播放至 {time}", en: "Last played to {time}", ja: "前回の再生位置：{time}", ko: "마지막 재생 위치: {time}" },
-  "已从 {time} 继续播放": { tw: "已從 {time} 繼續播放", en: "Resumed from {time}", ja: "{time} から再生を再開しました", ko: "{time}부터 이어서 재생 중" },
+  "已从 {time} 继续播放": { tw: "已從 {time} 繼續播放", en: "Resumed at {time}", ja: "{time} から再生を再開しました", ko: "{time}부터 이어서 재생 중" },
   "无法读取播放进度": { tw: "無法讀取播放進度", en: "Could not read playback progress", ja: "再生位置を読み込めません", ko: "재생 위치를 불러올 수 없습니다" },
   "云端播放记录未能完整读取，请重试或选择从头播放。": { tw: "雲端播放紀錄未能完整讀取，請重試或選擇從頭播放。", en: "Cloud playback history could not be fully read. Retry or choose to start from the beginning.", ja: "クラウドの再生履歴をすべて読み込めませんでした。再試行するか、最初から再生してください。", ko: "클라우드 재생 기록을 모두 불러오지 못했습니다. 다시 시도하거나 처음부터 재생하세요." },
   "本机记录停在 {time}，可能不是最新进度。": { tw: "本機紀錄停在 {time}，可能不是最新進度。", en: "The local record is at {time} and may not be the latest progress.", ja: "この端末の記録は {time} です。最新ではない可能性があります。", ko: "기기의 기록은 {time}이며 최신 위치가 아닐 수 있습니다." },

@@ -145,12 +145,9 @@ func (op *cloudOp) cloudIdentity(ctx context.Context, base, folder string, file 
 
 // One walk for both credentials. A bad license never invalidates an identity
 // and vice versa. Explicit license operations use the same per-account lock.
-func (op *cloudOp) roam(ctx context.Context, base string, license bool) (identityCache, error) {
-	op.s.licenseMu.Lock()
-	defer op.s.licenseMu.Unlock()
-	if err := op.cleanStage(ctx); err != nil {
-		return identityCache{}, err
-	}
+func (op *cloudOp) roam(ctx context.Context, base string, license *bool) (identityCache, error) {
+	op.s.cloudMu.Lock()
+	defer op.s.cloudMu.Unlock()
 	folder, err := op.rootFolder(ctx, true)
 	if err != nil {
 		return identityCache{}, err
@@ -159,10 +156,16 @@ func (op *cloudOp) roam(ctx context.Context, base string, license bool) (identit
 	if err := op.lookup(ctx, folder, map[string]*cloudEntry{identityFile: &id, licenseFileName: &lic}); err != nil {
 		return identityCache{}, err
 	}
-	if license && lic.err == nil {
-		if _, err := op.checkLicense(ctx, folder, lic.file); sessionEnded(err) {
-			return identityCache{}, err
+	if *license {
+		*license = false
+		if lic.err == nil {
+			if _, err := op.checkLicense(ctx, folder, lic.file); sessionEnded(err) {
+				return identityCache{}, err
+			}
 		}
+	}
+	if err := op.cleanStage(ctx); err != nil {
+		return identityCache{}, err
 	}
 	if id.err != nil {
 		return identityCache{}, id.err

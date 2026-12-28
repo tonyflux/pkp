@@ -64,8 +64,10 @@ func (op *cloudOp) cachedIdentity(base string) identityCache {
 	return cache
 }
 
-func (op *cloudOp) rememberIdentity(cache identityCache) {
-	if op.d.vault == nil {
+func (op *cloudOp) rememberIdentity(ctx context.Context, cache identityCache) {
+	op.s.pkpVault.Lock()
+	defer op.s.pkpVault.Unlock()
+	if ctx.Err() != nil || op.d.vault == nil {
 		return
 	}
 	data, err := json.Marshal(cache)
@@ -101,6 +103,15 @@ func (c *identityCache) changed(s *accountSession) bool {
 }
 
 func (s *accountSession) stopPKPLocked() {
+	s.licensePending = false
+	if s.licenseCancel != nil {
+		s.licenseCancel()
+		s.licenseCancel = nil
+	}
+	s.stopIdentityLocked()
+}
+
+func (s *accountSession) stopIdentityLocked() {
 	if s.pkpCancel != nil {
 		s.pkpCancel()
 	}
@@ -117,42 +128,44 @@ func identityBase(raw string) string {
 	return base.JoinPath("v1/identity").String()
 }
 
-func (d *DriveService) startPKP(s *accountSession) {
-	base := identityBase(d.opts.IdentityAPIURL)
-	license := d.licenseConfigured()
-	if d.opts.IdentityAPIURL == "" && !license {
-		return
-	}
+// On sign-in and startup, recover configured licenses even without PKP consent.
+// Enabling PKP later starts just the identity loop, not a second license check.
+func (d *DriveService) startPKP(s *accountSession, recoverLicense bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if d.shuttingDown() || s.client == nil || s.needsPassword || s.pkpCancel != nil {
 		return
 	}
-	if d.opts.IdentityAPIURL != "" && base == "" {
-		s.pkpState = "config"
+	license := recoverLicense && d.licenseConfigured()
+	var base string
+	if d.opts.IdentityAPIURL != "" && d.loginChoice(s.rec) == "on" {
+		base = identityBase(d.opts.IdentityAPIURL)
+		if base == "" {
+			s.pkpState = "config"
+		}
 	}
-	if base == "" && !license {
+	if base == "" {
+		if license {
+			ctx, cancel := context.WithCancel(context.Background())
+			s.licenseCancel = cancel
+			s.pkpWG.Go(func() {
+				defer cancel()
+				_, _ = d.CheckLicense(ctx, s.key)
+			})
+		}
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s.pkpCancel = cancel
-	var wake chan struct{}
-	if base != "" {
-		wake = make(chan struct{}, 1)
-		s.pkpSync, s.pkpState = wake, "pending"
-	}
-	op := cloudOp{d: d, s: s, client: s.client, user: s.rec.UserID, generation: s.licenseGeneration}
+	wake := make(chan struct{}, 1)
+	s.pkpCancel, s.pkpSync, s.pkpState = cancel, wake, "pending"
+	s.licensePending = license
+	op := cloudOp{d: d, s: s, client: s.client, user: s.rec.UserID, generation: s.cloudGeneration}
 	s.pkpWG.Go(func() {
 		s.pkpRun.Lock()
 		defer s.pkpRun.Unlock()
-		if ctx.Err() != nil {
-			return
+		if ctx.Err() == nil {
+			op.identityLoop(ctx, base, wake, license)
 		}
-		if base == "" {
-			_, _ = d.CheckLicense(ctx, s.key)
-			return
-		}
-		op.identityLoop(ctx, base, wake, license)
 	})
 }
 
@@ -193,7 +206,7 @@ func (op *cloudOp) exchange(ctx context.Context, base string, login identityLogi
 func (op *cloudOp) publish(ctx context.Context, session pkpSession, state string) {
 	s := op.s
 	s.mu.Lock()
-	if ctx.Err() != nil || s.client != op.client || s.licenseGeneration != op.generation || op.d.shuttingDown() {
+	if ctx.Err() != nil || s.client != op.client || s.cloudGeneration != op.generation || op.d.shuttingDown() {
 		s.mu.Unlock()
 		return
 	}
@@ -227,8 +240,7 @@ func (op *cloudOp) identityLoop(ctx context.Context, base string, wake <-chan st
 		}
 		var dirty bool
 		if err == nil && cache.File == "" {
-			cache, err = op.roam(attempt, base, license)
-			license = false
+			cache, err = op.roam(attempt, base, &license)
 			if err == nil {
 				cache.Issuer, dirty = base, true
 			}
@@ -271,7 +283,7 @@ func (op *cloudOp) identityLoop(ctx context.Context, base string, wake <-chan st
 			delay = min(delay, time.Until(time.Unix(cache.Session.ExpiresAt, 0)))
 		}
 		if dirty && cache.File != "" {
-			op.rememberIdentity(cache)
+			op.rememberIdentity(ctx, cache)
 		}
 		session := cache.Session
 		if state != "ready" {
@@ -283,6 +295,11 @@ func (op *cloudOp) identityLoop(ctx context.Context, base string, wake <-chan st
 			_, _ = d.CheckLicense(ctx, s.key)
 			license = false
 		}
+		s.mu.Lock()
+		if ctx.Err() == nil {
+			s.licensePending = false
+		}
+		s.mu.Unlock()
 	wait:
 		for {
 			select {

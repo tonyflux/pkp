@@ -700,7 +700,7 @@ func (l *AppLockService) lock() {
 	gen := l.lockGen
 	l.stopLeaveLocked()
 	l.mu.Unlock()
-	l.drive.stopShortcuts(errAppLocked)
+	l.drive.stopWorkspaceOperations(errAppLocked)
 	l.shieldAll(true)
 	l.publish()
 	go l.quiet(gen)

@@ -26,7 +26,10 @@ func newOSSClient(grant drive.OSSCredentials, client *http.Client) *oss.Client {
 // PutBytes sends a small object under an existing grant, outside the upload queue.
 // The caller must confirm that PikPak has finished processing the file.
 func PutBytes(ctx context.Context, grant drive.OSSCredentials, data []byte) error {
-	_, err := newOSSClient(grant, netproxy.Client()).PutObject(ctx, &oss.PutObjectRequest{
+	// The signed PUT can carry a roaming credential. Never replay it elsewhere.
+	client := *netproxy.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	_, err := newOSSClient(grant, &client).PutObject(ctx, &oss.PutObjectRequest{
 		Bucket:        oss.Ptr(grant.Bucket),
 		Key:           oss.Ptr(grant.Key),
 		Body:          bytes.NewReader(data),

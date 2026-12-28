@@ -11,11 +11,11 @@ import (
 	"github.com/tonyflux/pkp/internal/drive"
 )
 
-// The per-account licenseMu permits one outstanding upload. Persist only
+// The per-account cloudMu permits one outstanding upload. Persist only
 // its location, never its content, so even a restart can finish cleanup.
 type pendingStage struct{ ID, Folder, Name string }
 
-var stageName = regexp.MustCompile(`^\.(identity|license)-[0-9a-f]{32}\.tmp$`)
+var stageName = regexp.MustCompile(`^\.(identity|license|pkp)-[0-9a-f]{32}\.tmp$`)
 
 func (op *cloudOp) stagePath() string {
 	return op.d.accountFile(op.s.key, "pkp-stage-", ".json")

@@ -637,6 +637,51 @@ func TestShortcutLegacyFile(t *testing.T) {
 	}
 }
 
+func TestShortcutApprovalExpiresWithLogin(t *testing.T) {
+	d, s := shortcutFixture(t, shortcutVideo)
+	dir := t.TempDir()
+	name, err := exportOne(t.Context(), d, s.key, "movie", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := shortcutPath(filepath.Join(dir, name))
+	_, old, _, err := d.localShortcut(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Location, old.Origin = shortcutLocation(filepath.Join(dir, "previous.pkp")), ""
+	body, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.configDir, "shortcuts-"+s.key, old.Key), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first, err := d.ResolveShortcut(t.Context(), path)
+	if err != nil || first.Remember == "" {
+		t.Fatalf("missing original review: %+v %v", first, err)
+	}
+	client, _ := s.api()
+	d.expire(s, client)
+	if got, err := d.ResolveShortcut(t.Context(), path); err != nil || got.Account != s.key || got.Entry.ID != "" || got.Confirm {
+		t.Fatalf("opening should request login for owner: %+v %v", got, err)
+	}
+	if got, err := d.RememberShortcut(t.Context(), path, first.Remember); err != nil || got.Account != s.key || got.Entry.ID != "" || got.Remember != "" || got.Confirm {
+		t.Fatalf("binding should request login for owner: %+v %v", got, err)
+	}
+	seedSession(t, d, "user@example.com")
+	if _, err := d.RememberShortcut(t.Context(), path, first.Remember); err != errShortcutInvalid {
+		t.Fatalf("approval survived session expiry: %v", err)
+	}
+	fresh, err := d.ResolveShortcut(t.Context(), path)
+	if err != nil || !fresh.Confirm || fresh.Remember == "" {
+		t.Fatalf("missing fresh confirmation: %+v %v", fresh, err)
+	}
+	if got, err := d.RememberShortcut(t.Context(), path, fresh.Remember); err != nil || got.Confirm || got.Entry.ID != old.ID {
+		t.Fatalf("fresh approval failed: %+v %v", got, err)
+	}
+}
+
 func TestShortcutLegacyRenameApproval(t *testing.T) {
 	d, s := shortcutFixture(t, shortcutVideo)
 	dir := t.TempDir()

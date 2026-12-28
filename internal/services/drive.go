@@ -96,8 +96,11 @@ type DriveOptions struct {
 	TMDBBaseURL string
 	TMDBHTTP    *http.Client
 
-	// IdentityAPIURL enables background PKP sign-in, independently of paid licenses.
+	// IdentityAPIURL configures identity recovery after per-account consent.
 	IdentityAPIURL string
+	// PersonalAPIURL is the independent, opt-in PKP sign-in service.
+	PersonalAPIURL string
+
 	// LicenseAPIURL, LicensePublicKey, and LicenseHTTP configure paid roaming
 	// license verification and activation.
 	LicenseAPIURL    string
@@ -495,7 +498,7 @@ func (d *DriveService) telemetryUserID() string {
 // ServiceStartup restores every stored session.
 func (d *DriveService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	d.appDone = ctx.Done()
-	context.AfterFunc(ctx, func() { d.stopShortcuts(context.Canceled) })
+	context.AfterFunc(ctx, func() { d.stopWorkspaceOperations(context.Canceled) })
 	// Library users have no application event loop; explicit tests remain available.
 	if application.Get() != nil {
 		d.viewerDispatch = application.InvokeAsync
@@ -507,7 +510,7 @@ func (d *DriveService) ServiceStartup(ctx context.Context, _ application.Service
 		d.log.Warn("drive: no usable session", "error", err)
 	}
 	for _, s := range d.sessions() {
-		d.startPKP(s)
+		d.startPKP(s, true)
 	}
 	if manager, err := d.syncManager(); err != nil {
 		d.log.Error("sync: durable store unavailable", "error", err)
@@ -569,10 +572,11 @@ func (d *DriveService) shuttingDown() bool {
 // position it records.
 func (d *DriveService) ServiceShutdown() error {
 	d.stopping.Store(true)
-	d.stopShortcuts(context.Canceled)
+	d.stopWorkspaceOperations(context.Canceled)
 	for _, s := range d.sessions() {
 		s.mu.Lock()
 		s.stopPKPLocked()
+		s.resetPersonalLocked()
 		s.mu.Unlock()
 		s.pkpWG.Wait()
 	}
@@ -1697,6 +1701,7 @@ func (d *DriveService) expire(s *accountSession, client *drive.Client) {
 	s.password = ""
 	s.needsPassword = true
 	s.stopPKPLocked()
+	s.resetPersonalLocked()
 	epoch := s.sessionEpoch.Add(1)
 	s.mu.Unlock()
 	d.closeIndexLocked(s)

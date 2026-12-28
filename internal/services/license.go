@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,7 +28,7 @@ import (
 
 const (
 	licenseFileName    = "license.json"
-	licenseDocLimit    = 16 * 1024
+	cloudDocLimit      = 16 * 1024
 	licenseAPIResponse = 64 * 1024
 )
 
@@ -112,6 +113,7 @@ type cloudOp struct {
 	user       string
 	generation uint64
 	stage      pendingStage
+	personal   bool
 }
 
 func (op *cloudOp) live(ctx context.Context) error {
@@ -122,7 +124,7 @@ func (op *cloudOp) live(ctx context.Context) error {
 	present := op.d.byKeyLocked(op.s.key)
 	op.s.mu.RLock()
 	client, tokens, user, expired := op.s.client, op.s.tokens, op.s.rec.UserID, op.s.needsPassword
-	generation := op.s.licenseGeneration
+	generation := op.s.cloudGeneration
 	op.s.mu.RUnlock()
 	op.d.mu.RUnlock()
 	if present == nil {
@@ -244,7 +246,21 @@ func (op *cloudOp) download(ctx context.Context, file *drive.File) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	resp, err := netproxy.Client().Do(req)
+	client := netproxy.Client()
+	if op.personal {
+		if !personalTransportAllowed(req.URL, op.d.opts.APIBaseURL) {
+			return nil, errPersonalDrive
+		}
+		secure := *client
+		secure.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 10 || !personalTransportAllowed(next.URL, op.d.opts.APIBaseURL) {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		}
+		client = &secure
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -252,11 +268,11 @@ func (op *cloudOp) download(ctx context.Context, file *drive.File) ([]byte, erro
 	if resp.StatusCode != http.StatusOK {
 		return nil, errLicenseUnconfirmed
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, licenseDocLimit+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, cloudDocLimit+1))
 	if err != nil {
 		return nil, errors.Join(errLicenseUnconfirmed, err)
 	}
-	if len(data) > licenseDocLimit {
+	if len(data) > cloudDocLimit {
 		return nil, errLicenseInvalid
 	}
 	return data, nil
@@ -327,6 +343,16 @@ func (op *cloudOp) uploadStaged(ctx context.Context, folder, prefix string, data
 	}
 	if err := op.live(ctx); err != nil {
 		return "", err
+	}
+	if op.personal {
+		// OSS also accepts a bare host. Keep its secure default explicit.
+		if !strings.Contains(grant.Endpoint, "://") {
+			grant.Endpoint = "https://" + grant.Endpoint
+		}
+		endpoint, err := url.Parse(grant.Endpoint)
+		if err != nil || !personalTransportAllowed(endpoint, op.d.opts.APIBaseURL) {
+			return "", errPersonalDrive
+		}
 	}
 	if err := upload.PutBytes(ctx, *grant, data); err != nil {
 		return "", err
@@ -689,13 +715,13 @@ func (d *DriveService) CheckLicense(ctx context.Context, account string) (Licens
 	}
 	ctx, cancel := context.WithTimeout(ctx, driveTimeout)
 	defer cancel()
-	s.licenseMu.Lock()
-	defer s.licenseMu.Unlock()
+	s.cloudMu.Lock()
+	defer s.cloudMu.Unlock()
 
 	var status LicenseStatus
 	err = d.doIn(ctx, s, func(ctx context.Context, client *drive.Client) error {
 		s.mu.RLock()
-		op := cloudOp{d: d, s: s, client: client, user: s.rec.UserID, generation: s.licenseGeneration}
+		op := cloudOp{d: d, s: s, client: client, user: s.rec.UserID, generation: s.cloudGeneration}
 		s.mu.RUnlock()
 		if err := op.live(ctx); err != nil {
 			return err
@@ -759,13 +785,13 @@ func (d *DriveService) ActivateLicense(ctx context.Context, account, code string
 	}
 	ctx, cancel := context.WithTimeout(ctx, driveTimeout)
 	defer cancel()
-	s.licenseMu.Lock()
-	defer s.licenseMu.Unlock()
+	s.cloudMu.Lock()
+	defer s.cloudMu.Unlock()
 
 	var status LicenseStatus
 	err = d.doIn(ctx, s, func(ctx context.Context, client *drive.Client) error {
 		s.mu.RLock()
-		op := cloudOp{d: d, s: s, client: client, user: s.rec.UserID, generation: s.licenseGeneration}
+		op := cloudOp{d: d, s: s, client: client, user: s.rec.UserID, generation: s.cloudGeneration}
 		s.mu.RUnlock()
 		if err := op.live(ctx); err != nil {
 			return err
@@ -848,13 +874,13 @@ func (d *DriveService) SyncLicenseToCloud(ctx context.Context, account string) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, driveTimeout)
 	defer cancel()
-	s.licenseMu.Lock()
-	defer s.licenseMu.Unlock()
+	s.cloudMu.Lock()
+	defer s.cloudMu.Unlock()
 
 	var status LicenseStatus
 	err = d.doIn(ctx, s, func(ctx context.Context, client *drive.Client) error {
 		s.mu.RLock()
-		op := cloudOp{d: d, s: s, client: client, user: s.rec.UserID, generation: s.licenseGeneration}
+		op := cloudOp{d: d, s: s, client: client, user: s.rec.UserID, generation: s.cloudGeneration}
 		s.mu.RUnlock()
 		if err := op.live(ctx); err != nil {
 			return err
@@ -887,7 +913,7 @@ func (op *cloudOp) saveLicenseCloud(ctx context.Context, doc LicenseDocument) er
 	if err != nil {
 		return err
 	}
-	if len(data) > licenseDocLimit {
+	if len(data) > cloudDocLimit {
 		return errLicenseInvalid
 	}
 	if err := op.cleanStage(ctx); err != nil {

@@ -122,6 +122,10 @@ type accountRecord struct {
 	// same for L2 content. Each account decides for its own files.
 	AIConsent        bool `json:"aiConsent,omitempty"`
 	AIContentConsent bool `json:"aiContentConsent,omitempty"`
+	// Empty asks once, "off" declines, otherwise the public key pinned on consent.
+	PersonalLogin string `json:"personalLogin,omitempty"`
+	// A previous preference-only opt-in does not authorize another service.
+	IdentityConsent bool `json:"identityConsent,omitempty"`
 }
 
 type accountsFile struct {
@@ -159,18 +163,23 @@ type accountSession struct {
 	uploads *upload.Queue
 	// downloads is the account's Download to Computer queue; while the session needs
 	// a password, a closed one that only lists the records.
-	downloads *download.Queue
-	plays     *playLog
-	pkp       pkpSession
-	pkpState  string
-	pkpCancel context.CancelFunc
-	pkpSync   chan struct{}
-	pkpWG     sync.WaitGroup
-	pkpRun    sync.Mutex // serialize vault access across re-authentication
-	// Serialize cloud identity and license operations sharing the .pkp folder.
-	licenseMu sync.Mutex
-	// licenseGeneration also fences re-logins that reuse the client.
-	licenseGeneration uint64
+	downloads      *download.Queue
+	plays          *playLog
+	pkp            pkpSession
+	pkpState       string
+	pkpCancel      context.CancelFunc
+	licenseCancel  context.CancelFunc // license-only recovery, independent of login consent
+	licensePending bool               // a shared startup check has not finished yet
+	pkpSync        chan struct{}
+	pkpWG          sync.WaitGroup
+	pkpRun         sync.Mutex // serialize identity loops across re-authentication
+	pkpVault       sync.Mutex // fence a final cache write against opt-out
+	// Serialize operations on the shared /.pkp directory, never across accounts.
+	cloudMu sync.Mutex
+	// cloudGeneration also fences re-logins that reuse the client.
+	cloudGeneration uint64
+	personal        personalSession
+	personalCancel  context.CancelFunc
 }
 
 func (s *accountSession) record() accountRecord {
@@ -303,8 +312,8 @@ func (d *DriveService) SwitchAccount(id string) (DriveStatus, error) {
 }
 
 func (d *DriveService) selectAccountLocked(s *accountSession) {
-	if d.current != s && d.shortcutCancel != nil {
-		d.shortcutCancel(context.Canceled)
+	if d.current != s {
+		d.stopWorkspaceOperationsLocked(context.Canceled)
 	}
 	d.current = s
 }
@@ -393,6 +402,7 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	uploads, downloads := s.uploads, s.downloads
 	s.client, s.uploads, s.downloads, s.plays, s.password = nil, nil, nil, nil, ""
 	s.stopPKPLocked()
+	s.resetPersonalLocked()
 	s.sessionEpoch.Add(1)
 	s.mu.Unlock()
 	d.closeIndexLocked(s)
@@ -609,7 +619,14 @@ func (d *DriveService) saveAccounts() error {
 	}
 	d.accountsMu.Lock()
 	defer d.accountsMu.Unlock()
+	return d.writeAccounts(d.accountsSnapshot())
+}
+
+// Called under accountsMu. Consent changes persist the proposed snapshot
+// before publishing it, so a failed write can never authorize a later login.
+func (d *DriveService) accountsSnapshot() accountsFile {
 	d.mu.RLock()
+	defer d.mu.RUnlock()
 	file := accountsFile{Version: accountsVersion, Accounts: make([]accountRecord, 0, len(d.accounts))}
 	if d.current != nil {
 		file.Current = d.current.key
@@ -617,9 +634,7 @@ func (d *DriveService) saveAccounts() error {
 	for _, s := range d.accounts {
 		file.Accounts = append(file.Accounts, s.record())
 	}
-	d.mu.RUnlock()
-
-	return d.writeAccounts(file)
+	return file
 }
 
 // writeAccounts replaces the list while accountsMu is held.

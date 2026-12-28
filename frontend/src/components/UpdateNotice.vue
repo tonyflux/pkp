@@ -9,6 +9,7 @@ import Icon from "./Icon.vue";
 import UpdateDialog from "./UpdateDialog.vue";
 
 const props = defineProps<{ active: boolean }>();
+const emit = defineEmits<{ (e: "open-change", open: boolean): void }>();
 const introduced = ref(preferences.getItem("pkp.updateNotice") === "1");
 const state = computed(() => updates.state);
 const phase = computed(() => state.value?.phase);
@@ -36,6 +37,7 @@ const candidate = computed(() => {
   return !introduced.value && state.value.automatic && !state.value.info ? "intro" : "";
 });
 const shown = ref(false);
+watch(shown, (open) => emit("open-change", open));
 
 // Wait for a quiet foreground frame. Only observe the DOM while an editor or
 // another sheet is blocking a pending notice (teleported sheets can just vanish).

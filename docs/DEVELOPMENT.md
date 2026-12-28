@@ -27,9 +27,11 @@ Go module 是 `github.com/tonyflux/pkp`。前端绑定在 `frontend/bindings/git
 
 运行 `make test` 执行 Go 和前端单元测试；`make dev` 使用 Wails 启动热重载开发模式。
 
-`PKP_IDENTITY_API` 指定 [PKP 自动登录](../PRIVACY.md#pkp-自动登录)的服务根地址，独立于 `PKP_TELEMETRY_API`、统计开关和许可证配置。未设置时生产构建（含 `make app-go`）默认使用 `https://telemetry.pkpapp.cc`，开发构建默认关闭。两种构建均可显式设置 `PKP_IDENTITY_API=` 禁用。自定义地址会收到登录凭据，只使用可信 HTTPS 服务，测试时使用合成身份，不要记录云端文件内容、登录凭据或会话令牌。
+`PKP_IDENTITY_API` 指定 [PKP 自动登录](../PRIVACY.md#pkp-自动登录)的服务根地址，独立于 `PKP_TELEMETRY_API`、统计开关和许可证配置。未设置时生产构建（含 `make app-go`）默认使用 `https://telemetry.pkpapp.cc`，开发构建默认关闭。两种构建均可显式设置 `PKP_IDENTITY_API=` 仅禁用身份服务。两项服务共用本机账号授权；仅启用偏好服务时的授权不能用于开启身份服务。自定义地址会收到登录凭据，只使用可信 HTTPS 服务，测试时使用合成身份，不要记录云端文件内容、登录凭据或会话令牌。
 
-上线前须按下文的部署步骤执行 D1 迁移并部署 `cloudflare/telemetry` 现有采集 Worker，无需新数据库或额外密钥。确认定时任务能清理过期会话摘要。仅发布应用不会更新服务端。
+身份服务上线前须按下文的部署步骤执行 D1 迁移并部署 `cloudflare/telemetry` 现有采集 Worker，无需新数据库或额外密钥。确认定时任务能清理过期会话摘要。仅发布应用不会更新服务端。
+
+偏好服务使用独立的 Worker、域名和 D1。进入 `cloudflare/telemetry`，执行 `npm ci`、`npm run typecheck`、`npm test -- test/personal.test.ts`。本地运行 `npx wrangler d1 migrations apply DB --local -c wrangler.personal.jsonc` 和 `npx wrangler dev --local -c wrangler.personal.jsonc`。部署时只执行 `npx wrangler d1 migrations apply DB --remote -c wrangler.personal.jsonc` 和 `npx wrangler deploy --strict -c wrangler.personal.jsonc`；不要用统计服务的 `npm run deploy`。只用隔离的测试账号和空目录验证，不要收集或打印 `login.json`、签名私钥或会话令牌。
 
 崩溃反馈接收端位于 `cloudflare/telemetry`。本地运行 `npm ci && npm run dev`，使用隔离测试报告并设置 `PKP_CRASH_API=http://127.0.0.1:8788` 启动桌面开发构建；服务端构建不读取宿主机崩溃日志。上线前在该目录运行 `npm run deploy`，先执行 D1 迁移再部署采集 Worker 和后台 Worker；确认后台的 Cloudflare Access 策略实际启用，并验证每日 cron。开发者在 `https://pkp-telemetry-admin.pkpapp.cc/crashes` 查看或删除报告。应用发布本身不会部署这两个 Worker；未部署或不可达时发送会失败并允许手动重试。
 

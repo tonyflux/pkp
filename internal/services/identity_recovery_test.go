@@ -21,7 +21,9 @@ import (
 
 func signInIdentity(t *testing.T, d *DriveService) string {
 	t.Helper()
-	return signIn(t, d, SignInRequest{Login: "a@example.com", Password: "pw-a"}).Account.ID
+	key := signIn(t, d, SignInRequest{Login: "a@example.com", Password: "pw-a"}).Account.ID
+	approveIdentity(t, d, key)
+	return key
 }
 
 func (f *licenseFixture) cloudRequests() int {
@@ -143,6 +145,7 @@ func TestPKPIdentityWarmMultiAccount(t *testing.T) {
 		f.api.add(login, "pw", user)
 		f.files[user] = map[string]drive.File{}
 		key := signIn(t, d, SignInRequest{Login: login, Password: "pw"}).Account.ID
+		approveIdentity(t, d, key)
 		ids[key] = identityState(t, d, key, "ready").PKPID
 	}
 	if err := d.ServiceShutdown(); err != nil {
@@ -260,7 +263,7 @@ func TestPKPIdentityCleanupDoesNotTrashRepurposedFiles(t *testing.T) {
 	f, _ := newLicenseFixture(t)
 	d := startIdentity(t, f, t.TempDir(), "", "")
 	s := d.byKey(signInIdentity(t, d))
-	op := cloudOp{d: d, s: s, client: s.client, user: s.rec.UserID, generation: s.licenseGeneration}
+	op := cloudOp{d: d, s: s, client: s.client, user: s.rec.UserID, generation: s.cloudGeneration}
 	for _, name := range []string{identityFile, "other.txt", ".identity-" + strings.Repeat("b", 32) + ".tmp"} {
 		f.files["user-a"]["item"] = drive.File{ID: "item", ParentID: "folder", Name: name, Kind: drive.KindFile}
 		op.stage = pendingStage{ID: "item", Folder: "folder", Name: ".identity-" + strings.Repeat("a", 32) + ".tmp"}
@@ -370,8 +373,19 @@ func TestPKPIdentityIndependentLicenseChecks(t *testing.T) {
 				f.files["user-a"]["id"] = drive.File{ID: "id", Name: identityFile, Kind: drive.KindFile, Phase: drive.PhaseComplete, ParentID: "folder"}
 				f.data["id"], _ = json.Marshal(identityDocument{Version: 1, ID: identityFor(secret, "user-a").ID, Secret: secret})
 			}
-			d := startIdentity(t, f, t.TempDir(), endpoint, lic.URL)
-			key := signInIdentity(t, d)
+			// Seed the existing choice before startup to exercise the shared directory walk.
+			dir := t.TempDir()
+			first := startIdentity(t, f, dir, endpoint, "")
+			key := signIn(t, first, SignInRequest{Login: "a@example.com", Password: "pw-a"}).Account.ID
+			if mode != "disabled" {
+				if err := first.storePersonalChoice(first.byKey(key), strings.Repeat("a", 64)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := first.ServiceShutdown(); err != nil {
+				t.Fatal(err)
+			}
+			d := startIdentity(t, f, dir, endpoint, lic.URL)
 			if mode == "both" {
 				identityState(t, d, key, "ready")
 			} else {

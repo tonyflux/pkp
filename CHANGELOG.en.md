@@ -4,7 +4,7 @@
 
 ## Unreleased
 
-- Production builds now [sign in to PKP automatically](PRIVACY.en.md#automatic-pkp-sign-in) after PikPak sign-in and at startup for all signed-in accounts, including free accounts. Keep `/.pkp/identity.json` private. This is independent of statistics and licensing. When licensing is configured, PKP also checks for a roaming license to restore.
+- [Passwordless PKP sign-in](PRIVACY.en.md#optional-passwordless-pkp-sign-in-and-preference-backups) requires approval per account on each device. Identity and preferences can then sign in automatically, with manual theme and file view backups and restores. Keep `/.pkp/identity.json` and `/.pkp/login.json` private. Declining or disabling sign-in does not affect configured license recovery.
 
 ## 1.0.7 · 2026-12-27
 

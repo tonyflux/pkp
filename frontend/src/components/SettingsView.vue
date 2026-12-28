@@ -33,6 +33,8 @@ import { PRESETS, previewPath, templateError, type NamingStyle } from "../templa
 import { AI_PRESETS, CUSTOM_PRESET_ID, presetOf } from "../aipresets";
 import tmdbLogo from "../assets/tmdb.svg";
 import { i18n, LOCALES, N_, t, type LanguagePref } from "../i18n";
+import { stamp } from "../format";
+import { personal, personalOwner, personalBusy, personalAction, openPersonal } from "../personal";
 import { edgeDockYPreset } from "../edgedock";
 import { vSlide } from "../slide";
 import {
@@ -669,7 +671,7 @@ onBeforeUnmount(() => {
         <!-- ---------- General ---------- -->
         <template v-if="tab === 'basic'">
           <h2>{{ t("基本") }}</h2>
-          <p class="lead">{{ t("以下选项仅在本机生效，不会同步至其他设备。") }}</p>
+          <p class="lead">{{ t("以下选项仅在本机生效，不会自动同步至其他设备。") }}</p>
 
           <div class="card">
             <div class="card-text">
@@ -1088,6 +1090,35 @@ onBeforeUnmount(() => {
               </div>
             </li>
           </ul>
+
+          <template v-if="personalOwner">
+            <h3 class="group" id="personal-title">{{ t("PKP 免密登录") }}</h3>
+            <p class="scope">{{ t("手动备份和恢复主题模式与文件视图（网格或列表）。退出仅停用本机的 PKP 登录，不会退出 PikPak 或删除云盘文件。") }}</p>
+            <section class="card personal" aria-labelledby="personal-title" :aria-busy="personalBusy">
+              <div class="card-text">
+                <strong><bdi>{{ personalOwner }}</bdi></strong>
+                <span role="status">{{ personalBusy ? t("正在处理…") : personal.status?.signedIn ? t("偏好服务已登录") : t("偏好服务未登录") }}</span>
+                <span v-if="personal.status?.signedIn && personal.status.backedUpAt">{{ t("上次备份：{time}", { time: stamp(personal.status.backedUpAt) }) }}</span>
+              </div>
+              <div class="row-actions">
+                <template v-if="personal.status?.choice === 'on'">
+                  <template v-if="personal.status.signedIn">
+                    <button class="pill" :disabled="personalBusy" @click="personalAction('backup')">{{ t("备份偏好") }}</button>
+                    <button class="pill" :disabled="personalBusy" @click="openPersonal('restore')">{{ t("恢复最新备份") }}</button>
+                  </template>
+                  <button v-else class="pill" :disabled="personalBusy" @click="personalAction('resume')">{{ t("重试") }}</button>
+                  <button class="pill" :disabled="personalBusy" @click="personalAction('logout')">{{ t("停用免密登录") }}</button>
+                </template>
+                <button v-else-if="personal.status" class="pill" :disabled="personalBusy" @click="openPersonal('login')">{{ t("登录 PKP") }}</button>
+                <button v-else-if="personal.error" class="pill" :disabled="personalBusy" @click="personalAction('read')">{{ t("重试") }}</button>
+              </div>
+              <div v-if="personal.status?.signedIn || personal.error" class="cloud-config">
+                <p v-if="personal.status?.signedIn">{{ t("每次手动备份都会新增一个 /.pkp/preferences-*.json 文件。保留旧版本，仅支持恢复最新一份。") }}</p>
+                <p v-if="personal.error" role="alert">{{ personal.error }}</p>
+                <p v-if="personal.error && personal.status?.choice === 'on' && !personal.status.signedIn">{{ t("若登录凭据已丢失，请先停用，再手动启用以创建新身份。") }}</p>
+              </div>
+            </section>
+          </template>
 
           <h3 class="group">{{ t("播放偏好") }}</h3>
           <div class="card">
@@ -2375,6 +2406,11 @@ onBeforeUnmount(() => {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+
+.personal { overflow-wrap: anywhere; }
+.personal [role="alert"] { color: var(--danger); }
+.personal .row-actions { min-width: 0; margin-left: auto; }
+.personal .pill { max-width: 100%; white-space: normal; }
 
 .cloud-config p {
   flex-basis: 100%;

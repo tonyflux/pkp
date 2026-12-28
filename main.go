@@ -227,6 +227,7 @@ func main() {
 		AuthBaseURL:      os.Getenv("PKP_AUTH_API"),
 		SubsrelayURL:     subsrelayAPI(),
 		IdentityAPIURL:   identityAPI(),
+		PersonalAPIURL:   "https://personal.pkpapp.cc",
 		LicenseAPIURL:    licenseAPI(),
 		LicensePublicKey: parseLicensePublicKey(),
 	}, player)
