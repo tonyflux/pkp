@@ -11663,7 +11663,7 @@ async function resolvePlaybackStart(account: string, entry: Track, request: numb
     }
     if (request !== playRequest) return null;
     if (!record || !record.available || !Number.isFinite(record.position) || record.position < 5 || playFinished(record.position, record.duration)) return 0;
-    if (continueExplicitly || resumePolicy.value === "auto" || (automatic && resumePolicy.value === "ask")) return record.position;
+    if (continueExplicitly || resumePolicy.value === "auto" || ((automatic || entry.shortcut) && resumePolicy.value === "ask")) return record.position;
     if (resumePolicy.value === "start") return 0;
     const answer = await askResume(entry, record.position);
     return answer === "resume" ? record.position : answer === "start" ? 0 : null;
@@ -11755,7 +11755,10 @@ async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], st
   const result = await trackNativePlayback(commit(position));
   if (request !== playRequest) return "cancelled";
   if (result !== "opened") return result;
-  if (shortcut) void loadShortcutPlaylist(account, entry, playlist);
+  if (shortcut) {
+    void Events.Emit("player:shortcut-resume", { id: entry.id, position });
+    void loadShortcutPlaylist(account, entry, playlist);
+  }
   await applyRememberedVolume();
   return request === playRequest ? "opened" : "cancelled";
 
@@ -12084,6 +12087,7 @@ export async function playAt(index: number, automatic = false, fromPlayerWindow 
   temporaryWindow = undefined;
   player.index = index;
   player.owner = owner;
+  if (entry.shortcut) void Events.Emit("player:shortcut-resume", { id: entry.id, position: startAt });
   await applyRememberedVolume();
 }
 
