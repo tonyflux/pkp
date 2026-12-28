@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tonyflux/pkp/internal/update"
 )
@@ -146,6 +147,66 @@ func TestUpdatePreferencesManualCheckAndTamperedInstaller(t *testing.T) {
 	}
 	if s := u.drive.LocalSettings(); !s.UpdateChecksOff || s.UpdateIgnored != "0.2.0" || s.UpdateLastCheck == "" {
 		t.Fatalf("preferences not retained: %+v", s)
+	}
+}
+
+func TestUpdateSnoozeDefersCheckAndPreservesVerifiedInstaller(t *testing.T) {
+	u := isolatedUpdater(t)
+	if err := u.check(false); err != nil {
+		t.Fatal(err)
+	}
+	u.wg.Wait()
+	if !u.State().Notice {
+		t.Fatal("no automatic offer for compatible release")
+	}
+	if err := u.RemindLater(); err != nil {
+		t.Fatal(err)
+	}
+	at, err := time.Parse(time.RFC3339, u.drive.LocalSettings().UpdateRemindAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The user responded ten minutes after the check. Don't update LastChecked
+	// at the old deadline and miss the reminder by an entire day.
+	u.state.LastChecked = at.Add(-24*time.Hour - 10*time.Minute).Format(time.RFC3339)
+	if delay := u.automaticDelay(at.Add(-10 * time.Minute)); delay != 10*time.Minute || u.State().Notice {
+		t.Fatalf("early reminder: delay %v, state %+v", delay, u.State())
+	}
+	if delay := u.automaticDelay(at); delay != 0 {
+		t.Fatalf("check not due at reminder time: %v", delay)
+	}
+	if err := u.Check(); err != nil {
+		t.Fatal(err)
+	}
+	u.wg.Wait()
+	if u.State().Notice || u.State().Info == nil {
+		t.Fatal("manual check should show results only on the updates page")
+	}
+	if err := u.Download(); err != nil {
+		t.Fatal(err)
+	}
+	u.wg.Wait()
+	path := u.path
+	if err := u.RemindLater(); err != nil {
+		t.Fatal(err)
+	}
+	later, err := time.Parse(time.RFC3339, u.drive.LocalSettings().UpdateRemindAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.automaticDelay(later.Add(-time.Second))
+	if u.State().Notice {
+		t.Fatal("verified package reminded early")
+	}
+	if delay := u.automaticDelay(later); delay == 0 || !u.State().Notice || u.State().Phase != "ready" || path == "" || u.path != path {
+		t.Fatalf("expected reminder without discarding the package: %+v", u.State())
+	}
+	if err := u.Ignore(); err != nil {
+		t.Fatal(err)
+	}
+	u.automaticDelay(later.Add(24 * time.Hour))
+	if u.State().Notice {
+		t.Fatal("ignored package prompted again")
 	}
 }
 

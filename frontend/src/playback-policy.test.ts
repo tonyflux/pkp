@@ -166,28 +166,14 @@ describe("manual playback resume policy", () => {
     expect(backend.play).toHaveBeenLastCalledWith("a", "one", 1);
   });
 
-  it.each(["resume", "cancel", "close"])("keeps shortcut resume in the player: %s", async action => {
+  it.each([[40, 40], [118, 0], [0, 0]])("opens shortcut at %i as %i without a prompt", async (position, expected) => {
     await bootEvents();
-    backend.position.mockResolvedValue(record("one"));
+    backend.position.mockResolvedValue(record("one", position));
     backend.track.mockResolvedValue("url");
     backend.queue.mockResolvedValue([]);
-    const request = play({ ...file("one"), parentId: "folder", shortcut: true });
-    await vi.waitFor(() => expect(resumePrompt.value?.position).toBe(40));
-    expect(resumePromptInPlayer.value).toBe(true);
-    expect(player.presentation).toBe("window");
-    expect(backend.track).not.toHaveBeenCalled();
-    if (action === "close") backend.listeners.get("player:window-closed")!({ data: windowID });
-    else answerResumePrompt(action === "resume" ? "resume" : "cancel");
-    expect(await request).toBe(action === "resume" ? "opened" : "cancelled");
+    expect(await play({ ...file("one"), parentId: "folder", shortcut: true })).toBe("opened");
     expect(resumePrompt.value).toBeNull();
-    expect(ui.route).toBe("files");
-    if (action === "resume") {
-      expect(backend.track).toHaveBeenCalledWith("a", "one", "folder", "video", 40, 1);
-      expect(player.playlist[player.index].id).toBe("one");
-    } else {
-      expect(player.presentation).toBe("off");
-      expect(backend.track).not.toHaveBeenCalled();
-    }
+    expect(backend.track).toHaveBeenCalledWith("a", "one", "folder", "video", expected, 1);
   });
 
   it("does not close the window inherited by a newer play while the first lookup is outstanding", async () => {
@@ -210,11 +196,16 @@ describe("manual playback resume policy", () => {
 
   it.each(["cancel", "fail", "success"])("restores the old bar only for an uncommitted shortcut: %s", async action => {
     player.playlist = [file("old")]; player.owner = "a"; player.index = 0; player.presentation = "bar";
-    backend.position.mockResolvedValue(record("one"));
+    if (action === "cancel") {
+      backend.position.mockRejectedValueOnce(new Error("offline"));
+      backend.local.mockResolvedValue([record("one")]);
+    } else backend.position.mockResolvedValue(record("one"));
     if (action === "fail") backend.track.mockRejectedValueOnce(new Error("offline"));
     const pending = play({ ...file("one"), shortcut: true });
-    await vi.waitFor(() => expect(resumePrompt.value?.name).toBe("one.mp4"));
-    answerResumePrompt(action === "cancel" ? "cancel" : "resume");
+    if (action === "cancel") {
+      await vi.waitFor(() => expect(resumePrompt.value?.error).toBe(true));
+      answerResumePrompt("cancel");
+    }
     expect(await pending).toBe(action === "success" ? "opened" : action === "cancel" ? "cancelled" : "failed");
     expect(backend.open).toHaveBeenCalledTimes(1);
     expect(backend.close).toHaveBeenCalledTimes(action === "success" ? 0 : 1);
@@ -277,7 +268,8 @@ describe("manual playback resume policy", () => {
     await play({ ...file("one"), shortcut: true });
     await playAt(1, true);
     expect(player.playlist[player.index].id).toBe("two");
-    backend.position.mockResolvedValue(record("z"));
+    backend.position.mockRejectedValueOnce(new Error("offline"));
+    backend.local.mockResolvedValue([record("z")]);
     const next = playAt(2, false, true);
     await vi.waitFor(() => expect(resumePrompt.value?.position).toBe(40));
     backend.listeners.get("player:window-closed")!({ data: windowID });
@@ -379,7 +371,7 @@ describe("manual playback resume policy", () => {
     expect(player.playlist).toEqual([]);
   });
 
-  it("waits for an existing player to be restored before asking and ignores a stale close", async () => {
+  it("waits for an existing player to be restored before opening and ignores a stale close", async () => {
     await bootEvents();
     player.playlist = [file("old")]; player.owner = "a"; player.index = 0; player.presentation = "window";
     const restored = gate<number>();
@@ -390,13 +382,11 @@ describe("manual playback resume policy", () => {
     expect(resumePrompt.value).toBeNull();
     expect(backend.open).toHaveBeenCalledWith(false);
     restored.resolve(windowID);
-    await vi.waitFor(() => expect(resumePrompt.value?.name).toBe("one.mp4"));
+    expect(await pending).toBe("opened");
     backend.listeners.get("player:window-closed")!({ data: windowID - 1 });
-    expect(resumePromptInPlayer.value).toBe(true);
-    answerResumePrompt("cancel");
-    expect(await pending).toBe("cancelled");
+    expect(resumePrompt.value).toBeNull();
     expect(player.presentation).toBe("window");
-    expect(player.playlist[0].id).toBe("old");
+    expect(player.playlist[0].id).toBe("one");
     expect(backend.close).not.toHaveBeenCalled();
   });
 

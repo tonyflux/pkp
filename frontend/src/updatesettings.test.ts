@@ -13,7 +13,11 @@ vi.mock("./updatestore", () => {
 });
 
 let app: App | undefined;
-afterEach(() => { app?.unmount(); app = undefined; document.body.replaceChildren(); });
+afterEach(() => {
+  app?.unmount(); app = undefined;
+  document.body.replaceChildren();
+  vi.clearAllMocks();
+});
 
 describe("release notes", () => {
   it("renders release structure without interpreting HTML or enabling unsafe links and images", async () => {

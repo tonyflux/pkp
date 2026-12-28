@@ -11,6 +11,7 @@ import Icon from "./components/Icon.vue";
 import LockScreen from "./components/LockScreen.vue";
 import Orbit from "./components/Orbit.vue";
 import PlaybackResumePrompt from "./components/PlaybackResumePrompt.vue";
+import ShortcutResumeToast from "./components/ShortcutResumeToast.vue";
 import { appLocked, bootstrapPlayerWindow, dismiss, nowPlaying, resumePrompt, resumePromptInPlayer, returnToMain, ui, useTelemetryActivity, watchAppLock } from "./store";
 import { t } from "./i18n";
 
@@ -73,6 +74,8 @@ onMounted(async () => {
       <p>{{ t("无法在这个窗口里播放：{error}", { error: failure }) }}</p>
       <button style="--wails-draggable: no-drag" @click="returnToMain">{{ t("回到主窗口") }}</button>
     </div>
+
+    <ShortcutResumeToast v-if="!appLocked" />
 
     <!-- The main window's status pill is not here; errors from this page's
          own requests surface in place instead of vanishing. -->

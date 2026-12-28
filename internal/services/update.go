@@ -61,6 +61,7 @@ type UpdateService struct {
 	manifest            *update.Manifest
 	path                string
 	linuxPackage        string
+	remindReady         bool
 	cacheDir            string
 	cancel              context.CancelFunc
 	closing             bool
@@ -119,17 +120,43 @@ func (u *UpdateService) ServiceStartup(context.Context, application.ServiceOptio
 				return
 			case <-timer.C:
 			}
-			u.mu.Lock()
-			last, _ := time.Parse(time.RFC3339, u.state.LastChecked)
-			due := u.state.Automatic && time.Since(last) >= 24*time.Hour
-			u.mu.Unlock()
-			if due {
+			delay := u.automaticDelay(time.Now())
+			if delay == 0 {
 				_ = u.check(false)
+				delay = time.Hour
 			}
-			timer.Reset(time.Hour)
+			timer.Reset(delay)
 		}
 	}()
 	return nil
+}
+
+// Don't spend the day's check just before a snooze expires. A verified package
+// already on disk needs a reminder, not a new check that would discard it.
+func (u *UpdateService) automaticDelay(now time.Time) time.Duration {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.state.Automatic || u.closing || (u.path != "" && !u.remindReady) {
+		return time.Hour
+	}
+	last, _ := time.Parse(time.RFC3339, u.state.LastChecked)
+	if wait := last.Add(24 * time.Hour).Sub(now); wait > 0 {
+		return min(time.Hour, wait)
+	}
+	s := u.drive.LocalSettings()
+	remind, _ := time.Parse(time.RFC3339, s.UpdateRemindAfter)
+	if wait := remind.Sub(now); wait > 0 {
+		return min(time.Hour, wait)
+	}
+	if u.path == "" {
+		return 0
+	}
+	u.remindReady = false
+	if u.state.Phase == "ready" && u.state.Info.Version != s.UpdateIgnored {
+		u.state.Notice = true
+		u.publishLocked()
+	}
+	return time.Hour
 }
 
 func (u *UpdateService) ServiceShutdown() error {
@@ -174,6 +201,9 @@ func (u *UpdateService) SetAutomatic(on bool) (UpdateState, error) {
 		return u.snapshotLocked(), err
 	}
 	u.state.Automatic = on
+	if !on {
+		u.state.Notice = false
+	}
 	u.publishLocked()
 	return u.snapshotLocked(), nil
 }
@@ -195,6 +225,7 @@ func (u *UpdateService) check(manual bool) error {
 		u.path = ""
 		u.linuxPackage = ""
 	}
+	u.remindReady = false
 	u.state.Phase, u.state.Error, u.state.Notice = "checking", "", false
 	u.state.Info, u.manifest, u.state.Received = nil, nil, 0
 	u.state.LastChecked = time.Now().UTC().Format(time.RFC3339)
@@ -240,7 +271,7 @@ func (u *UpdateService) check(manual bool) error {
 			u.state.Phase = "available"
 			s := u.drive.LocalSettings()
 			remind, _ := time.Parse(time.RFC3339, s.UpdateRemindAfter)
-			u.state.Notice = !manual && u.state.Info.Compatible && m.Version != s.UpdateIgnored && !time.Now().Before(remind)
+			u.state.Notice = !manual && u.state.Automatic && u.state.Info.Compatible && m.Version != s.UpdateIgnored && !time.Now().Before(remind)
 		}
 		u.publishLocked()
 	}()
@@ -369,6 +400,7 @@ func (u *UpdateService) Ignore() error {
 	if err := u.drive.updateSettings(func(s *LocalSettings) { s.UpdateIgnored = u.state.Info.Version }); err != nil {
 		return err
 	}
+	u.remindReady = false
 	u.state.Notice = false
 	u.publishLocked()
 	return nil
@@ -382,6 +414,7 @@ func (u *UpdateService) RemindLater() error {
 	}); err != nil {
 		return err
 	}
+	u.remindReady = u.state.Phase == "ready"
 	u.state.Notice = false
 	u.publishLocked()
 	return nil
@@ -402,6 +435,7 @@ func (u *UpdateService) Install() error {
 	}
 	path, version := u.path, u.manifest.Version
 	p, _ := u.manifest.Package(u.platform)
+	u.remindReady, u.state.Notice = false, false
 	u.state.Phase, u.state.Error = "installing", ""
 	u.publishLocked()
 	if runtime.GOOS == "linux" {
