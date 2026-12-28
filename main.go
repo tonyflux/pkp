@@ -251,7 +251,7 @@ func main() {
 	edgeDock := services.NewEdgeDockService(library, player, menu, lock, edgeDockDir)
 
 	var frame *winframe.Keeper
-	app := application.New(application.Options{
+	app := newApplication(application.Options{
 		Name:        "pkp",
 		Description: "High-performance PikPak desktop client",
 		RawMessageHandler: func(window application.Window, message string, _ *application.OriginInfo) {

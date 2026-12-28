@@ -30,7 +30,7 @@ Choose **Cancel** in the progress indicator to stop. Canceling, switching accoun
 
 - Windows creates native `.lnk` files that launch PKP directly. PKP shows the destination after saving and refreshes the desktop when you save there. If an icon is still missing, press `F5` on the desktop instead of creating another shortcut. Existing `.pkp` files still open; recreate them to get type icons. PKP asks for confirmation if Windows cannot identify the shortcut location.
 - Linux keeps `.pkp` with a type suffix such as `Movie.mkv.video.pkp`. The deb and rpm packages install MIME types and icons. Standalone AppImage icons depend on host desktop integration.
-- macOS keeps `.pkp`. Open an older shortcut in its original location to add its Finder icon. PKP preserves custom icons, and shortcuts still work on disks that do not support them.
+- macOS keeps `.pkp`. Open an older shortcut in its original location to add its Finder icon. PKP preserves custom icons, and shortcuts still work on disks that do not support them. If you have multiple copies of PKP and Finder still says the document could not be opened after an update, quit PKP with `⌘Q`. In the shortcut’s **Get Info → Open with**, select the updated PKP and click **Change All**. You don’t need to recreate the shortcut.
 
 Double-click a folder shortcut to open a separate, read-only window. List and grid views load cloud thumbnails on demand and show type icons when thumbnails are unavailable. Click to select, double-click or press Enter to open, use the arrow keys to move, and press `⌘↑` (`Alt+↑` on Windows/Linux) to go up. Click a column to sort, or press `⌘F` / `Ctrl+F` to filter the current page. Large folders load one page at a time, without syncing. Opening a file keeps your place in the folder.
 
