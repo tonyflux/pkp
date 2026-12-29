@@ -12519,7 +12519,7 @@ export async function bootstrap() {
   try {
     status = await refreshStatus();
   } catch (err) {
-    ui.bootError = err instanceof Error ? err.message : String(err);
+    ui.bootError = (err instanceof Error ? err.message : String(err)).trim() || t("发生了意外错误");
     if (externalOpen.pending.length) raiseMain();
     return;
   }

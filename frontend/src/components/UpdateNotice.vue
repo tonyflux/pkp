@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { useMedia } from "../dom";
 import { t } from "../i18n";
 import { preferences } from "../preferences";
 import { notify, openSettings } from "../store";
@@ -37,7 +38,14 @@ const candidate = computed(() => {
   return !introduced.value && state.value.automatic && !state.value.info ? "intro" : "";
 });
 const shown = ref(false);
-watch(shown, (open) => emit("open-change", open));
+const reduceMotion = useMedia("(prefers-reduced-motion: reduce)");
+// In-place dialogs still own the modal slot until Vue removes their leaving DOM.
+const leaving = ref(0);
+function beforeLeave(el: Element) {
+  el.setAttribute("inert", "");
+  leaving.value++;
+}
+watch(() => shown.value || leaving.value > 0, (open) => emit("open-change", open), { flush: "post" });
 
 // Wait for a quiet foreground frame. Only observe the DOM while an editor or
 // another sheet is blocking a pending notice (teleported sheets can just vanish).
@@ -106,8 +114,8 @@ async function dismiss(ignore = false) {
 </script>
 
 <template>
-  <Transition name="update-away" :css="active && !updatePageOpen" @before-leave="el => el.setAttribute('inert', '')">
-    <UpdateDialog v-if="shown && candidate === 'dialog'" :key="version" @later="dismiss()" @ignore="dismiss(true)" />
+  <Transition name="update-away" :css="active && !updatePageOpen && !reduceMotion" @before-leave="beforeLeave" @after-leave="leaving--">
+    <UpdateDialog v-if="shown && candidate === 'dialog'" :key="version" :reduce-motion="reduceMotion" @later="dismiss()" @ignore="dismiss(true)" />
   </Transition>
   <aside v-if="shown && (candidate === 'intro' || candidate === 'result')" class="update-notice glass glass-sheet" role="status">
     <Icon :name="candidate === 'result' && phase === 'ready' ? 'check' : 'info'" :size="18" />

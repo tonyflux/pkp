@@ -27,14 +27,14 @@ describe("restart ripple", () => {
     const pending = restartRipple(button, new AbortController().signal);
     expect(document.body.querySelector('[aria-hidden="true"]')).not.toBeNull();
     animation.onfinish?.();
-    await pending;
+    expect(await pending).toBe(true);
     expect(document.body.querySelector('[aria-hidden="true"]')).toBeNull();
     expect(animation.cancel).toHaveBeenCalledOnce();
   });
 
   it("continues without an animation when reduced motion is enabled", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
-    await restartRipple(button, new AbortController().signal);
+    expect(await restartRipple(button, new AbortController().signal)).toBe(true);
     expect(animate).not.toHaveBeenCalled();
   });
 
@@ -42,25 +42,39 @@ describe("restart ripple", () => {
     const signal = new AbortController().signal;
     const pending = restartRipple(button, signal);
     document.documentElement.dataset.locked = "";
-    await pending;
+    expect(await pending).toBe(false);
     expect(document.body.querySelector('[aria-hidden="true"]')).toBeNull();
-    await restartRipple(button, signal);
+    expect(await restartRipple(button, signal)).toBe(false);
     expect(animate).toHaveBeenCalledOnce();
   });
 
   it("releases the installer when a suspended animation never sends a finish event", async () => {
     const pending = restartRipple(button, new AbortController().signal);
     await vi.advanceTimersByTimeAsync(2500);
-    await pending;
+    expect(await pending).toBe(true);
     expect(document.body.querySelector('[aria-hidden="true"]')).toBeNull();
     expect(animation.cancel).toHaveBeenCalledOnce();
+  });
+
+  it("allows installation when the renderer rejects the fallback animation", async () => {
+    vi.mocked(animate).mockImplementationOnce(() => { throw new Error("unsupported keyframes"); });
+    expect(await restartRipple(button, new AbortController().signal)).toBe(true);
+    expect(document.body.querySelector('[aria-hidden="true"]')).toBeNull();
+  });
+
+  it("distinguishes animation cancellation from completion", async () => {
+    const pending = restartRipple(button, new AbortController().signal);
+    animation.oncancel?.();
+    expect(await pending).toBe(false);
+    expect(document.body.querySelector('[aria-hidden="true"]')).toBeNull();
   });
 
   it("cleans up when the initiating view disappears", async () => {
     const controller = new AbortController();
     const pending = restartRipple(button, controller.signal);
     controller.abort();
-    await pending;
+    expect(await pending).toBe(false);
+    expect(await restartRipple(button, controller.signal)).toBe(false);
     expect(document.body.querySelector('[aria-hidden="true"]')).toBeNull();
   });
 });

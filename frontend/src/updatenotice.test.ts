@@ -5,6 +5,7 @@ import type * as Dom from "./dom";
 import UpdateNotice from "./components/UpdateNotice.vue";
 import { updates } from "./updatestore";
 import { updatePageOpen } from "./updatePresentation";
+import * as ripple from "./restartRipple";
 
 const service = vi.hoisted(() => ({ Download: vi.fn(), Install: vi.fn(), Cancel: vi.fn(), Ignore: vi.fn(), RemindLater: vi.fn() }));
 vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => ({ UpdateService: service }));
@@ -15,11 +16,11 @@ const info = { version: "2.0.0", publishedAt: "2026-12-01", size: 4096, minOS: "
   notes: "# PKP 2.0.0\n\n## English\n\n- Files\n\n## 简体中文\n\n- **文件**预览。第二句。\n- 播放\n- 同步\n- 收藏\n\n[bad](javascript:alert(1))" };
 const active = ref(true);
 let app: App;
-function mount() {
+function mount(onOpenChange?: (open: boolean) => void) {
   const host = document.createElement("div");
   host.id = "app";
   document.body.append(host);
-  app = createApp({ render: () => h(UpdateNotice, { active: active.value }) });
+  app = createApp({ render: () => h(UpdateNotice, { active: active.value, onOpenChange }) });
   app.mount(host);
 }
 async function settle() {
@@ -89,6 +90,48 @@ describe("automatic update prompts", () => {
     expect(document.querySelector(".scrim")).toBeNull();
     expect(document.activeElement).toBe(back);
     expect(service.Download).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("hands off to the next prompt only after the in-place layer is gone (reduced motion: %s)", async reduced => {
+    vi.spyOn(window, "matchMedia").mockReturnValue({ matches: reduced, addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList);
+    const changes: boolean[] = [];
+    mount(open => {
+      changes.push(open);
+      if (!open) expect(document.querySelector("#app .update-layer")).toBeNull();
+    });
+    await settle();
+    expect(document.querySelector("#app .update-layer [aria-modal=true]")).not.toBeNull();
+    click("稍后提醒");
+    await vi.advanceTimersByTimeAsync(0);
+    if (!reduced) {
+      expect(changes).toEqual([true]);
+      expect(document.querySelector(".update-layer[inert]")).not.toBeNull();
+      await settle();
+    }
+    expect(changes).toEqual([true, false]);
+  });
+
+  it.each(["unmount", "pagehide", "cancel", "withdraw"])("does not install a stale update after %s during restart", async reason => {
+    const pending = (Promise as PromiseConstructor & {
+      withResolvers<T>(): { promise: Promise<T>; resolve: (value: T) => void };
+    }).withResolvers<boolean>();
+    const effect = vi.spyOn(ripple, "restartRipple").mockReturnValueOnce(pending.promise);
+    updates.state!.phase = "ready";
+    mount(); await settle();
+    click("重启并更新");
+    const signal = effect.mock.calls[0][1];
+    if (reason === "unmount") active.value = false;
+    if (reason === "pagehide") window.dispatchEvent(new Event("pagehide"));
+    if (reason === "withdraw") updates.state!.phase = "available";
+    await nextTick();
+    if (reason === "unmount" || reason === "pagehide") expect(signal.aborted).toBe(true);
+    pending.resolve(reason !== "cancel");
+    await settle();
+    expect(service.Install).not.toHaveBeenCalled();
+    if (reason === "pagehide" || reason === "cancel") {
+      click("重启并更新"); await settle();
+      expect(service.Install).toHaveBeenCalledOnce();
+    }
   });
 
   it("does not prompt for a manual check, incompatible system or release already viewed in settings", async () => {

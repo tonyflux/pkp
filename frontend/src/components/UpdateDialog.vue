@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { onLinux, onWindows, useMedia } from "../dom";
+import { onLinux, onWindows } from "../dom";
 import { bytes } from "../format";
 import { t } from "../i18n";
 import { useUpdatePresentation } from "../updatePresentation";
@@ -11,9 +11,9 @@ import Logo from "./Logo.vue";
 import UpdateDownload from "./UpdateDownload.vue";
 import UpdateNotes from "./UpdateNotes.vue";
 
+const props = defineProps<{ reduceMotion: boolean }>();
 const emit = defineEmits<{ (e: "later"): void; (e: "ignore"): void }>();
 const { state, busy, pending, status, error, installReady, installLabel, installNote, restartAndInstall } = useUpdatePresentation();
-const reduceMotion = useMedia("(prefers-reduced-motion: reduce)");
 const downloading = computed(() => state.value?.phase === "downloading");
 const heading = ref<HTMLElement>();
 const title = computed(() => {
@@ -32,7 +32,7 @@ watch(downloading, async () => {
   await nextTick();
   if (!footer.value) return;
   if (document.activeElement === document.body && document.hasFocus()) heading.value?.focus({ preventScroll: true });
-  if (!from || reduceMotion.value || !morph.value?.animate) return;
+  if (!from || props.reduceMotion || !morph.value?.animate) return;
   const to = footer.value.querySelector(".primary, progress")?.getBoundingClientRect();
   if (!to?.width || !to.height) return;
   const box = footer.value.getBoundingClientRect();

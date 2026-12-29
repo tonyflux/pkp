@@ -85,12 +85,12 @@ function simpleWave(layer: HTMLElement, app: HTMLElement | null, x: number, y: n
   return ring;
 }
 
-export function restartRipple(origin: HTMLElement, signal: AbortSignal): Promise<void> {
-  const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+// Only cancellation invalidates the install. Missing or degraded graphics do not.
+export function restartRipple(origin: HTMLElement, signal: AbortSignal): Promise<boolean> {
   const root = document.documentElement;
-  if (signal.aborted || document.hidden || motion?.matches || root.hasAttribute("data-locked") || typeof origin.animate !== "function") {
-    return Promise.resolve();
-  }
+  if (signal.aborted || root.hasAttribute("data-locked")) return Promise.resolve(false);
+  const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  if (document.hidden || motion?.matches || typeof origin.animate !== "function") return Promise.resolve(true);
 
   const app = document.getElementById("app");
   const rect = origin.getBoundingClientRect();
@@ -102,19 +102,21 @@ export function restartRipple(origin: HTMLElement, signal: AbortSignal): Promise
     layer.style.cssText = "position:fixed;inset:0;z-index:2147483646;pointer-events:none;overflow:hidden;";
     document.body.appendChild(layer);
     const animations: Animation[] = [];
-    const lock = new MutationObserver(finish);
+    const lock = new MutationObserver(cancel);
     let gl: WebGL2RenderingContext | null = null;
     let frame = 0;
     let done = false;
     // A paused webview, failed image decode or lost GPU must never strand Install.
     const timer = window.setTimeout(finish, duration + 800);
-    function finish() {
+    function finish() { settle(true); }
+    function cancel() { settle(false); }
+    function settle(completed: boolean) {
       if (done) return;
       done = true;
       window.clearTimeout(timer);
       if (frame) cancelAnimationFrame(frame);
       lock.disconnect();
-      signal.removeEventListener("abort", finish);
+      signal.removeEventListener("abort", cancel);
       document.removeEventListener("visibilitychange", finish);
       window.removeEventListener("resize", finish);
       window.removeEventListener("scroll", finish, true);
@@ -125,9 +127,9 @@ export function restartRipple(origin: HTMLElement, signal: AbortSignal): Promise
       }
       layer.remove();
       gl?.getExtension("WEBGL_lose_context")?.loseContext();
-      resolve();
+      resolve(completed && !root.hasAttribute("data-locked"));
     }
-    signal.addEventListener("abort", finish, { once: true });
+    signal.addEventListener("abort", cancel, { once: true });
     document.addEventListener("visibilitychange", finish);
     window.addEventListener("resize", finish);
     window.addEventListener("scroll", finish, true);
@@ -136,8 +138,14 @@ export function restartRipple(origin: HTMLElement, signal: AbortSignal): Promise
 
     function fallback() {
       if (done) return;
-      const ring = simpleWave(layer, app, x, y, reach, animations);
-      ring.onfinish = ring.oncancel = finish;
+      try {
+        const ring = simpleWave(layer, app, x, y, reach, animations);
+        ring.onfinish = finish;
+        ring.oncancel = cancel;
+      } catch {
+        // Some embedded renderers expose animate() but reject the keyframes.
+        finish();
+      }
     }
     if (!app || !window.WebGL2RenderingContext) return fallback();
 

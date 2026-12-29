@@ -6,7 +6,7 @@ import Logo from "./Logo.vue";
 import { bootstrap, ui } from "../store";
 import { t } from "../i18n";
 
-const props = withDefaults(defineProps<{ ready: boolean; contentReady?: boolean }>(), { contentReady: true });
+const props = withDefaults(defineProps<{ ready: boolean; contentReady?: boolean; skipAnimation?: boolean }>(), { contentReady: true });
 const emit = defineEmits<{ (event: "done"): void; (event: "handoff", active: boolean): void }>();
 type Box = { x: number; y: number; width: number; height: number };
 type Part = "nav" | "toolbar" | "page" | "panel";
@@ -157,8 +157,9 @@ function visibilityChanged(): void {
   if (document.visibilityState !== "visible" && props.ready && !failed.value) finish();
 }
 
-watch(() => [props.ready, props.contentReady, failed.value] as const, schedule);
 onMounted(() => {
+  if (props.skipAnimation) return;
+  watch(() => [props.ready, props.contentReady, failed.value] as const, schedule);
   mountedAt = performance.now();
   measure();
   media = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -185,8 +186,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="boot-cover" :class="{ landing, fading, failed }" :aria-busy="!ready" :role="failed ? undefined : 'status'" :aria-label="failed ? undefined : t('正在连接')" style="--wails-draggable: drag">
-    <div class="boot-stage" aria-hidden="true">
+  <div class="boot-cover" :class="{ landing, fading, failed }" :aria-busy="!ready && !failed" :role="failed ? undefined : 'status'" :aria-label="failed ? undefined : t('正在连接')" style="--wails-draggable: drag">
+    <div v-if="!skipAnimation" class="boot-stage" aria-hidden="true">
       <div class="boot-world" :style="{ width: sizes.width + 'px', height: sizes.height + 'px' }">
         <div ref="navPlate" class="plate nav-plate" :style="styleFor('nav', 0)">
           <div class="brand-mark"><Logo :size="42" /><div class="brand-lines"><i /><i /></div></div>

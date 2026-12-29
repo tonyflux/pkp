@@ -85,7 +85,8 @@ watch(
 );
 const crashSheetOpen = ref(false);
 const updateNoticeOpen = ref(false);
-const crashSheetActive = computed(() => !accounts.switching && !booting.value && !appLocked.value && !!telemetry.state && !showTelemetryNotice.value && ui.route !== "player");
+const noticesReady = computed(() => !booting.value && !bootSplashShown.value && !appLocked.value && !showTelemetryNotice.value && !accounts.switching && !immersive.value);
+const crashSheetActive = computed(() => noticesReady.value && !!telemetry.state);
 
 // File browsing — the list, or the viewer on top of it — has the context
 // column on its right. Under 960px the files and the column take
@@ -163,7 +164,8 @@ onMounted(() => {
        itself wherever the native video surface is showing through. -->
   <SceneBackdrop />
 
-  <BootSplash v-if="bootSplashShown && !appLocked" :ready="!booting" :content-ready="bootContentReady" @handoff="bootHandoff = $event" @done="bootSplashShown = false; bootHandoff = false" />
+  <!-- Unlock can skip the animation, never the first Status request or its retry. -->
+  <BootSplash v-if="!appLocked && (booting || bootSplashShown)" :skip-animation="!bootSplashShown" :ready="!booting" :content-ready="bootContentReady" @handoff="bootHandoff = $event" @done="bootSplashShown = false; bootHandoff = false" />
 
   <div v-if="!booting && !signedIn && ui.route === 'settings'" class="signedout-settings glass glass-sheet" :inert="bootSplashShown">
     <div ref="signedOutSettings" class="signedout-settings-body">
@@ -269,7 +271,7 @@ onMounted(() => {
   <AppLockPasswordSheet v-if="!signedIn" />
   <TelemetryNoticeSheet v-if="showTelemetryNotice" />
   <CrashFeedbackSheet :active="crashSheetActive" @open-change="crashSheetOpen = $event" @sent="notify(t('崩溃报告已发送'), 'success')" />
-  <UpdateNotice :active="!booting && !bootSplashShown && !appLocked && !showTelemetryNotice && !crashSheetOpen && !accounts.switching && !shortcutReview && !immersive && !nowPlaying" @open-change="updateNoticeOpen = $event" />
+  <UpdateNotice :active="noticesReady && !crashSheetOpen && !shortcutReview && !nowPlaying" @open-change="updateNoticeOpen = $event" />
   <PersonalSheet :blocked="bootSplashShown || showTelemetryNotice || crashSheetOpen || updateNoticeOpen || (ui.route !== 'settings' && (!crashSheetActive || updates.pending))" />
 
 </template>

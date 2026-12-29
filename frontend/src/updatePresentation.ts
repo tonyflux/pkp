@@ -53,17 +53,27 @@ export function useUpdatePresentation() {
       default: return t("从 GitHub Releases 获取正式版本。");
     }
   });
-  const rippleAbort = new AbortController();
-  onBeforeUnmount(() => rippleAbort.abort());
+  let ripple: AbortController | undefined;
+  const cancelRestart = () => ripple?.abort();
+  onBeforeUnmount(cancelRestart);
   const restarting = ref(false);
   const busy = computed(() => restarting.value || pending.value || ["checking", "downloading", "preparing", "confirming", "installing"].includes(state.value?.phase ?? ""));
 
   async function restartAndInstall(event: MouseEvent) {
-    if (busy.value || state.value?.phase !== "ready") return;
+    const version = state.value?.info?.version;
+    if (busy.value || !version || state.value?.phase !== "ready") return;
     restarting.value = true;
     try {
       if (!onLinux && !manualInstall.value) {
-        await restartRipple(event.currentTarget as HTMLElement, rippleAbort.signal);
+        ripple = new AbortController();
+        window.addEventListener("pagehide", cancelRestart);
+        try {
+          const completed = await restartRipple(event.currentTarget as HTMLElement, ripple.signal);
+          if (!completed || ripple.signal.aborted || state.value?.phase !== "ready" || state.value.info?.version !== version) return;
+        } finally {
+          window.removeEventListener("pagehide", cancelRestart);
+          ripple = undefined;
+        }
       }
       await installUpdate();
     } finally {
