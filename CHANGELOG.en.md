@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+- Changing the local sync folder moves file monitoring to the new folder and releases the old empty staging area. Review unconfirmed changes in protected folders before unlinking.
+- Prevent pending resume requests from restoring cleared history and save the new position when closing immediately after restarting playback.
+- LAN sharing, new share links and whole-drive sync exclude the `/.pkp` credentials folder. Recognized local credential copies stay protected after changing the sync destination. Changing the identity endpoint requires fresh consent. Retry an unsaved sign-out choice in Accounts.
+- Fix missing startup retry after unlock, overlapping dialogs, and brief offline shortcut playback masking a previous resume position.
 - [Passwordless PKP sign-in](PRIVACY.en.md#optional-passwordless-pkp-sign-in-and-preference-backups) requires approval per account on each device. Identity and preferences can then sign in automatically, with manual theme and file view backups and restores. Keep `/.pkp/identity.json` and `/.pkp/login.json` private. Declining or disabling sign-in does not affect configured license recovery.
 
 ## 1.0.7 · 2026-12-27
