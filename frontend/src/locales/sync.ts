@@ -2,6 +2,7 @@ import type { Messages } from "./types";
 export default {
   "同步与备份": { tw: "同步與備份", en: "Sync & Backup", ja: "同期とバックアップ", ko: "동기화 및 백업" },
   "新建同步": { tw: "新增同步", en: "New Sync", ja: "同期を作成", ko: "새 동기화" },
+  "同步整个云盘时会跳过两端根目录下的 .pkp 文件夹。": { tw: "同步整個雲端硬碟時會略過兩端根目錄下的 .pkp 資料夾。", en: "Whole-drive sync skips the .pkp folder at the root of both the drive and the local folder.", ja: "ドライブ全体を同期すると、クラウドとローカルの両方でルート直下の .pkp フォルダが除外されます。", ko: "드라이브 전체를 동기화할 때 양쪽 루트의 .pkp 폴더는 건너뜁니다." },
   "双向同步": { tw: "雙向同步", en: "Two-way sync", ja: "双方向同期", ko: "양방향 동기화" },
   "本地备份到云端": { tw: "本機備份到雲端", en: "Back up local to cloud", ja: "ローカルをクラウドにバックアップ", ko: "로컬을 클라우드에 백업" },
   "云端下载到本地": { tw: "雲端下載到本機", en: "Download cloud to local", ja: "クラウドからローカルにダウンロード", ko: "클라우드를 로컬에 다운로드" },

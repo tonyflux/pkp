@@ -15,10 +15,10 @@ import (
 func TestLANCloudPathHintsFetchFreshParents(t *testing.T) {
 	var mu sync.Mutex
 	files := map[string]drive.File{
-		"root":    {ID: "root", Kind: drive.KindFolder, UserID: "u"},
-		"folder":  {ID: "folder", ParentID: "root", Kind: drive.KindFolder, UserID: "u"},
-		"new":     {ID: "new", ParentID: "root", Kind: drive.KindFolder, UserID: "u"},
-		"outside": {ID: "outside", Kind: drive.KindFolder, UserID: "u"},
+		"root":    {ID: "root", Name: "Root", Kind: drive.KindFolder, UserID: "u"},
+		"folder":  {ID: "folder", Name: "Folder", ParentID: "root", Kind: drive.KindFolder, UserID: "u"},
+		"new":     {ID: "new", Name: "New", ParentID: "root", Kind: drive.KindFolder, UserID: "u"},
+		"outside": {ID: "outside", Name: "Outside", Kind: drive.KindFolder, UserID: "u"},
 		"film":    {ID: "film", Name: "film.mp4", ParentID: "folder", Kind: drive.KindFile, UserID: "u", Phase: drive.PhaseComplete, ModifiedTime: "v1"},
 	}
 	batches, singles := 0, 0

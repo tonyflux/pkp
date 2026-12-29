@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -204,16 +205,13 @@ func (d *DriveService) SyncFolders(account, parentID string) ([]Entry, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), signInTimeout)
 	defer cancel()
-	if _, err := backend.Root(ctx, parentID); err != nil {
-		return nil, err
-	}
 	nodes, err := backend.List(ctx, parentID)
 	if err != nil {
 		return nil, err
 	}
 	out := []Entry{}
 	for _, node := range nodes {
-		if node.Directory {
+		if node.Directory && !(parentID == "" && syncfs.IsCredentialDir(node.Name)) {
 			out = append(out, Entry{ID: node.ID, Name: node.Name, ParentID: node.ParentID, Folder: true, Kind: drive.KindFolder})
 		}
 	}
@@ -229,30 +227,24 @@ func (d *DriveService) SyncFolderTrail(account, id string) ([]Crumb, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), signInTimeout)
 	defer cancel()
 	var reversed []Crumb
-	seen := map[string]bool{}
-	for id != "" {
-		if seen[id] {
-			return nil, i18n.New("云端目录结构对不上，请重选同步文件夹")
-		}
-		seen[id] = true
-		node, err := backend.Get(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if !node.Directory {
-			return nil, i18n.New("同步位置必须是文件夹")
-		}
-		reversed = append(reversed, Crumb{ID: id, Name: node.Name})
-		id = node.ParentID
+	_, err = backend.folder(ctx, id, func(f *drive.File) {
+		reversed = append(reversed, Crumb{ID: f.ID, Name: f.Name})
+	})
+	if err != nil {
+		return nil, err
 	}
 	slices.Reverse(reversed)
 	return reversed, nil
 }
 
 type syncDriveBackend struct {
-	d    *DriveService
-	s    *accountSession
-	user string
+	d      *DriveService
+	s      *accountSession
+	user   string
+	pinned *drive.Client
+
+	mu      sync.Mutex
+	parents map[string]string // bounded batch hints only, never authorizations
 }
 
 func (d *DriveService) syncBackend(account string) (*syncDriveBackend, error) {
@@ -263,7 +255,9 @@ func (d *DriveService) syncBackend(account string) (*syncDriveBackend, error) {
 	if s == nil {
 		return nil, errors.Join(foldersync.ErrAuth, errNoSuchAccount)
 	}
-	backend := &syncDriveBackend{d: d, s: s, user: s.record().UserID}
+	s.mu.RLock()
+	backend := &syncDriveBackend{d: d, s: s, user: s.rec.UserID, pinned: s.client}
+	s.mu.RUnlock()
 	if _, err := backend.client(); err != nil {
 		return nil, err
 	}
@@ -273,11 +267,14 @@ func (d *DriveService) syncBackend(account string) (*syncDriveBackend, error) {
 func (b *syncDriveBackend) AccountID() string { return b.user }
 
 func (b *syncDriveBackend) client() (*drive.Client, error) {
-	if b.d.byKey(b.s.key) != b.s || b.s.record().UserID != b.user || b.user == "" {
+	client, err := b.s.api()
+	if err != nil {
+		return nil, b.classify(err)
+	}
+	if client != b.pinned || b.d.byKey(b.s.key) != b.s || b.s.record().UserID != b.user || b.user == "" {
 		return nil, errors.Join(foldersync.ErrAuth, i18n.New("同步对应的账号变了，请重新关联"))
 	}
-	client, err := b.s.api()
-	return client, b.classify(err)
+	return client, nil
 }
 
 func (b *syncDriveBackend) classify(err error) error {
@@ -338,55 +335,120 @@ func syncNode(file drive.File) foldersync.Node {
 	}
 }
 
-func (b *syncDriveBackend) Get(ctx context.Context, id string) (foldersync.Node, error) {
-	if id == "" {
-		return foldersync.Node{ID: "", Directory: true, Version: "drive-root:" + b.user}, nil
+// Only the requested IDs survive an operation. Each proof starts from a
+// fresh batch and follows the returned parents, not the previous path.
+func (b *syncDriveBackend) pathHint(id, parent string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if parent == "" {
+		parent = b.parents[id]
 	}
+	if parent == "" {
+		return nil
+	}
+	ids := []string{id}
+	for parent != "" && len(ids) < drive.MaxListLimit && !slices.Contains(ids, parent) {
+		ids = append(ids, parent)
+		parent = b.parents[parent]
+	}
+	return ids
+}
+
+func (b *syncDriveBackend) prove(ctx context.Context, id, parent string, visit func(*drive.File)) (foldersync.Node, error) {
 	client, err := b.client()
 	if err != nil {
 		return foldersync.Node{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return foldersync.Node{}, err
+	}
+	if id == "" {
+		return foldersync.Node{Directory: true, Version: "drive-root:" + b.user}, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, driveTimeout)
 	defer cancel()
-	file, err := client.GetFile(ctx, id, drive.GetFileParams{})
-	if err != nil {
+	var batch map[string]*drive.File
+	canBatch := true
+	file, err := walkCloudPath("", id, func(key string) (*drive.File, error) {
+		// A new child can still lead to a known parent. Continue batching
+		// only for full chunks, not after a stale or unsupported hint.
+		if canBatch && batch[key] == nil {
+			ids := b.pathHint(key, parent)
+			parent = ""
+			if len(ids) > 1 {
+				var err error
+				batch, err = batchCloudMetadata(ctx, client, b.user, ids, "")
+				if err != nil && !retryCloudPath(err) {
+					return nil, err
+				}
+				canBatch = len(batch) == drive.MaxListLimit
+			}
+		}
+		f := batch[key]
+		if f == nil {
+			var err error
+			f, err = cloudMetadata(ctx, client, b.user, key, "")
+			if err != nil {
+				if key != id && (drive.IsNotFound(err) || drive.IsInRecycleBin(err)) {
+					return nil, foldersync.ErrChanged
+				}
+				return nil, err
+			}
+		}
+		if privateCloudFolder(f) {
+			return nil, foldersync.ErrPrivate
+		}
+		if f.IsFolder() {
+			b.mu.Lock()
+			if b.parents == nil {
+				b.parents = make(map[string]string)
+			} else if len(b.parents) >= 4096 {
+				clear(b.parents)
+			}
+			b.parents[key] = f.ParentID
+			b.mu.Unlock()
+		}
+		if visit != nil {
+			visit(f)
+		}
+		return f, nil
+	})
+	switch {
+	case errors.Is(err, errLANScope):
+		return foldersync.Node{}, i18n.New("云端目录结构对不上，请重选同步文件夹")
+	case errors.Is(err, errCloudMetadata):
+		return foldersync.Node{}, errors.Join(foldersync.ErrChanged, i18n.New("云端同步位置已不可用"))
+	case err != nil:
 		return foldersync.Node{}, b.classify(err)
 	}
-	if file == nil || file.ID != id || file.Trashed || file.UserID != "" && file.UserID != b.user {
-		return foldersync.Node{}, errors.Join(foldersync.ErrNotFound, i18n.New("云端同步位置已不可用"))
+	if _, err := b.client(); err != nil {
+		return foldersync.Node{}, err
 	}
 	return syncNode(*file), nil
 }
 
+func (b *syncDriveBackend) Get(ctx context.Context, id string) (foldersync.Node, error) {
+	return b.prove(ctx, id, "", nil)
+}
+
+func (b *syncDriveBackend) folder(ctx context.Context, id string, visit func(*drive.File)) (foldersync.Node, error) {
+	node, err := b.prove(ctx, id, "", visit)
+	if err == nil && !node.Directory {
+		return foldersync.Node{}, i18n.New("同步位置必须是文件夹")
+	}
+	return node, err
+}
+
 func (b *syncDriveBackend) Root(ctx context.Context, id string) (foldersync.Node, error) {
-	root, err := b.Get(ctx, id)
+	var names, ancestors []string
+	root, err := b.folder(ctx, id, func(f *drive.File) {
+		names = append(names, f.Name)
+		ancestors = append(ancestors, f.ParentID)
+	})
 	if err != nil {
 		return foldersync.Node{}, err
 	}
-	if !root.Directory {
-		return foldersync.Node{}, i18n.New("同步位置必须是文件夹")
-	}
-	root.Ancestors = []string{}
-	var names []string
-	seen := map[string]bool{}
-	for node := root; node.ID != ""; {
-		if seen[node.ID] {
-			return foldersync.Node{}, i18n.New("云端目录结构对不上，请重选同步文件夹")
-		}
-		seen[node.ID] = true
-		names = append(names, node.Name)
-		root.Ancestors = append(root.Ancestors, node.ParentID)
-		if node.ParentID == "" {
-			break
-		}
-		node, err = b.Get(ctx, node.ParentID)
-		if err != nil {
-			return foldersync.Node{}, err
-		}
-		if !node.Directory {
-			return foldersync.Node{}, i18n.New("云端目录结构对不上，请重选同步文件夹")
-		}
-	}
+	root.Ancestors = ancestors
 	slices.Reverse(names)
 	root.Path = "全部文件" // i18n-ignore: canonical drive path, translated only at display.
 	if len(names) > 0 {
@@ -396,6 +458,9 @@ func (b *syncDriveBackend) Root(ctx context.Context, id string) (foldersync.Node
 }
 
 func (b *syncDriveBackend) List(ctx context.Context, parentID string) ([]foldersync.Node, error) {
+	if _, err := b.folder(ctx, parentID, nil); err != nil {
+		return nil, err
+	}
 	client, err := b.client()
 	if err != nil {
 		return nil, err
@@ -411,13 +476,17 @@ func (b *syncDriveBackend) List(ctx context.Context, parentID string) ([]folders
 			return nil, b.classify(err)
 		}
 		for _, file := range page.Files {
-			if file.ID == "" || file.ParentID != parentID || file.Trashed || seenIDs[file.ID] || file.UserID != "" && file.UserID != b.user {
+			if file.ParentID != parentID || !liveCloudEntry(&file, b.user) || seenIDs[file.ID] || !knownCloudEntry(&file) {
 				return nil, i18n.New("云端目录在扫描期间发生变化，请重新核对")
 			}
 			seenIDs[file.ID] = true
+			// Preserve the root credential directory's name for collision checks.
 			out = append(out, syncNode(file))
 		}
 		if page.NextPageToken == "" {
+			if _, err := b.folder(ctx, parentID, nil); err != nil {
+				return nil, err
+			}
 			return out, nil
 		}
 		if seenTokens[page.NextPageToken] {
@@ -434,7 +503,10 @@ func sameSyncVersion(want, got foldersync.Node) bool {
 }
 
 func (b *syncDriveBackend) current(ctx context.Context, node foldersync.Node) (foldersync.Node, error) {
-	got, err := b.Get(ctx, node.ID)
+	if node.ID == "" {
+		return foldersync.Node{}, foldersync.ErrChanged
+	}
+	got, err := b.prove(ctx, node.ID, node.ParentID, nil)
 	if err != nil {
 		return foldersync.Node{}, err
 	}
@@ -447,9 +519,7 @@ func (b *syncDriveBackend) current(ctx context.Context, node foldersync.Node) (f
 
 func (b *syncDriveBackend) Hash(ctx context.Context, node foldersync.Node) (string, error) {
 	if node.Directory {
-		return "", nil
-	}
-	if _, err := b.current(ctx, node); err != nil {
+		_, err := b.current(ctx, node)
 		return "", err
 	}
 	base := filepath.Join(b.d.configDir, "folder-sync", "checks")
@@ -476,29 +546,31 @@ func (b *syncDriveBackend) Hash(ctx context.Context, node foldersync.Node) (stri
 }
 
 func (b *syncDriveBackend) Download(ctx context.Context, node foldersync.Node, path, checkpoint, operationID string, progress func(done, total int64)) error {
-	if _, err := b.current(ctx, node); err != nil {
-		return err
-	}
 	queue, err := b.s.liveDownloads()
 	if err != nil {
 		return b.classify(err)
 	}
-	err = queue.Receive(ctx, download.DirectRequest{ID: operationID, FileID: node.ID, Path: path, Checkpoint: checkpoint, Size: node.Size}, func(task download.Task) {
+	// Waiting for a transfer slot can outlive the original path. Check at
+	// admission and again before the engine publishes the staged file.
+	check := func() error {
+		_, err := b.current(ctx, node)
+		return err
+	}
+	err = queue.Receive(ctx, download.DirectRequest{
+		ID: operationID, FileID: node.ID, Path: path, Checkpoint: checkpoint, Size: node.Size,
+		ValidateDestination: check,
+		VerifyComplete:      func(*os.File) error { return check() },
+	}, func(task download.Task) {
 		if progress != nil {
 			progress(task.Done, task.Size)
 		}
 	})
-	if err != nil {
-		return b.classify(err)
-	}
-	_, err = b.current(ctx, node)
-	return err
+	return b.classify(err)
 }
 
 func directUpload(request foldersync.UploadRequest) upload.DirectRequest {
 	return upload.DirectRequest{
 		ID: request.ID, Path: request.Path, ParentID: request.ParentID, Name: request.Name, Checkpoint: request.Checkpoint,
-		BeforeCreate: request.BeforeCreate,
 		SaveSlot: func(slot *drive.UploadSlot) error {
 			grant, err := json.Marshal(slot.OSS)
 			if err != nil {
@@ -538,6 +610,33 @@ func (b *syncDriveBackend) Upload(ctx context.Context, request foldersync.Upload
 	}
 	req := directUpload(request)
 	req.Slot = slot
+	req.BeforeCreate = func(ctx context.Context) error {
+		if _, err := b.folder(ctx, request.ParentID, nil); err != nil {
+			return err
+		}
+		if request.BeforeCreate != nil {
+			return request.BeforeCreate(ctx)
+		}
+		return nil
+	}
+	if slot != nil {
+		// Resuming a saved grant skips BeforeCreate. Recheck the slot after
+		// queue admission, before sending bytes, even for an old journal.
+		save := req.SaveSlot
+		req.SaveSlot = func(slot *drive.UploadSlot) error {
+			node, err := b.Get(ctx, slot.File.ID)
+			if errors.Is(err, foldersync.ErrNotFound) {
+				// Pending uploads may not be visible until completion.
+				_, err = b.folder(ctx, request.ParentID, nil)
+			} else if err == nil && (node.Directory || node.ParentID != request.ParentID || node.Name != request.Name) {
+				return foldersync.ErrChanged
+			}
+			if err != nil {
+				return err
+			}
+			return save(slot)
+		}
+	}
 	fileID, err := queue.Send(ctx, req, func(task upload.Task) {
 		if progress != nil {
 			progress(task.Done, task.Size)
@@ -591,16 +690,19 @@ func (b *syncDriveBackend) Upload(ctx context.Context, request foldersync.Upload
 	return node, nil
 }
 
-func (b *syncDriveBackend) availableName(ctx context.Context, parentID, name, exceptID string) error {
-	if invalidName(name) {
-		return i18n.New("同步文件名无效，请先处理名称冲突")
+func (b *syncDriveBackend) availableName(ctx context.Context, parentID, exceptID string, names ...string) error {
+	for i, name := range names {
+		if invalidName(name) {
+			return i18n.New("同步文件名无效，请先处理名称冲突")
+		}
+		names[i] = nameKey(name)
 	}
 	nodes, err := b.List(ctx, parentID)
 	if err != nil {
 		return err
 	}
 	for _, node := range nodes {
-		if node.ID != exceptID && nameKey(node.Name) == nameKey(name) {
+		if node.ID != exceptID && slices.Contains(names, nameKey(node.Name)) {
 			return i18n.New("同步目标名称已被占用，未覆盖现有文件")
 		}
 	}
@@ -608,7 +710,10 @@ func (b *syncDriveBackend) availableName(ctx context.Context, parentID, name, ex
 }
 
 func (b *syncDriveBackend) Mkdir(ctx context.Context, parentID, name, operationID string) (foldersync.Node, error) {
-	if err := b.availableName(ctx, parentID, name, ""); err != nil {
+	if parentID == "" && syncfs.IsCredentialDir(name) {
+		return foldersync.Node{}, foldersync.ErrPrivate
+	}
+	if err := b.availableName(ctx, parentID, "", name); err != nil {
 		return foldersync.Node{}, err
 	}
 	client, err := b.client()
@@ -636,10 +741,13 @@ func (b *syncDriveBackend) Mkdir(ctx context.Context, parentID, name, operationI
 }
 
 func (b *syncDriveBackend) Rename(ctx context.Context, node foldersync.Node, name, operationID string) (foldersync.Node, error) {
+	if node.Directory && node.ParentID == "" && syncfs.IsCredentialDir(name) {
+		return foldersync.Node{}, foldersync.ErrPrivate
+	}
 	if _, err := b.current(ctx, node); err != nil {
 		return foldersync.Node{}, err
 	}
-	if err := b.availableName(ctx, node.ParentID, name, node.ID); err != nil {
+	if err := b.availableName(ctx, node.ParentID, node.ID, name); err != nil {
 		return foldersync.Node{}, err
 	}
 	client, err := b.client()
@@ -663,6 +771,9 @@ func (b *syncDriveBackend) Rename(ctx context.Context, node foldersync.Node, nam
 }
 
 func (b *syncDriveBackend) Move(ctx context.Context, node foldersync.Node, parentID, name, operationID string) (foldersync.Node, error) {
+	if node.Directory && parentID == "" && (syncfs.IsCredentialDir(name) || syncfs.IsCredentialDir(node.Name)) {
+		return foldersync.Node{}, foldersync.ErrPrivate
+	}
 	if parentID == node.ParentID {
 		return b.Rename(ctx, node, name, operationID)
 	}
@@ -670,10 +781,7 @@ func (b *syncDriveBackend) Move(ctx context.Context, node foldersync.Node, paren
 		return foldersync.Node{}, err
 	}
 	// Move applies the original name before rename, so both must be free.
-	if err := b.availableName(ctx, parentID, node.Name, node.ID); err != nil {
-		return foldersync.Node{}, err
-	}
-	if err := b.availableName(ctx, parentID, name, node.ID); err != nil {
+	if err := b.availableName(ctx, parentID, node.ID, node.Name, name); err != nil {
 		return foldersync.Node{}, err
 	}
 	client, err := b.client()
@@ -775,6 +883,9 @@ func (b *syncDriveBackend) Trash(ctx context.Context, node foldersync.Node, oper
 }
 
 func (b *syncDriveBackend) Trashed(ctx context.Context, id string) (bool, error) {
+	if !drive.ValidShareID(id) {
+		return false, foldersync.ErrChanged
+	}
 	client, err := b.client()
 	if err != nil {
 		return false, err
@@ -785,10 +896,16 @@ func (b *syncDriveBackend) Trashed(ctx context.Context, id string) (bool, error)
 	if err != nil {
 		return false, b.classify(err)
 	}
-	for _, file := range page.Files {
-		if file.ID == id && file.Trashed {
-			return true, nil
-		}
+	if len(page.Files) != 1 || page.NextPageToken != "" {
+		return false, nil
 	}
-	return false, nil
+	file := &page.Files[0]
+	if file.ID != id || !file.Trashed || !knownCloudEntry(file) || file.UserID != "" && file.UserID != b.user {
+		return false, nil
+	}
+	if privateCloudFolder(file) {
+		return false, foldersync.ErrPrivate
+	}
+	_, err = b.folder(ctx, file.ParentID, nil)
+	return err == nil, err
 }

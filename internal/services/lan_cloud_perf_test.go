@@ -25,11 +25,11 @@ func TestLANCloudProofScopeSharesAncestorsOnlyWithinOperation(t *testing.T) {
 	var mu sync.Mutex
 	calls := map[string]int{}
 	files := map[string]drive.File{
-		"root":    {ID: "root", Kind: drive.KindFolder, UserID: "u"},
-		"inside":  {ID: "inside", ParentID: "root", Kind: drive.KindFolder, UserID: "u"},
+		"root":    {ID: "root", Name: "Root", Kind: drive.KindFolder, UserID: "u"},
+		"inside":  {ID: "inside", Name: "Inside", ParentID: "root", Kind: drive.KindFolder, UserID: "u"},
 		"one":     {ID: "one", Name: "one.mp4", ParentID: "inside", Kind: drive.KindFile, UserID: "u", Phase: drive.PhaseComplete, ModifiedTime: "v1"},
 		"two":     {ID: "two", Name: "two.mp4", ParentID: "inside", Kind: drive.KindFile, UserID: "u", Phase: drive.PhaseComplete, ModifiedTime: "v1"},
-		"outside": {ID: "outside", Kind: drive.KindFolder, UserID: "u"},
+		"outside": {ID: "outside", Name: "Outside", Kind: drive.KindFolder, UserID: "u"},
 	}
 	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
 		if authAndTokenRoutes(w, r) {
@@ -164,7 +164,7 @@ func TestLANCloudListRechecksAfterPaging(t *testing.T) {
 				}
 				id := strings.TrimPrefix(r.URL.Path, "/drive/v1/files/")
 				gets[id]++
-				f := drive.File{ID: id, Kind: drive.KindFolder, UserID: "u"}
+				f := drive.File{ID: id, Name: id, Kind: drive.KindFolder, UserID: "u"}
 				if id == "inside" {
 					f.ParentID = "root"
 					if listed && mutation == "move" {
@@ -314,7 +314,7 @@ func TestLANCloudResolveRechecksAfterWaitingForHash(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(file)
 					return
 				}
-				_ = json.NewEncoder(w).Encode(drive.File{ID: id, UserID: "u", Kind: drive.KindFolder})
+				_ = json.NewEncoder(w).Encode(drive.File{ID: id, Name: id, UserID: "u", Kind: drive.KindFolder})
 				if id == "root" && armed {
 					select {
 					case proofReached <- struct{}{}:
@@ -422,11 +422,11 @@ func TestLANCloudVisitorPageDoesNotDrainOrTrustToken(t *testing.T) {
 			if foreignPage {
 				entryParent = "outside"
 			}
-			_ = json.NewEncoder(w).Encode(drive.FileList{Files: []drive.File{{ID: id, ParentID: entryParent, Kind: drive.KindFolder, UserID: "u"}}, NextPageToken: next})
+			_ = json.NewEncoder(w).Encode(drive.FileList{Files: []drive.File{{ID: id, Name: id, ParentID: entryParent, Kind: drive.KindFolder, UserID: "u"}}, NextPageToken: next})
 			return
 		}
 		id := strings.TrimPrefix(r.URL.Path, "/drive/v1/files/")
-		f := drive.File{ID: id, Kind: drive.KindFolder, UserID: "u"}
+		f := drive.File{ID: id, Name: id, Kind: drive.KindFolder, UserID: "u"}
 		if id == "inside" {
 			f.ParentID = parent
 		}

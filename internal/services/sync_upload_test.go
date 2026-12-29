@@ -29,12 +29,24 @@ func (b *syncSlotBackend) CreateUpload(_ context.Context, params drive.UploadPar
 	return &drive.UploadSlot{File: drive.File{ID: "slot", Name: params.Name, ParentID: params.ParentID}, OSS: &drive.OSSCredentials{Key: "object"}}, nil
 }
 
+func syncSlotService(t *testing.T, q *upload.Queue) *syncDriveBackend {
+	t.Helper()
+	b := metadataBackend(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/drive/v1/files/folder" {
+			t.Fatalf("unexpected request: %s", r.URL)
+		}
+		_ = json.NewEncoder(w).Encode(drive.File{ID: "folder", Name: "Folder", Kind: drive.KindFolder})
+	})
+	b.s.uploads = q
+	return b
+}
+
 func TestSyncUploadWaitDoesNotAuthorizeCreation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		slots := &syncSlotBackend{status: http.StatusForbidden}
 		q := upload.New(slots, 1, nil)
 		defer q.Close()
-		b := &syncDriveBackend{s: &accountSession{client: &drive.Client{}, uploads: q}}
+		b := syncSlotService(t, q)
 		dir := t.TempDir()
 		path := filepath.Join(dir, "stage")
 		if err := os.WriteFile(path, []byte("data"), 0600); err != nil {
@@ -71,11 +83,43 @@ func TestSyncUploadWaitDoesNotAuthorizeCreation(t *testing.T) {
 	})
 }
 
+func TestSyncUploadRefusesPrivateDestinationBeforeSending(t *testing.T) {
+	b := metadataBackend(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/drive/v1/files/slot":
+			_ = json.NewEncoder(w).Encode(drive.File{ID: "slot", Name: "temp", Kind: drive.KindFile, ParentID: "folder"})
+		case "/drive/v1/files/folder":
+			_ = json.NewEncoder(w).Encode(drive.File{ID: "folder", Name: ".pkp", Kind: drive.KindFolder})
+		default:
+			t.Fatalf("unexpected request: %s", r.URL)
+		}
+	})
+	slots := &syncSlotBackend{}
+	b.s.uploads = upload.New(slots, 1, nil)
+	defer b.s.uploads.Close()
+	path := filepath.Join(t.TempDir(), "stage")
+	if err := os.WriteFile(path, []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	admitted := false
+	for _, id := range []string{"", "slot"} {
+		req := foldersync.UploadRequest{ID: "op", Name: "temp", ParentID: "folder", Path: path, Checkpoint: t.TempDir(), FileID: id,
+			BeforeCreate: func(context.Context) error { admitted = true; return nil },
+			SaveSlot:     func(string, json.RawMessage) error { admitted = true; return nil }}
+		if id != "" {
+			req.Grant = json.RawMessage(`{}`)
+		}
+		if _, err := b.Upload(t.Context(), req, nil); !errors.Is(err, foldersync.ErrPrivate) || admitted || slots.calls != 0 {
+			t.Fatalf("slot %q: err=%v admitted=%v creates=%d", id, err, admitted, slots.calls)
+		}
+	}
+}
+
 func TestSyncUploadRecoversDirectCreationEvidence(t *testing.T) {
 	for _, status := range []int{0, http.StatusForbidden, http.StatusRequestTimeout, http.StatusServiceUnavailable} {
 		slots := &syncSlotBackend{status: status}
 		q := upload.New(slots, 1, nil)
-		b := &syncDriveBackend{s: &accountSession{client: &drive.Client{}, uploads: q}}
+		b := syncSlotService(t, q)
 		dir := t.TempDir()
 		journalErr := errors.New("owner journal interrupted")
 		req := foldersync.UploadRequest{ID: "op", Name: "temp", ParentID: "folder", Path: filepath.Join(dir, "stage"), Checkpoint: filepath.Join(dir, "checkpoint"),

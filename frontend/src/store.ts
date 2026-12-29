@@ -8,7 +8,7 @@ import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref,
 import { Browser, Clipboard, Dialogs, Events, Window } from "@wailsio/runtime";
 import { applyLanguage, i18n, isLocale, N_, t, type LanguagePref } from "./i18n";
 import { preferences } from "./preferences";
-import { pickLocalDirectory } from "./folderdialog";
+import { outsideCredentials, pickLocalDirectory } from "./folderdialog";
 import { enqueueFileTask, fileTasks, settleFileTask, stopFileTask, taskCounts, taskFinished, type FileTask, type FileTaskItemState } from "./filetasks";
 import { playFinished } from "./plays";
 import { resumePolicy, rememberSpeed, savedSpeed, recordSpeed } from "./playbackprefs";
@@ -4420,7 +4420,8 @@ export function searchRelocateFolders(query: string) {
       // What is being moved or copied, and everything under it, is no
       // destination: a picked folder cannot be entered while browsing either.
       const picked = new Set(relocate.items.map((e) => e.id));
-      relocate.results = (res?.folders ?? []).filter((f) => !(f.trail ?? []).some((c) => picked.has(c.id)));
+      const protectedScope = relocate.mode === "sync" || relocate.mode === "shareImport" || relocate.mode === "assistant";
+      relocate.results = (res?.folders ?? []).filter(f => (!protectedScope || outsideCredentials(f)) && !f.trail?.some(c => picked.has(c.id)));
     } catch (error) {
       if (serial === relocateSearchSerial) relocate.error = errorText(error);
     } finally {
