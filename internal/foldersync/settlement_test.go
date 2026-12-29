@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tonyflux/pkp/internal/syncfs"
@@ -14,6 +15,391 @@ func writeSyncFile(t *testing.T, dir, name, body string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSettlementPrivateStageAllowsRelinking(t *testing.T) {
+	for _, action := range []string{"upload", "download"} {
+		t.Run(action, func(t *testing.T) {
+			m, b, root := newTestManager(t)
+			c := previewConfig(root)
+			c.CloudID = ""
+			if err := os.Mkdir(filepath.Join(root, ".pkp"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			const path = ".pkp/login.json"
+			writeSyncFile(t, root, path, "secret")
+			pair := pairFromPreview(t, m, c)
+			r := m.pairs[pair.ID]
+			stage, err := syncfs.EnsureStage(r.record.Identity, pair.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			op := &operation{ID: uid(), ConfigVersion: configProof(pair.Config), Action: action, Direction: action, Path: path, Stage: action + "-intent"}
+			r.record.Operations = []*operation{op}
+			suffix := ".upload"
+			if action == "download" {
+				suffix = ".part"
+			} else {
+				op.Stage = uploadQueued
+			}
+			writeSyncFile(t, stage, op.ID+suffix, "secret")
+			backend := m.opts.Backend
+			m.opts.Backend = func(string) (Backend, error) {
+				t.Fatal("retried private operation")
+				return nil, ErrPrivate
+			}
+			if err := m.Remove(t.Context(), pair.ID); err != nil || len(m.List()) != 0 {
+				t.Fatalf("remove: %v", err)
+			}
+			if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("old owner or duplicate retained: %v", err)
+			}
+			if data, err := os.ReadFile(filepath.Join(root, path)); err != nil || string(data) != "secret" {
+				t.Fatalf("private original changed: %q %v", data, err)
+			}
+			m.opts.Backend = backend
+			m.ctx = nil
+			relinked := pairFromPreview(t, m, c)
+			if relinked.ID == pair.ID || b.writes != 0 || len(m.pairs[relinked.ID].record.Operations) != 0 {
+				t.Fatal("replacement inherited private work")
+			}
+		})
+	}
+}
+
+func TestSettlementMixedPrivateAndSubmitted(t *testing.T) {
+	for _, nested := range []bool{false, true} {
+		m, b, root := newTestManager(t)
+		c := previewConfig(root)
+		c.CloudID = ""
+		writeSyncFile(t, root, "public", "data")
+		pair := pairFromPreview(t, m, c)
+		r := m.pairs[pair.ID]
+		op := r.record.Operations[0]
+		op.Stage, op.Temp = uploaded, ".pkp-sync-"+op.ID
+		op.New = &Node{ID: op.ID, Name: op.Temp, Size: 4, Hash: op.Local.Hash}
+		b.nodes[op.ID], b.bytes[op.ID] = *op.New, []byte("data")
+		secret := &operation{ID: uid(), ConfigVersion: op.ConfigVersion, Action: "download", Direction: "download", Path: ".pkp/login.json", Stage: "download-intent"}
+		r.record.Operations = []*operation{secret, op}
+		if nested {
+			r.record.Operations = []*operation{{ID: uid(), Action: "keep-both", Local: &Node{Directory: true}, Stage: "keep-directory", ConfigVersion: op.ConfigVersion, Children: r.record.Operations}}
+		}
+		if err := m.Remove(t.Context(), pair.ID); err != nil || len(m.List()) != 0 || b.writes != 1 || b.nodes[op.ID].Name != "public" || !op.Committed || secret.Committed {
+			t.Fatalf("nested=%t: mixed settlement: %v writes=%d", nested, err, b.writes)
+		}
+		if _, err := os.Lstat(filepath.Join(root, ".pkp-sync")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("old staging retained: %v", err)
+		}
+		var archived pairRecord
+		if err := readJSON(filepath.Join(m.opts.Dir, pair.ID, "removed.json"), &archived); err != nil || len(archived.Operations) != 1 || archived.Operations[0].Committed {
+			t.Fatalf("private operation recorded as completed: %v", err)
+		}
+	}
+}
+
+func TestSettlementSubmittedPrivateRequiresReview(t *testing.T) {
+	for _, stage := range []string{uploadIntent, uploaded, oldRenameIntent, newRenameIntent} {
+		t.Run(stage, func(t *testing.T) {
+			m, b, root := newTestManager(t)
+			c := previewConfig(root)
+			c.CloudID = ""
+			pair := pairFromPreview(t, m, c)
+			r := m.pairs[pair.ID]
+			op := &operation{ID: uid(), Path: ".pkp/login.json", Action: "upload", Direction: "upload", Stage: stage, ConfigVersion: configProof(pair.Config)}
+			op.Temp = ".pkp-sync-" + op.ID
+			if stage != uploadIntent {
+				op.New = &Node{ID: "new", Name: op.Temp}
+				b.nodes["new"] = *op.New
+			}
+			if stage == oldRenameIntent || stage == newRenameIntent {
+				op.Cloud = &Node{ID: "old", Name: "login.json"}
+				b.nodes["old"] = Node{ID: "old", Name: ".pkp-sync-old-" + op.ID}
+			}
+			r.record.Operations = []*operation{op, {ID: uid(), Path: op.Path, Action: "upload", Stage: done, FileID: "completed"}}
+			m.opts.Backend = func(string) (Backend, error) { return nil, ErrOffline }
+			results, release := queueRemovals(t, m, pair)
+			release()
+			for range cap(results) {
+				if err := <-results; !errors.Is(err, ErrUnknown) {
+					t.Fatalf("queued removal confirmed an unsettled write: %v", err)
+				}
+			}
+			review := m.List()[0].RemovalReview
+			if review == nil || review.ID == "" || len(review.Items) != 1 || review.Items[0].Path != op.Path || review.Items[0].Temp != op.Temp || review.Items[0].OldName != b.nodes["old"].Name {
+				t.Fatalf("missing recovery names or an already finished write: %+v", review)
+			}
+			loaded, err := New(m.opts)
+			if err != nil || !loaded.List()[0].Paused || loaded.List()[0].RemovalReview == nil || loaded.List()[0].RemovalReview.ID != review.ID {
+				t.Fatalf("review not durable: %v", err)
+			}
+			if err = loaded.RemoveAccount(t.Context(), pair.Account); !errors.Is(err, ErrUnknown) {
+				t.Fatalf("withdrawal bypassed review: %v", err)
+			}
+			r = loaded.pairs[pair.ID]
+			r.runMu.Lock()
+			err = loaded.ConfirmRemoval(t.Context(), pair.ID, review.ID)
+			r.runMu.Unlock()
+			if !errors.Is(err, ErrChanged) {
+				t.Fatalf("accepted concurrent confirmation: %v", err)
+			}
+			r.record.Operations[0].FileID = "late-slot"
+			if err = loaded.ConfirmRemoval(t.Context(), pair.ID, review.ID); !errors.Is(err, ErrUnknown) {
+				t.Fatalf("accepted stale evidence: %v", err)
+			}
+			current := loaded.List()[0].RemovalReview
+			if err = loaded.ConfirmRemoval(t.Context(), pair.ID, review.ID); !errors.Is(err, ErrChanged) {
+				t.Fatalf("accepted superseded review: %v", err)
+			}
+			if err = loaded.ConfirmRemoval(t.Context(), pair.ID, current.ID); err != nil || len(loaded.List()) != 0 || b.writes != 0 {
+				t.Fatalf("manual removal: %v writes=%d", err, b.writes)
+			}
+			var archived pairRecord
+			if err = readJSON(filepath.Join(m.opts.Dir, pair.ID, "removed.json"), &archived); err != nil || archived.Operations[0].Committed || archived.Operations[0].FileID != "late-slot" {
+				t.Fatalf("manual removal lost evidence: %v", err)
+			}
+		})
+	}
+}
+
+func TestSettlementLegacyStageStillRequiresReview(t *testing.T) {
+	m, b, root := newTestManager(t)
+	pair := pairFromPreview(t, m, previewConfig(root))
+	r := m.pairs[pair.ID]
+	stage, err := syncfs.EnsureStage(r.record.Identity, pair.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".pkp"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeSyncFile(t, root, ".pkp/login.json", "secret")
+	writeSyncFile(t, stage, "pending.upload", "secret")
+	// A previous client may already have prompted for an unrelated staged file.
+	r.record.Pair.Paused, r.record.Removing, r.record.RemovalSettled = true, true, true
+	r.record.Operations = []*operation{{ID: "pending", Path: ".pkp/login.json", Action: "upload", Stage: uploadQueued, FileID: "accepted-slot", ConfigVersion: configProof(pair.Config)}}
+	if err := m.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := New(m.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := loaded.Remove(t.Context(), pair.ID); !errors.Is(err, ErrUnknown) || loaded.List()[0].RemovalReview == nil {
+		t.Fatalf("legacy marker bypassed review: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(stage, "pending.upload")); err != nil || string(data) != "secret" {
+		t.Fatalf("pre-confirmation evidence removed: %v", err)
+	}
+	id := loaded.List()[0].RemovalReview.ID
+	restore := blockManifest(t, loaded)
+	err = loaded.ConfirmRemoval(t.Context(), pair.ID, id)
+	restore()
+	if err == nil || len(loaded.List()) != 1 {
+		t.Fatal("failed detach released the relationship")
+	}
+	if err = loaded.Remove(t.Context(), pair.ID); !errors.Is(err, ErrUnknown) {
+		t.Fatalf("ordinary retry acknowledged failed detach: %v", err)
+	}
+	if err = loaded.ConfirmRemoval(t.Context(), pair.ID, id); err != nil || len(loaded.List()) != 0 || b.writes != 0 {
+		t.Fatalf("confirmed retry: %v writes=%d", err, b.writes)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, ".pkp/login.json")); err != nil || string(data) != "secret" {
+		t.Fatalf("lost local original: %v", err)
+	}
+}
+
+func TestSettlementPrivateChildDoesNotBlockSubmittedSibling(t *testing.T) {
+	m, b, root := newTestManager(t)
+	writeSyncFile(t, root, "public", "data")
+	pair := pairFromPreview(t, m, previewConfig(root))
+	r := m.pairs[pair.ID]
+	public := r.record.Operations[0]
+	public.Stage, public.Temp = uploaded, ".pkp-sync-"+public.ID
+	public.New = &Node{ID: public.ID, ParentID: pair.CloudID, Name: public.Temp, Size: 4, Hash: public.Local.Hash}
+	b.nodes[public.ID], b.bytes[public.ID] = *public.New, []byte("data")
+	private := &operation{ID: uid(), Path: ".pkp/login.json", Action: "upload", Direction: "upload", Stage: uploaded, FileID: "private-slot", ConfigVersion: public.ConfigVersion}
+	parent := &operation{ID: uid(), Action: "keep-both", Local: &Node{Directory: true}, Stage: "keep-directory", ConfigVersion: public.ConfigVersion, Children: []*operation{private, public}}
+	r.record.Operations = []*operation{parent}
+	if err := m.Remove(t.Context(), pair.ID); !errors.Is(err, ErrUnknown) || parent.Committed || private.Committed || !public.Committed || b.nodes[public.ID].Name != "public" {
+		t.Fatalf("mixed child removal: %v writes=%d", err, b.writes)
+	}
+	review := m.List()[0].RemovalReview
+	if review == nil || len(review.Items) != 1 || review.Items[0].Path != private.Path {
+		t.Fatalf("unexpected review: %+v", review)
+	}
+	if err := m.ConfirmRemoval(t.Context(), pair.ID, review.ID); err != nil || len(m.List()) != 0 || b.writes != 1 {
+		t.Fatalf("sibling repeated or private child replayed: %v writes=%d", err, b.writes)
+	}
+}
+
+type restrictedSyncRoot struct{ *memoryCloud }
+
+func (restrictedSyncRoot) Root(context.Context, string) (Node, error) { return Node{}, ErrPrivate }
+
+func TestSettlementRestrictedRoot(t *testing.T) {
+	for _, phase := range []string{uploadQueued, uploaded} {
+		t.Run(phase, func(t *testing.T) {
+			m, b, root := newTestManager(t)
+			writeSyncFile(t, root, "public", "data")
+			pair := pairFromPreview(t, m, previewConfig(root))
+			r := m.pairs[pair.ID]
+			op := r.record.Operations[0]
+			op.Stage, op.Temp = phase, ".pkp-sync-"+op.ID
+			stage, err := syncfs.EnsureStage(r.record.Identity, pair.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeSyncFile(t, stage, op.ID+".upload", "data")
+			m.opts.Backend = func(string) (Backend, error) { return restrictedSyncRoot{b}, nil }
+			if phase == uploadQueued {
+				if err := m.Remove(t.Context(), pair.ID); err != nil || b.writes != 0 || len(m.List()) != 0 {
+					t.Fatalf("unsent request blocked removal: %v", err)
+				}
+			} else {
+				op.New = &Node{ID: op.ID, Name: op.Temp, ParentID: pair.CloudID, Size: 4, Hash: op.Local.Hash}
+				b.nodes[op.ID], b.bytes[op.ID] = *op.New, []byte("data")
+				if err := m.RemoveAccount(t.Context(), pair.Account); !errors.Is(err, ErrPrivate) || len(m.List()) != 1 || b.writes != 0 || r.record.Pair.Error == ErrPrivate.Error() {
+					t.Fatalf("unconfirmed write abandoned: %v", err)
+				}
+				if data, err := os.ReadFile(filepath.Join(stage, op.ID+".upload")); err != nil || string(data) != "data" {
+					t.Fatalf("staged upload lost before confirmation: %q %v", data, err)
+				}
+				m.opts.Backend = func(string) (Backend, error) { return b, nil }
+				loaded, err := New(m.opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = loaded.Remove(t.Context(), pair.ID); err != nil || len(loaded.List()) != 0 || b.writes != 1 || b.nodes[op.ID].Name != "public" {
+					t.Fatalf("retry after restoring access: %v writes=%d", err, b.writes)
+				}
+			}
+			if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("old staging retained: %v", err)
+			}
+		})
+	}
+}
+
+func TestSettlementPreservesUnconfirmedStageUntilRecovered(t *testing.T) {
+	m, b, root := newTestManager(t)
+	c := previewConfig(root)
+	c.CloudID = ""
+	pair := pairFromPreview(t, m, c)
+	r := m.pairs[pair.ID]
+	stage, err := syncfs.EnsureStage(r.record.Identity, pair.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := configProof(pair.Config)
+	r.record.Operations = []*operation{
+		{ID: "one", Action: "rename", Direction: "download", From: ".pkp/key", Path: ".pkp/KEY", Stage: renameStaged, ConfigVersion: proof},
+		{ID: "two", Action: "download", Direction: "download", Path: ".pkp/login.json", Stage: "local-trash-intent", ConfigVersion: proof},
+		{ID: "three", Action: "upload", Direction: "upload", Path: ".pkp/identity.json", Stage: uploadIntent, ConfigVersion: proof},
+	}
+	names := []string{"one.rename", "two.part", "two.part.pkpdownload", "three.upload", "other"}
+	for _, name := range names {
+		writeSyncFile(t, stage, name, "only copy: "+name)
+	}
+	if err := m.Remove(t.Context(), pair.ID); !errors.Is(err, ErrUnknown) || r.record.Pair.RemovalReview == nil || len(r.record.Pair.RemovalReview.Items) != 3 {
+		t.Fatalf("missing private recovery review: %v", err)
+	}
+	confirm := func(m *Manager) error { return m.ConfirmRemoval(t.Context(), pair.ID, r.record.Pair.RemovalReview.ID) }
+	if err := confirm(m); !errors.Is(err, ErrUnknown) || len(m.List()) != 1 || !strings.Contains(r.record.Pair.Error, stage) || !strings.Contains(r.record.Pair.Error, "owner.json") {
+		t.Fatalf("lost recovery entry: %v", err)
+	}
+	loaded, err := New(m.opts)
+	if err != nil || len(loaded.List()) != 1 || !loaded.List()[0].Paused || !strings.Contains(loaded.List()[0].Error, stage) {
+		t.Fatalf("recovery entry missing after restart: %v", err)
+	}
+	safe := t.TempDir()
+	for _, name := range names {
+		if name == "other" {
+			if err := confirm(loaded); !errors.Is(err, ErrUnknown) || len(loaded.List()) != 1 {
+				t.Fatalf("unknown file alone did not prevent releasing the stage: %v", err)
+			}
+		}
+		if err := os.Rename(filepath.Join(stage, name), filepath.Join(safe, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := loaded.Remove(t.Context(), pair.ID); !errors.Is(err, ErrUnknown) {
+		t.Fatalf("ordinary retry treated as confirmation: %v", err)
+	}
+	if err := confirm(loaded); err != nil || len(loaded.List()) != 0 || b.writes != 0 {
+		t.Fatalf("retry after recovery: %v", err)
+	}
+	for _, name := range names {
+		if data, err := os.ReadFile(filepath.Join(safe, name)); err != nil || string(data) != "only copy: "+name {
+			t.Fatalf("staged original lost: %q %v", data, err)
+		}
+	}
+	pairFromPreview(t, loaded, c)
+}
+
+func TestSettlementRequiresOriginalStageOwner(t *testing.T) {
+	m, b, root := newTestManager(t)
+	c := previewConfig(root)
+	c.CloudID = ""
+	pair := pairFromPreview(t, m, c)
+	r := m.pairs[pair.ID]
+	r.record.Operations = []*operation{{ID: uid(), Action: "download", Path: ".pkp/login.json", Stage: "download-intent", ConfigVersion: configProof(pair.Config)}}
+	stage, err := syncfs.EnsureStage(r.record.Identity, "foreign")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Remove(t.Context(), pair.ID); !errors.Is(err, syncfs.ErrStageOccupied) || len(m.List()) != 1 {
+		t.Fatalf("foreign stage adopted: %v", err)
+	}
+	if _, err = os.Stat(filepath.Join(stage, "owner.json")); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(t.TempDir(), "unmounted")
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Remove(t.Context(), pair.ID); !errors.Is(err, syncfs.ErrRootChanged) || len(m.List()) != 1 || b.writes != 0 {
+		t.Fatalf("missing stage on wrong volume treated as settled: %v", err)
+	}
+}
+
+func TestSettlementRestrictedDownloadRetainsOnlyCopy(t *testing.T) {
+	m, b, root := newTestManager(t)
+	b.nodes["new"] = Node{ID: "new", ParentID: "root", Name: "new", Size: 3}
+	b.bytes["new"] = []byte("new")
+	pair := pairFromPreview(t, m, previewConfig(root))
+	r := m.pairs[pair.ID]
+	op := r.record.Operations[0]
+	op.Stage = "downloaded"
+	stage, err := syncfs.EnsureStage(r.record.Identity, pair.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSyncFile(t, stage, op.ID+".part", "new")
+	writeSyncFile(t, root, "new", "old")
+	m.opts.Backend = func(string) (Backend, error) { return restrictedSyncRoot{b}, nil }
+	if err := m.Remove(t.Context(), pair.ID); !errors.Is(err, ErrUnknown) || len(m.List()) != 1 {
+		t.Fatalf("same size misidentified as a duplicate: %v", err)
+	}
+	if err := os.Rename(filepath.Join(stage, op.ID+".part"), filepath.Join(t.TempDir(), "saved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m.opts.Backend = func(string) (Backend, error) { return b, nil }
+	loaded, err := New(m.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := loaded.Remove(t.Context(), pair.ID); err != nil || len(loaded.List()) != 0 || b.writes != 0 {
+		t.Fatalf("read-only download prevented recovery: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "new")); err != nil || string(data) != "old" {
+		t.Fatalf("published a restricted download: %q %v", data, err)
 	}
 }
 

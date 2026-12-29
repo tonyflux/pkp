@@ -2,6 +2,7 @@ package i18n
 
 func init() {
 	add(map[string]Msg{
+		"%w。涉及受保护路径，已保留同步关系。请在「同步与备份」中选择「核对并移除」": {Hant: "%w。涉及受保護路徑，已保留同步關係。請在「同步與備份」中選擇「核對並移除」", En: "%w Protected paths are involved, so the folders remain linked. In Sync & Backup, choose Review and Remove.", Ja: "%w 保護されたパスが含まれるため同期の連携を維持しています。「同期とバックアップ」で「確認して解除」を選んでください。", Ko: "%w 보호된 경로가 포함되어 동기화 연결을 유지했습니다. 동기화 및 백업에서 ‘확인 후 제거’를 선택하세요."},
 		"同步": {Hant: "同步", En: "Sync", Ja: "同期", Ko: "동기화"},
 		"%w。仍有操作未确认，已保留同步关系。请核对两端文件，待原同步位置可用后重试移除":       {Hant: "%w。仍有操作未確認，已保留同步關係。請核對兩端檔案，待原同步位置可用後重試移除", En: "%w Some operations are unconfirmed, so the folders remain linked. Check both sides and retry removal when the original sync location is available.", Ja: "%w 未確認の操作があるため、同期の連携を維持しています。両側のファイルを確認し、元の同期先が利用可能になってから解除を再試行してください。", Ko: "%w 확인되지 않은 작업이 있어 동기화 연결을 유지했습니다. 양쪽 파일을 확인하고 원래 동기화 위치를 사용할 수 있게 되면 다시 연결을 해제하세요."},
 		"%w。请将 %s 中除 owner.json 外的内容移到不参与同步或共享的安全位置，再重试": {Hant: "%w。請將 %s 中除 owner.json 外的內容移至不參與同步或共享的安全位置，再重試", En: "%w. Move everything except owner.json from %s to a safe location that isn’t synced or shared, then try again.", Ja: "%w。%s 内の owner.json 以外のファイルとフォルダを、同期も共有もされない安全な場所に移動してから、再試行してください。", Ko: "%w. %s에서 owner.json을 제외한 모든 항목을 동기화하거나 공유하지 않는 안전한 위치로 옮긴 후 다시 시도하세요."},

@@ -82,16 +82,32 @@ type Progress struct {
 
 type Pair struct {
 	Config
-	State       string     `json:"state"`
-	Phase       string     `json:"phase"`
-	Error       string     `json:"error"`
-	Paused      bool       `json:"paused"`
-	LastAttempt string     `json:"lastAttempt"`
-	LastSuccess string     `json:"lastSuccess"`
-	Issues      []Issue    `json:"issues"`
-	Activities  []Activity `json:"activities"`
-	Progress    Progress   `json:"progress"`
-	DeletePlan  *Preview   `json:"deletePlan"`
+	State         string         `json:"state"`
+	Phase         string         `json:"phase"`
+	Error         string         `json:"error"`
+	Paused        bool           `json:"paused"`
+	LastAttempt   string         `json:"lastAttempt"`
+	LastSuccess   string         `json:"lastSuccess"`
+	Issues        []Issue        `json:"issues"`
+	Activities    []Activity     `json:"activities"`
+	Progress      Progress       `json:"progress"`
+	DeletePlan    *Preview       `json:"deletePlan"`
+	RemovalReview *RemovalReview `json:"removalReview,omitempty"`
+}
+
+// Only the names needed for manual recovery leave the operation journal.
+type RemovalReview struct {
+	ID    string        `json:"id"`
+	Items []RemovalItem `json:"items"`
+}
+
+type RemovalItem struct {
+	Path      string `json:"path"`
+	Action    string `json:"action"`
+	Direction string `json:"direction"`
+	From      string `json:"from"`
+	Temp      string `json:"temp"`
+	OldName   string `json:"oldName"`
 }
 
 type Change struct {

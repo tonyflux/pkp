@@ -162,6 +162,14 @@ func (d *DriveService) SyncRemove(id string) error {
 	return manager.Remove(context.Background(), id)
 }
 
+func (d *DriveService) SyncConfirmRemoval(id, reviewID string) error {
+	manager, err := d.syncManager()
+	if err != nil {
+		return err
+	}
+	return manager.ConfirmRemoval(context.Background(), id, reviewID)
+}
+
 func (d *DriveService) SyncKeepBoth(pairID, issueID string) error {
 	manager, err := d.syncManager()
 	if err != nil {

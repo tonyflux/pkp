@@ -1649,6 +1649,10 @@ export function SyncCancelPreview(id: string): $CancellablePromise<void> {
     return $Call.ByID(1022108060, id);
 }
 
+export function SyncConfirmRemoval(id: string, reviewID: string): $CancellablePromise<void> {
+    return $Call.ByID(161231930, id, reviewID);
+}
+
 export function SyncFolderTrail(account: string, id: string): $CancellablePromise<$models.Crumb[] | null> {
     return $Call.ByID(2452382246, account, id);
 }

@@ -30,10 +30,11 @@ const stateWords: Record<string, string> = {
   idle: N_("已同步"), scanning: N_("正在核对内容"), syncing: N_("正在同步"), paused: N_("已暂停"), pausing: N_("正在暂停"), offline: N_("等待网络"), disk: N_("等待磁盘"), auth: N_("需要重新登录"), permission: N_("无访问权限"), "delete-guard": N_("删除保护 · 等待确认"), repair: N_("需要重新连接"), failed: N_("失败"), unknown: N_("状态待确认"),
 };
 export function syncStateName(pair: SyncPair): string {
+  if (pair.removalReview) return t("移除前需要核对");
   if (pair.state === "idle" && !pair.lastSuccess) return t("等待首次核对");
   return t(stateWords[pair.state] ?? N_("状态待确认"));
 }
-export function syncNeedsAttention(pair: SyncPair): boolean { return !!pair.issues?.length || ["disk", "auth", "permission", "delete-guard", "repair", "failed", "unknown"].includes(pair.state); }
+export function syncNeedsAttention(pair: SyncPair): boolean { return !!pair.removalReview || !!pair.issues?.length || ["disk", "auth", "permission", "delete-guard", "repair", "failed", "unknown"].includes(pair.state); }
 export function syncActionName(action: string): string {
   const words: Record<string, string> = { upload: N_("上传"), download: N_("下载"), mkdir: N_("保留目录结构"), rename: N_("重命名"), trash: N_("移到回收站"), keep: N_("保留"), conflict: N_("保留两者"), skip: N_("跳过"), blocked: N_("阻断项"), done: N_("已完成"), complete: N_("已完成"), failed: N_("失败"), unknown: N_("状态待确认"), success: N_("已完成") };
   return words[action] ? t(words[action]) : action;
@@ -47,7 +48,7 @@ export function syncDirectionName(direction: string): string {
 export const sync = reactive({ pairs: [] as SyncPair[], loading: false, error: "", query: "", scope: "current" as "current" | "all", selected: "", tab: "activity" as "activity" | "issues" | "settings", detail: false, draftOpen: false, busy: {} as Record<string, boolean> });
 export const syncAttention = computed(() => new Set(sync.pairs.filter(syncNeedsAttention).map((p) => p.id)).size);
 export const syncDraft = reactive({ config: null as SyncConfig | null, view: "form" as "form" | "preview", preview: null as SyncPreview | null, scanning: false, starting: false, closing: false, picking: false, error: "", localError: "", acknowledged: false, changed: false });
-export const syncDialog = reactive({ kind: "" as "" | "conflict" | "deletes" | "remove", pairID: "", issue: null as SyncIssue | null, preview: null as SyncPreview | null, acknowledged: false, working: false, error: "" });
+export const syncDialog = reactive({ kind: "" as "" | "conflict" | "deletes" | "remove", pairID: "", issue: null as SyncIssue | null, preview: null as SyncPreview | null, reviewID: "", acknowledged: false, working: false, error: "" });
 watch(() => [sync.draftOpen, syncDraft.starting || syncDraft.closing || syncDialog.working] as const, ([open, busy]) => {
   syncDraftGuard.pending = open;
   syncDraftGuard.busy = busy;
@@ -199,22 +200,35 @@ export async function syncPairAction(pair: SyncPair, action: "pause" | "resume" 
 }
 export function openSyncDialog(kind: "conflict" | "deletes" | "remove", pair: SyncPair, issue?: SyncIssue): void {
   if (syncDialog.working || sync.draftOpen || syncDraftGuard.busy) return;
-  syncDialog.pairID = pair.id; syncDialog.issue = issue ? { ...issue } : null; syncDialog.preview = pair.deletePlan ? { ...pair.deletePlan, changes: [...pair.deletePlan.changes] } : null;
+  syncDialog.pairID = pair.id; syncDialog.issue = issue ? { ...issue } : null; syncDialog.preview = kind === "deletes" && pair.deletePlan ? { ...pair.deletePlan, changes: [...pair.deletePlan.changes] } : null;
+  syncDialog.reviewID = kind === "remove" ? pair.removalReview?.id ?? "" : "";
   syncDialog.acknowledged = false; syncDialog.error = ""; syncDialog.kind = kind;
 }
 export async function confirmSyncDialog(): Promise<void> {
   const pair = sync.pairs.find((p) => p.id === syncDialog.pairID);
   if (!pair || syncDialog.working) return;
   const kind = syncDialog.kind, preview = syncDialog.preview, issue = syncDialog.issue;
+  if (kind === "remove" && (syncDialog.reviewID !== (pair.removalReview?.id ?? "") || (pair.removalReview && !syncDialog.acknowledged))) return;
   if (kind === "deletes" && (!syncDialog.acknowledged || !preview || pair.deletePlan?.id !== preview.id)) { syncDialog.error = t("删除计划已变化，请关闭后重新审阅。"); return; }
   if (kind === "conflict" && (!issue?.keepName || !pair.issues.some((i) => i.id === issue.id && i.keepName === issue.keepName))) { syncDialog.error = t("冲突计划已变化，请关闭后重新审阅。"); return; }
   syncDialog.working = true; syncDialog.error = "";
   try {
-    if (kind === "remove") await service.SyncRemove(pair.id);
+    if (kind === "remove" && syncDialog.reviewID) await service.SyncConfirmRemoval(pair.id, syncDialog.reviewID);
+    else if (kind === "remove") await service.SyncRemove(pair.id);
     else if (kind === "deletes" && preview) await service.SyncApproveDeletes(pair.id, preview.id);
     else if (kind === "conflict" && issue) await service.SyncKeepBoth(pair.id, issue.id);
     else return;
     syncDialog.kind = ""; await loadSync();
-  } catch (error) { syncDialog.error = errorText(error); }
-  finally { syncDialog.working = false; }
+  } catch (error) {
+    syncDialog.error = errorText(error);
+    if (kind === "remove") {
+      syncDialog.acknowledged = false;
+      await loadSync();
+      const review = sync.pairs.find((p) => p.id === pair.id)?.removalReview;
+      if (review && review.id !== syncDialog.reviewID) {
+        syncDialog.reviewID = review.id;
+        syncDialog.error = "";
+      }
+    }
+  } finally { syncDialog.working = false; }
 }

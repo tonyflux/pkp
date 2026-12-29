@@ -54,7 +54,7 @@ func (m *Manager) abandonUpload(ctx context.Context, r *runtimePair, b Backend, 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := releaseEmptyStage(stage); err != nil {
+	if err := releaseEmptyStage(stage, false); err != nil {
 		return err
 	}
 	return m.journal(ctx, r, o, planned)
