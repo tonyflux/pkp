@@ -872,9 +872,11 @@ export function PlayHistoryPage(account: string, pageToken: string): $Cancellabl
 
 /**
  * PlayShortcut uses the actual PLAY response as the final identity check.
+ * Fallback means cloud progress was unknown, not that no record exists.
+ * The returned ID identifies this open in the player state stream.
  */
-export function PlayShortcut(account: string, id: string, parent: string, category: string, position: number, speed: number): $CancellablePromise<string> {
-    return $Call.ByID(460736929, account, id, parent, category, position, speed);
+export function PlayShortcut(account: string, id: string, parent: string, category: string, position: number, speed: number, fallback: boolean): $CancellablePromise<number> {
+    return $Call.ByID(460736929, account, id, parent, category, position, speed, fallback);
 }
 
 /**
@@ -1278,8 +1280,8 @@ export function SaveConversation(account: string, info: $models.ConversationInfo
  * of the account it belongs to, before the webview stops it — switching
  * accounts pauses playback by default and says the position was kept. saved
  * is false when there is nothing to keep: nothing plays, mpv has not
- * reported a position yet, or the video's record was removed. An error
- * means the position is not on disk; it is still in memory until quit.
+ * reported a position yet, a fallback is still provisional, or the video's
+ * record was removed. An error means the position is only in memory.
  */
 export function SavePlayback(): $CancellablePromise<boolean> {
     return $Call.ByID(1762154057);

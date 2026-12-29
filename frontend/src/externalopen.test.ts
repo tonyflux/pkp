@@ -117,6 +117,7 @@ beforeEach(async () => {
   backend.account = "a";
   backend.ownerExpired = false;
   for (const mock of [backend.resolve, backend.remember, backend.queue, backend.track, backend.viewer, backend.children, backend.child]) mock.mockReset();
+  backend.track.mockImplementation(async () => ++player.state.playId);
   backend.send.mockReset();
   Object.assign(player, { owner: "", presentation: "off", index: -1, playlist: [], stopOnClose: false });
   backend.open.mockReset().mockResolvedValue(null);
@@ -175,7 +176,7 @@ describe("local PKP shortcuts", () => {
     expect(backend.resolve).not.toHaveBeenCalled();
     accounts.list = owners;
     await vi.waitFor(() => expect(backend.pending).toEqual([]));
-    expect(backend.track).toHaveBeenCalledWith("b", "two", "folder", "video", 0, 1);
+    expect(backend.track).toHaveBeenCalledWith("b", "two", "folder", "video", 0, 1, false);
     expect(backend.queue).toHaveBeenCalledWith("b", "folder", "video");
     expect(player.presentation).toBe("window");
     expect(ui.route).toBe("files");
@@ -185,7 +186,7 @@ describe("local PKP shortcuts", () => {
     expect(player.playlist.map(row => row.id)).toEqual(["one", "two", "ten"]);
     expect(player.index).toBe(1);
     await playAt(2, true);
-    expect(backend.track).toHaveBeenLastCalledWith("b", "ten", "folder", "video", 0, 1);
+    expect(backend.track).toHaveBeenLastCalledWith("b", "ten", "folder", "video", 0, 1, false);
     expect(backend.account).toBe("a");
     expect(cloudAdd.draft).toBe("unsubmitted");
     expect(ui.cloudAddOpen).toBe(false);
@@ -215,7 +216,7 @@ describe("local PKP shortcuts", () => {
 
   it("leaves a detached player's old track with its owner while a cross-account replacement fails", async () => {
     drive.status = status();
-    const opening = deferred<string>();
+    const opening = deferred<number>();
     backend.resolve.mockResolvedValue(video);
     backend.track.mockReturnValue(opening.promise);
     Object.assign(player, { presentation: "window", owner: "a", playlist: [{ ...entry, id: "old", account: "a" }], index: 0 });
@@ -472,6 +473,20 @@ describe("local PKP shortcuts", () => {
 });
 
 describe("assistant folder picker", () => {
+  it("omits the credential tree without hiding ordinary folder matches", async () => {
+    vi.useFakeTimers();
+    drive.status = status();
+    await mountSheet(RelocateSheet);
+    openAssistantFolderPicker();
+    await idle();
+    backend.folders = [{ id: "private", name: ".pkp", folder: true }, { id: "safe", name: ".pkp-archive", folder: true }];
+    searchRelocateFolders(".pkp");
+    await vi.advanceTimersByTimeAsync(200);
+    await nextTick();
+    expect(Array.from(document.querySelectorAll('[role="dialog"] .picker-name'), el => el.textContent)).toEqual([".pkp-archive"]);
+    closeRelocate();
+  });
+
   it("browses the owning account, commits a snapshot only on confirmation, and preserves the draft", async () => {
     drive.status = status();
     drive.trail = [{ id: "page", name: "Page" }];

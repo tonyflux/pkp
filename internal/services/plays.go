@@ -100,6 +100,10 @@ type playLog struct {
 
 	mu      sync.Mutex
 	records []playRecord
+	// Each open owns a distinct record, even when replaying the same file.
+	// A deletion revokes both outstanding link lookups and delayed saves.
+	pending map[*playRecord]struct{}
+	active  *playRecord
 	// cleared is when this computer last hid history, RFC 3339 UTC. Cloud
 	// events at or before it stay on the server; they are not shown here.
 	cleared string
@@ -152,50 +156,99 @@ func (l *playLog) list() []playRecord {
 	return slices.Clone(l.records)
 }
 
-// opened records a file PKP has just started playing, moving it to the top.
-func (l *playLog) opened(rec playRecord) error {
+// Reserve before looking up links, without displacing the still-playing file.
+func (l *playLog) beginOpen(fileID string) *playRecord {
+	rec := &playRecord{FileID: fileID}
+	l.mu.Lock()
+	if l.pending == nil {
+		l.pending = make(map[*playRecord]struct{})
+	}
+	l.pending[rec] = struct{}{}
+	l.mu.Unlock()
+	return rec
+}
+
+func (l *playLog) releaseOpen(rec *playRecord) {
+	l.mu.Lock()
+	delete(l.pending, rec)
+	l.mu.Unlock()
+}
+
+// Called in native load order, after the outgoing file's final save. A
+// provisional open may save later, but must not replace cloud progress now.
+func (l *playLog) activate(rec *playRecord, fallback bool) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.records = slices.DeleteFunc(l.records, func(r playRecord) bool { return r.FileID == rec.FileID })
-	l.records = slices.Insert(l.records, 0, rec)
+	if _, ok := l.pending[rec]; !ok {
+		return nil
+	}
+	l.active = rec
+	if fallback {
+		return nil
+	}
+	rec.PlayedAt = time.Now().UTC().Format(time.RFC3339)
+	return l.putLocked(*rec, l.indexLocked(rec.FileID))
+}
+
+func (l *playLog) indexLocked(fileID string) int {
+	return slices.IndexFunc(l.records, func(r playRecord) bool { return r.FileID == fileID })
+}
+
+func (l *playLog) putLocked(rec playRecord, i int) error {
+	if i < 0 {
+		l.records = slices.Insert(l.records, 0, rec)
+	} else {
+		copy(l.records[1:i+1], l.records[:i])
+		l.records[0] = rec
+	}
 	if len(l.records) > maxPlays {
 		l.records = l.records[:maxPlays]
 	}
 	return l.saveLocked()
 }
 
-// progress moves a file's record to where playback is now; saved says it
-// was written. A file with no record — never opened through PKP, or
-// forgotten while playing — is left alone: forgetting must stick.
-func (l *playLog) progress(fileID string, position, duration float64, at time.Time) (saved bool, err error) {
+func (l *playLog) isActive(rec *playRecord) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	i := slices.IndexFunc(l.records, func(r playRecord) bool { return r.FileID == fileID })
-	if i < 0 {
+	return rec != nil && l.active == rec
+}
+
+// progress never recreates a forgotten play, including a provisional one.
+func (l *playLog) progress(t playTrack, at time.Time) (saved bool, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.active == nil || t.record != l.active {
 		return false, nil
 	}
-	rec := l.records[i]
-	rec.Position = position
-	if duration > 0 {
-		rec.Duration = duration
+	rec := l.active
+	rec.Position = t.position
+	if t.duration > 0 {
+		rec.Duration = t.duration
 	}
 	rec.PlayedAt = at.UTC().Format(time.RFC3339)
-	l.records = slices.Delete(l.records, i, i+1)
-	l.records = slices.Insert(l.records, 0, rec)
-	if err := l.saveLocked(); err != nil {
-		return false, err
-	}
-	return true, nil
+	err = l.putLocked(*rec, l.indexLocked(rec.FileID))
+	return err == nil, err
 }
 
 // forget drops a file's record; a file without one is not an error.
 func (l *playLog) forget(fileID string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	n := len(l.records)
-	l.records = slices.DeleteFunc(l.records, func(r playRecord) bool { return r.FileID == fileID })
-	if len(l.records) != n {
-		return l.saveLocked()
+	if i := l.indexLocked(fileID); i >= 0 {
+		rec := l.records[i]
+		l.records = slices.Delete(l.records, i, i+1)
+		if err := l.saveLocked(); err != nil {
+			l.records = slices.Insert(l.records, i, rec)
+			return err
+		}
+	}
+	if l.active != nil && l.active.FileID == fileID {
+		l.active = nil
+	}
+	for rec := range l.pending {
+		if rec.FileID == fileID {
+			delete(l.pending, rec)
+		}
 	}
 	return nil
 }
@@ -219,6 +272,8 @@ func (l *playLog) clear(at time.Time) error {
 		l.records, l.cleared = records, cleared
 		return err
 	}
+	clear(l.pending)
+	l.active = nil
 	return nil
 }
 
@@ -249,11 +304,11 @@ type playTrack struct {
 	account            string
 	fileID             string
 	position, duration float64
-	// valid is set once mpv has reported this file's own figures; before
-	// that, the state still describes the file it replaced.
-	valid bool
-	// saved is the position last handed to onPlayback.
-	saved float64
+	record             *playRecord
+	// A fallback is not authoritative until a save step, EOF or an explicit seek.
+	fallback bool
+	valid    bool
+	saved    float64 // fallback start or the last periodic save
 }
 
 // observe takes a state snapshot of the file playing as fileID and reports
@@ -263,6 +318,13 @@ func (t *playTrack) observe(fileID string, s PlayerState) bool {
 	if fileID == "" || fileID != t.fileID || s.Loading || s.Duration <= 0 {
 		return false
 	}
+	if t.fallback && !t.valid {
+		// Loading a nonzero start may briefly report zero. Only forward
+		// progress from the requested position counts, not the initial jump.
+		if s.Error != "" || !s.EOF && (s.Seeking || s.Buffering || s.Position-t.saved < playSaveStep) {
+			return false
+		}
+	}
 	t.position, t.duration, t.valid = s.Position, s.Duration, true
 	if math.Abs(t.position-t.saved) >= playSaveStep || (s.EOF && t.position != t.saved) {
 		t.saved = t.position
@@ -271,30 +333,28 @@ func (t *playTrack) observe(fileID string, s PlayerState) bool {
 	return false
 }
 
-// last is the latest valid sample; ok is false before there is one.
-func (t *playTrack) last() (account, fileID string, position, duration float64, ok bool) {
-	return t.account, t.fileID, t.position, t.duration, t.valid && t.fileID != ""
-}
-
-// end is last for a file that is going away, and forgets it.
-func (t *playTrack) end() (account, fileID string, position, duration float64, ok bool) {
-	account, fileID, position, duration, ok = t.last()
+// end takes the last sample for the outgoing file and forgets it.
+func (t *playTrack) end() playTrack {
+	last := *t
 	*t = playTrack{}
-	return account, fileID, position, duration, ok
+	return last
 }
 
 // notePlayback is PlayerService's onPlayback: where a drive file was left,
 // written into the record of the account it was opened for — never the one
 // on screen, which may be another. An account removed meanwhile keeps
 // nothing.
-func (d *DriveService) notePlayback(account, fileID string, position, duration float64) {
-	if _, err := d.writePlayback(account, fileID, position, duration); err != nil {
+func (d *DriveService) notePlayback(track playTrack) {
+	if _, err := d.writePlayback(track); err != nil {
 		d.log.Warn("drive: could not save where playback was left", "error", err)
 	}
 }
 
-func (d *DriveService) writePlayback(account, fileID string, position, duration float64) (bool, error) {
-	s := d.byKey(account)
+func (d *DriveService) writePlayback(track playTrack) (bool, error) {
+	if !track.valid {
+		return false, nil
+	}
+	s := d.byKey(track.account)
 	if s == nil {
 		return false, nil
 	}
@@ -302,7 +362,7 @@ func (d *DriveService) writePlayback(account, fileID string, position, duration 
 	if l == nil {
 		return false, nil
 	}
-	return l.progress(fileID, position, duration, time.Now())
+	return l.progress(track, time.Now())
 }
 
 // savePlaying writes where the playing file is now; saved is false when
@@ -312,19 +372,15 @@ func (d *DriveService) savePlaying() (saved bool, err error) {
 	if d.player == nil {
 		return false, nil
 	}
-	account, fileID, position, duration, ok := d.player.lastPlayed()
-	if !ok {
-		return false, nil
-	}
-	return d.writePlayback(account, fileID, position, duration)
+	return d.writePlayback(d.player.lastPlayed())
 }
 
 // SavePlayback writes where the playing video is now into the play record
 // of the account it belongs to, before the webview stops it — switching
 // accounts pauses playback by default and says the position was kept. saved
 // is false when there is nothing to keep: nothing plays, mpv has not
-// reported a position yet, or the video's record was removed. An error
-// means the position is not on disk; it is still in memory until quit.
+// reported a position yet, a fallback is still provisional, or the video's
+// record was removed. An error means the position is only in memory.
 func (d *DriveService) SavePlayback() (bool, error) {
 	return d.savePlaying()
 }
@@ -579,10 +635,7 @@ func (d *DriveService) PlaybackPosition(account, fileID string) (*RecentPlay, er
 		if err != nil {
 			return nil, err
 		}
-		if list == nil || len(list.Events) == 0 {
-			token = ""
-			break
-		}
+		// An empty filtered page can still point to older progress.
 		var cleared time.Time
 		if plays := s.playLog(); plays != nil {
 			plays.mu.Lock()
@@ -621,9 +674,11 @@ func (d *DriveService) PlaybackPosition(account, fileID string) (*RecentPlay, er
 		// A clear or forget removes the local record, so an old live sample
 		// must not restore it. Otherwise the live sample is more current.
 		if play.Local && d.player != nil {
-			owner, id, position, duration, ok := d.player.lastPlayed()
-			if ok && owner == account && id == fileID {
-				play.Position, play.Duration = position, duration
+			track := d.player.lastPlayed()
+			if track.valid && track.account == account && track.fileID == fileID {
+				if l := s.playLog(); l != nil && l.isActive(track.record) {
+					play.Position, play.Duration = track.position, track.duration
+				}
 			}
 		}
 		return &play, nil

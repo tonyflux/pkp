@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PlayHistoryPage, RecentPlay } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import type { Account, PlayHistoryPage, RecentPlay } from "../bindings/github.com/tonyflux/pkp/internal/services";
 
 const backend = vi.hoisted(() => {
   const answers = new Map<string, (...args: unknown[]) => unknown>();
@@ -17,7 +17,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => ({
   MenuBarService: backend.service(), NotifyService: backend.service(), TelemetryService: backend.service(),
 }));
 
-import { clearPlayHistory, drive, loadPlayHistory, loadPlays, playHistory, player, resumePlay, ui } from "./store";
+import { accounts, clearPlayHistory, drive, forgetPlay, loadPlayHistory, loadPlays, playHistory, player, resumePlay, ui } from "./store";
 
 const record = (id: string, position = 40, duration = 100): RecentPlay => ({
   fileId: id, name: `${id}.mp4`, thumbnail: "", position, duration,
@@ -31,6 +31,7 @@ const calls = (name: string) => backend.calls.filter((call) => call.name === nam
 beforeEach(() => {
   backend.answers.clear();
   backend.calls.length = 0;
+  accounts.list = [{ id: "a" } as Account];
   drive.status = { accountId: "a", configured: true } as typeof drive.status;
   drive.plays = [record("old")];
   drive.playsLoaded = true;
@@ -323,6 +324,25 @@ describe("playback history", () => {
     expect(await clearPlayHistory()).toBe(true);
     expect(playHistory.list).toEqual([]);
     expect(drive.plays).toEqual([]);
+  });
+
+  it.each(["clear", "forget", "forget another file"])("only cancels affected resumes during file lookup: %s", async (action) => {
+    // @ts-expect-error TypeScript 4.9 lacks ES2024 Promise declarations; tests run on Node 24.
+    const detail = Promise.withResolvers<unknown>();
+    backend.answers.set("FileDetail", () => detail.promise);
+    backend.answers.set("PlaybackPosition", () => record("old", 55));
+    const pending = resumePlay(record("old"));
+    if (action === "clear") expect(await clearPlayHistory()).toBe(true);
+    else await forgetPlay(record(action === "forget" ? "old" : "other"));
+    detail.resolve({ id: "old", name: "old.mp4", category: "video", playable: true });
+    await pending;
+    expect(calls("PlayFileAtSpeed")).toHaveLength(0);
+    if (action === "forget another file") {
+      expect(calls("ResumeFileAtSpeed").map((call) => call.args.slice(0, 3))).toEqual([["a", "old", 55]]);
+    } else {
+      expect(calls("ResumeFileAtSpeed")).toHaveLength(0);
+      expect(player.presentation).toBe("off");
+    }
   });
 
   it("does not start a video after its file-detail request is overtaken by an account switch", async () => {

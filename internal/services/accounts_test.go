@@ -591,7 +591,7 @@ func TestPlaybackPositionStaysWithItsAccount(t *testing.T) {
 		}
 	}
 
-	svc.notePlayback(a, "f1", 42, 100) // b is on screen
+	svc.notePlayback(playTrack{account: a, fileID: "f1", record: svc.byKey(a).playLog().active, position: 42, duration: 100, valid: true}) // b is on screen
 	if got := svc.byKey(a).playLog().list(); got[0].Position != 42 {
 		t.Errorf("a's record = %+v, want position 42", got[0])
 	}

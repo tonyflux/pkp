@@ -380,7 +380,6 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
           </ol>
         </div>
 
-        <PlaybackResumeToast v-if="resumeToast" :key="resumeToast.id" :notice="resumeToast" class="music-resume" />
         <div class="queue-bottom">
           <span class="queue-divider" aria-hidden="true" />
           <p>{{ folderName ? t("同一文件夹中的音频") : t("这一次的播放队列") }}</p>
@@ -388,6 +387,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         </div>
       </aside>
     </main>
+    <PlaybackResumeToast v-if="resumeToast" :key="resumeToast.id" :notice="resumeToast" class="music-resume" />
   </section>
 </template>
 
@@ -404,6 +404,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
   --progress-from: var(--tone);
   --tone: color-mix(in srgb, var(--accent) 65%, white);
   container: music / size;
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -974,9 +975,9 @@ h1 {
 
 .music-resume {
   position: absolute;
-  bottom: 12px;
-  right: 12px;
-  max-width: calc(100% - 24px);
+  bottom: 24px;
+  right: 24px;
+  max-width: calc(100% - 48px);
 }
 
 .queue-top {

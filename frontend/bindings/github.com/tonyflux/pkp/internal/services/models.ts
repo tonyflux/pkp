@@ -2512,8 +2512,16 @@ export interface PlayHistoryPage {
  * PlaybackResumeNotice offers a restart only for the play that actually resumed.
  */
 export interface PlaybackResumeNotice {
+    /**
+     * PlayerState.PlayID, including on replay of the same file
+     */
     "id": number;
     "position": number;
+
+    /**
+     * Unix milliseconds, shared by both windows
+     */
+    "expiresAt": number;
 }
 
 /**
@@ -2579,6 +2587,10 @@ export interface PlayerSession {
  * PlayerState is the snapshot pushed to the frontend.
  */
 export interface PlayerState {
+    /**
+     * PlayID changes on each open or stop, never on a rendition switch.
+     */
+    "playId": number;
     "running": boolean;
     "idle": boolean;
     "source": string;

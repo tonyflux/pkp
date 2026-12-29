@@ -1158,27 +1158,39 @@ func (d *DriveService) ResumeFileAtSpeed(account, fileID string, position, speed
 	return d.play(account, fileID, max(position, 0), &speed, nil)
 }
 
-func (d *DriveService) play(account, fileID string, start float64, speed *float64, shortcut *Entry) (string, error) {
+type shortcutPlay struct {
+	parent, category string
+	fallback         bool
+	playID           int64
+}
+
+func (d *DriveService) play(account, fileID string, start float64, speed *float64, shortcut *shortcutPlay) (string, error) {
 	if speed != nil && !(*speed > 0) {
 		return "", i18n.New("播放速度必须大于 0")
 	}
 	if d.player == nil {
 		return "", errNoPlayer
 	}
-	d.player.loadMu.Lock()
-	speedGen := d.player.speedGen
-	d.player.loadMu.Unlock()
 	s, err := d.sessionFor(account)
 	if err != nil {
 		return "", err
 	}
+	track := playTrack{account: s.key, fileID: fileID, fallback: shortcut != nil && shortcut.fallback}
+	log := s.playLog()
+	if log != nil {
+		track.record = log.beginOpen(fileID)
+		defer log.releaseOpen(track.record)
+	}
+	d.player.loadMu.Lock()
+	speedGen := d.player.speedGen
+	d.player.loadMu.Unlock()
 	// The link lookup is the first of the two waits a click incurs; the UI
 	// gets its loading state from the player for both.
 	d.player.setLoading(true)
 	epoch := s.sessionEpoch.Load()
 	file, err := d.getFile(context.Background(), s, fileID, drive.GetFileParams{Usage: drive.UsagePlay})
 	if err == nil && shortcut != nil && (s.sessionEpoch.Load() != epoch || d.byKey(account) != s || d.shortcutLocked() ||
-		file.ID != fileID || !shortcutChild(*file, s.record().UserID, shortcut.ParentID) || categoryOf(*file) != shortcut.Category) {
+		file.ID != fileID || !shortcutChild(*file, s.record().UserID, shortcut.parent) || categoryOf(*file) != shortcut.category) {
 		err = errShortcutCloud
 	}
 	if err != nil {
@@ -1194,20 +1206,29 @@ func (d *DriveService) play(account, fileID string, start float64, speed *float6
 	choice := d.LocalSettings().PlaybackQuality
 	qualities := qualitiesOf(options)
 	chosen, _ := find(options, pick(qualities, choice))
-	// The video is the account's that opened it for as long as it plays:
-	// its position goes into that account's play record and a quality
-	// switch reads links through that account, whatever is on screen then.
-	local, err := d.player.openVideo(s.key, fileID, chosen.url, d.mediaHeaders(), QualityState{
+	if track.fallback {
+		track.saved = start
+	}
+	if track.record != nil {
+		d.preparePlay(s, track, file, start)
+	}
+	local, err := d.player.openVideo(track, chosen.url, d.mediaHeaders(), QualityState{
 		Options: qualities,
 		Current: chosen.Key,
 		Choice:  choice,
-	}, start, speed, speedGen)
+	}, start, speed, speedGen, func(playID int64) {
+		if shortcut != nil {
+			shortcut.playID = playID
+		}
+		if log != nil && s.playLog() == log {
+			if err := log.activate(track.record, track.fallback); err != nil {
+				d.log.Warn("drive: could not save the play record", "error", err)
+			}
+		}
+	})
 	if err != nil {
 		return "", err
 	}
-	// After openVideo, which has written where the outgoing file was left:
-	// replaying the same file must end up with this play's position.
-	d.notePlay(s, *file, start)
 	// The transcodes lost the file's own subtitles; the drive keeps them.
 	// Fetched now, whichever rendition plays first, so a switch to a
 	// transcode finds them ready.
@@ -1217,28 +1238,22 @@ func (d *DriveService) play(account, fileID string, start float64, speed *float6
 	return local, nil
 }
 
-// notePlay puts a file PKP has just started playing at the top of the
-// account's local play record. A play link carries no thumbnail; the index
-// usually has one.
-func (d *DriveService) notePlay(s *accountSession, file drive.File, start float64) {
-	l := s.playLog()
-	if l == nil {
+// Prepare metadata outside the native load lock. The ID was reserved before
+// the link lookup and stays immutable while a concurrent forget can read it.
+func (d *DriveService) preparePlay(s *accountSession, track playTrack, file *drive.File, start float64) {
+	rec := track.record
+	rec.Name, rec.Thumbnail = file.Name, file.ThumbnailLink
+	if track.fallback {
 		return
 	}
-	thumbnail := file.ThumbnailLink
-	if row, found, ok := d.indexedFile(s, file.ID); thumbnail == "" && ok && found {
-		thumbnail = row.ThumbnailLink
+	if rec.Thumbnail == "" {
+		if row, found, ok := d.indexedFile(s, rec.FileID); ok && found {
+			rec.Thumbnail = row.ThumbnailLink
+		}
 	}
-	duration := mediaDuration(file)
-	if duration == 0 {
-		duration, _ = strconv.ParseFloat(file.Params["duration"], 64)
-	}
-	if err := l.opened(playRecord{
-		FileID: file.ID, Name: file.Name, Thumbnail: thumbnail,
-		Position: start, Duration: duration,
-		PlayedAt: time.Now().UTC().Format(time.RFC3339),
-	}); err != nil {
-		d.log.Warn("drive: could not save the play record", "error", err)
+	rec.Position, rec.Duration = start, mediaDuration(*file)
+	if rec.Duration == 0 {
+		rec.Duration, _ = strconv.ParseFloat(file.Params["duration"], 64)
 	}
 }
 

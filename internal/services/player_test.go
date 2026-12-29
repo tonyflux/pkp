@@ -275,6 +275,7 @@ func TestLoadingSpansRequestUntilFileLoaded(t *testing.T) {
 		t.Errorf("state after load = %+v, want the clip open without error", s)
 	}
 
+	firstID := svc.State().PlayID
 	// Switching to a file that cannot play: Loading rises on the request and
 	// falls with the error, while the first clip's duration is still in the
 	// state — which is exactly why Loading exists.
@@ -285,6 +286,16 @@ func TestLoadingSpansRequestUntilFileLoaded(t *testing.T) {
 		s := svc.State()
 		return !s.Loading && s.Error != ""
 	})
+	failedID := svc.State().PlayID
+	if failedID <= firstID {
+		t.Fatalf("error belongs to play %d, previous was %d", failedID, firstID)
+	}
+	if _, err := svc.Open(origin.URL, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := svc.State(); s.PlayID <= failedID || s.Error != "" {
+		t.Fatalf("reopen retained failed play %d: %+v", failedID, s)
+	}
 
 	if err := svc.StopPlayback(); err != nil {
 		t.Fatalf("stop: %v", err)

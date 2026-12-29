@@ -66,8 +66,9 @@ type PlayerSession struct {
 
 // PlaybackResumeNotice offers a restart only for the play that actually resumed.
 type PlaybackResumeNotice struct {
-	ID       int64   `json:"id"`
-	Position float64 `json:"position"`
+	ID        int64   `json:"id"` // PlayerState.PlayID, including on replay of the same file
+	Position  float64 `json:"position"`
+	ExpiresAt int64   `json:"expiresAt"` // Unix milliseconds, shared by both windows
 }
 
 // PlayerCommand is a session change asked for in the separate window.

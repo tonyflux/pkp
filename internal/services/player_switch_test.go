@@ -29,12 +29,6 @@ func playingDrive(t *testing.T, video func() string, tweak ...func(*DriveOptions
 // routes handles (it reports whether it did).
 func playingDriveWith(t *testing.T, routes func(http.ResponseWriter, *http.Request) bool, video func() string, tweak ...func(*DriveOptions)) (*DriveService, *PlayerService) {
 	t.Helper()
-	player := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
-	if err := player.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
-		t.Fatalf("player startup: %v", err)
-	}
-	t.Cleanup(func() { _ = player.ServiceShutdown() })
-
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if authAndTokenRoutes(w, r) {
 			return
@@ -63,7 +57,13 @@ func playingDriveWith(t *testing.T, routes func(http.ResponseWriter, *http.Reque
 	for _, f := range tweak {
 		f(&opts)
 	}
+	// As in main, install the drive callbacks before the player starts sampling.
+	player := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
 	d := NewDriveService(opts, player)
+	if err := player.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
+		t.Fatalf("player startup: %v", err)
+	}
+	t.Cleanup(func() { _ = player.ServiceShutdown() })
 	if err := d.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
 		t.Fatalf("drive startup: %v", err)
 	}
@@ -272,7 +272,8 @@ func TestQualitySwitchKeepsPlace(t *testing.T) {
 		t.Fatalf("play: %v", err)
 	}
 	waitFor(t, 20*time.Second, "duration to be known", func() bool { return p.State().Duration > 1.5 })
-	q := p.State().Quality
+	before := p.State()
+	q := before.Quality
 	if len(q.Options) != 2 || q.Current != OriginKey || q.Choice != AutoQuality {
 		t.Fatalf("quality after play = %+v, want auto on the original of two options", q)
 	}
@@ -302,6 +303,9 @@ func TestQualitySwitchKeepsPlace(t *testing.T) {
 		t.Errorf("the switch showed %d jumps, first %s", len(bad), bad[0])
 	}
 	state := p.State()
+	if state.PlayID != before.PlayID {
+		t.Fatalf("switch replaced play %d with %d", before.PlayID, state.PlayID)
+	}
 	if !state.Paused {
 		t.Error("the switch resumed a paused video")
 	}

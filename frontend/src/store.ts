@@ -4,7 +4,7 @@
  * provide. The main window's copy is the whole application; the separate
  * player window's copy only mirrors the playback session (see inPlayerWindow).
  */
-import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, watchEffect } from "vue";
 import { Browser, Clipboard, Dialogs, Events, Window } from "@wailsio/runtime";
 import { applyLanguage, i18n, isLocale, N_, t, type LanguagePref } from "./i18n";
 import { preferences } from "./preferences";
@@ -278,6 +278,7 @@ export interface Crumb {
 }
 
 const emptyPlayerState: PlayerState = {
+  playId: 0,
   running: false,
   idle: true,
   source: "",
@@ -2726,7 +2727,7 @@ async function readPlayHistory(owner: string, account: string, serial: number, c
 
 export async function clearPlayHistory(): Promise<boolean> {
   if (playHistory.clearing) return false;
-  beginPlaybackRequest();
+  invalidateHistoryPlayback();
   const account = accountKey();
   playHistory.clearing = true;
   historySerial += 1;
@@ -2759,20 +2760,22 @@ export async function clearPlayHistory(): Promise<boolean> {
 
 /** Continue Playing explicitly resumes the latest record independently of the opening policy. */
 export async function resumePlay(record: RecentPlay) {
-  if (!record.available) return;
+  if (!record.available || playHistory.clearing) return;
   const account = accountKey();
-  const detail = await run(t("继续播放"), () => DriveService.FileDetail(record.fileId));
-  if (!detail || account !== accountKey()) return;
-  if (!detail.playable) {
-    notify(t("「{name}」现在无法播放", { name: record.name }), "error");
-    return;
-  }
-  await play(detail, [detail], record.position > 0 ? record.position : 0);
+  await requestPlay(currentId.value, record.fileId, async (request) => {
+    const detail = await run(t("继续播放"), () => DriveService.FileDetail(record.fileId));
+    if (!detail || request !== playRequest || account !== accountKey()) return;
+    if (!detail.playable) {
+      notify(t("「{name}」现在无法播放", { name: record.name }), "error");
+      return;
+    }
+    await openTrack(detail, request, [detail], record.position > 0 ? record.position : 0);
+  });
 }
 
 /** forgetPlay removes PKP's own record of a play whose file is gone. */
 export async function forgetPlay(record: RecentPlay) {
-  beginPlaybackRequest();
+  invalidateHistoryPlayback(record.fileId);
   const account = accountKey();
   const ok = await run(t("移除记录"), async () => {
     await DriveService.ForgetPlay(record.fileId);
@@ -11598,7 +11601,7 @@ export const resumePrompt = ref<ResumePrompt | null>(null);
 let playRequest = 0;
 let promptID = 0;
 let promptAnswer: ((answer: ResumeAnswer) => void) | null = null;
-let playbackRequestFromQueue = false;
+let playbackTarget: { account: string; id: string; queue: boolean } | undefined;
 let nativePlayback: Promise<void> | null = null;
 // Until PLAY commits, a newer request inherits both the popout and its rollback.
 let temporaryWindow: "bar" | "off" | undefined;
@@ -11635,12 +11638,16 @@ function askResume(entry: Track, position: number, error = false): Promise<Resum
   });
 }
 
-function beginPlaybackRequest(kind: "play" | "queue" | "cancel" = "cancel") {
+function invalidateHistoryPlayback(fileId?: string) {
+  if (playbackTarget?.account === currentId.value && (fileId === undefined || fileId === playbackTarget.id)) beginPlaybackRequest();
+}
+
+function beginPlaybackRequest(target?: typeof playbackTarget) {
   player.resumeNotice = null;
   promptAnswer?.("cancel");
-  playbackRequestFromQueue = kind === "queue";
+  playbackTarget = target;
   const request = ++playRequest;
-  if (kind !== "play" && temporaryWindow) {
+  if ((!target || target.queue) && temporaryWindow) {
     if (!nativePlayback) void rollbackWindow();
     else void nativePlayback.then(() => {
       if (request === playRequest && temporaryWindow) void rollbackWindow();
@@ -11649,35 +11656,38 @@ function beginPlaybackRequest(kind: "play" | "queue" | "cancel" = "cancel") {
   return request;
 }
 
-async function resolvePlaybackStart(account: string, entry: Track, request: number, explicit?: number, automatic = false): Promise<number | null> {
+type PlaybackStart = { position: number; fallback?: boolean };
+const fromStart: PlaybackStart = { position: 0 };
+
+async function resolvePlaybackStart(account: string, entry: Track, request: number, explicit?: number, automatic = false): Promise<PlaybackStart | null> {
   const continueExplicitly = explicit !== undefined && explicit > 0;
-  if (explicit === 0) return 0;
-  if (!continueExplicitly && resumePolicy.value === "start") return 0;
+  if (explicit === 0 || (!continueExplicitly && resumePolicy.value === "start")) return fromStart;
   for (;;) {
     let record: RecentPlay | null;
     try {
       record = await DriveService.PlaybackPosition(account, entry.id);
     } catch {
       if (request !== playRequest) return null;
-      if (!continueExplicitly && resumePolicy.value === "start") return 0;
+      if (!continueExplicitly && resumePolicy.value === "start") return fromStart;
       const local = await DriveService.LocalPlayHistory(account).catch(() => null);
       if (request !== playRequest) return null;
-      if (!continueExplicitly && resumePolicy.value === "start") return 0;
+      if (!continueExplicitly && resumePolicy.value === "start") return fromStart;
       const record = local?.find((item) => item.fileId === entry.id && item.available);
       const current = player.owner === account && player.playlist[player.index]?.id === entry.id && !player.state.loading ? player.state : null;
       const candidate = current && record ? current : record;
       const position = candidate && Number.isFinite(candidate.position) && candidate.position >= 5 && !playFinished(candidate.position, candidate.duration) ? candidate.position : 0;
-      if (entry.shortcut) return position;
+      if (entry.shortcut) return { position, fallback: true };
       const answer = await askResume(entry, position, true);
       if (answer === "retry") continue;
-      return answer === "start" ? 0 : answer === "resume" && position > 0 ? position : null;
+      return answer === "start" ? fromStart : answer === "resume" && position > 0 ? { position } : null;
     }
     if (request !== playRequest) return null;
-    if (!record || !record.available || !Number.isFinite(record.position) || record.position < 5 || playFinished(record.position, record.duration)) return 0;
-    if (!continueExplicitly && resumePolicy.value === "start") return 0;
-    if (entry.shortcut || continueExplicitly || automatic || resumePolicy.value === "auto") return record.position;
-    const answer = await askResume(entry, record.position);
-    return answer === "resume" ? record.position : answer === "start" ? 0 : null;
+    if (!record || !record.available || !Number.isFinite(record.position) || record.position < 5 || playFinished(record.position, record.duration)) return fromStart;
+    if (!continueExplicitly && resumePolicy.value === "start") return fromStart;
+    const position = record.position;
+    if (entry.shortcut || continueExplicitly || automatic || resumePolicy.value === "auto") return { position };
+    const answer = await askResume(entry, position);
+    return answer === "resume" ? { position } : answer === "start" ? fromStart : null;
   }
 }
 
@@ -11690,11 +11700,16 @@ async function resolvePlaybackStart(account: string, entry: Track, request: numb
  * the queue; previewing or selecting other files never does. Each item keeps
  * its own account; replacing another account's video asks first.
  */
-export async function play(entry: OwnedEntry, queue?: Entry[], startAt?: number): Promise<OpenOutcome> {
+export function play(entry: OwnedEntry, queue?: Entry[], startAt?: number): Promise<OpenOutcome> {
+  return requestPlay(entryAccount(entry), entry.id, (request) => openTrack(entry, request, queue, startAt));
+}
+
+// Claim the target before any lookup, including FileDetail for a history row.
+async function requestPlay<T>(account: string, id: string, open: (request: number) => Promise<T>): Promise<T> {
   resumePromptInPlayer.value = false;
-  const request = beginPlaybackRequest("play");
+  const request = beginPlaybackRequest({ account, id, queue: false });
   try {
-    return await openTrack(entry, request, queue, startAt);
+    return await open(request);
   } finally {
     if (request === playRequest && temporaryWindow) await rollbackWindow();
   }
@@ -11735,8 +11750,8 @@ async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], st
     if (!opened) return opened === false ? "cancelled" : "failed";
     if (unavailable() || player.presentation !== "window") return "cancelled";
   }
-  const position = await resolvePlaybackStart(account, entry, request, startAt);
-  if (position === null || unavailable() || (detached && player.presentation !== "window")) return "cancelled";
+  const start = await resolvePlaybackStart(account, entry, request, startAt);
+  if (!start || unavailable() || (detached && player.presentation !== "window")) return "cancelled";
   const list = shortcut ? [entry] : (queue ?? visibleFiles.value)
     .filter(e => e.playable && (e.category === "audio") === audio)
     .map(e => ({ ...e, account: entryAccount(e) }));
@@ -11763,18 +11778,16 @@ async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], st
   }
   // An already-dispatched load changes mpv even if superseded. Finish the
   // commit or its compensating stop before the next request touches mpv.
-  const result = await trackNativePlayback(commit(position));
+  const result = await trackNativePlayback(commit(start));
   if (request !== playRequest) return "cancelled";
   if (result !== "opened") return result;
-  if (shortcut) {
-    if (position > 0) player.resumeNotice = { id: request, position };
-    void loadShortcutPlaylist(account, entry, playlist);
-  }
+  if (shortcut) void loadShortcutPlaylist(account, entry, playlist);
   await applyRememberedVolume();
   return request === playRequest ? "opened" : "cancelled";
 
-  async function commit(at: number): Promise<OpenOutcome> {
-    if (!await startTrack(account, entry, at)) {
+  async function commit(at: PlaybackStart): Promise<OpenOutcome> {
+    const notice = await startTrack(account, entry, at);
+    if (notice === undefined) {
       rollback?.();
       return "failed";
     }
@@ -11799,6 +11812,7 @@ async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], st
       await popOut();
       if (player.presentation !== "window") return "failed";
     }
+    if (request === playRequest) player.resumeNotice = notice;
     return "opened";
   }
 }
@@ -11848,13 +11862,16 @@ async function loadShortcutPlaylist(account: string, entry: Entry, initial: Trac
   }
 }
 
-function startTrack(account: string, entry: Track, position: number) {
+function startTrack(account: string, entry: Track, { position, fallback = false }: PlaybackStart) {
   return run(t("播放"), async () => {
     const speed = rememberSpeed.value ? savedSpeed.value : 1;
-    if (entry.shortcut) await DriveService.PlayShortcut(account, entry.id, entry.parentId, entry.category, position, speed);
-    else if (position > 0) await DriveService.ResumeFileAtSpeed(account, entry.id, position, speed);
+    if (entry.shortcut) {
+      const id = await DriveService.PlayShortcut(account, entry.id, entry.parentId, entry.category, position, speed, fallback);
+      return position > 0 ? { id, position, expiresAt: 0 } : null;
+    }
+    if (position > 0) await DriveService.ResumeFileAtSpeed(account, entry.id, position, speed);
     else await DriveService.PlayFileAtSpeed(account, entry.id, speed);
-    return true;
+    return null;
   });
 }
 
@@ -11995,14 +12012,14 @@ function playerWindowClosed(id: number) {
   lastClosedWindow = Math.max(id, lastClosedWindow);
   if (id !== playerWindowID) return;
   playerWindowID = 0;
-  player.resumeNotice = null;
+  if (!restoreOnClose) player.resumeNotice = null;
   if (player.presentation !== "window") return;
   temporaryWindow = undefined;
   if (restoreOnClose) showImmersive();
   else if (player.stopOnClose) void stopPlayback();
   else {
     // Don't start a pending shortcut after its window was closed.
-    if (!playbackRequestFromQueue || !nowPlaying.value) beginPlaybackRequest();
+    if (!playbackTarget?.queue || !nowPlaying.value) beginPlaybackRequest();
     else if (resumePromptInPlayer.value) promptAnswer?.("cancel");
     player.presentation = nowPlaying.value ? "bar" : "off";
   }
@@ -12023,7 +12040,7 @@ function publishSession(sync = false) {
   sentPlaylist = player.playlist;
   const session: PlayerSession = {
     playlist, index: player.index, mode: player.mode, owner, source: player.source, stopOnClose: player.stopOnClose,
-    resumePrompt: resumePrompt.value, resumePromptInPlayer: resumePromptInPlayer.value, resumeNotice: player.resumeNotice,
+    resumePrompt: resumePrompt.value, resumePromptInPlayer: resumePromptInPlayer.value, resumeNotice: resumeToast.value,
   };
   void Events.Emit(PlayerSessionEvent, session).catch(() => { sentPlaylist = undefined; });
 }
@@ -12032,25 +12049,49 @@ function sendPlayerCommand(command: PlayerCommand) {
   void Events.Emit(PlayerCommandEvent, command);
 }
 
-// The native open returns before the first frame. Don't spend the notice's lifetime loading.
-export const resumeToast = computed<NonNullable<PlayerSession["resumeNotice"]> | null>((previous) => {
-  const notice = player.resumeNotice, state = player.state;
-  if (!notice || notice.position <= 0 || appLocked.value || !state.running || state.loading || state.buffering || state.seeking || state.error || state.eof) return null;
-  // Wait for the native seek, but don't hide a confirmed notice as the track advances.
-  if (previous?.id === notice.id) return previous;
-  return Math.abs(state.position - notice.position) <= 3 ? notice : null;
+// Only the coordinator confirms the initial landing. Further buffering and
+// seeks neither interrupt the offer nor give it a fresh lifetime.
+watchEffect(() => {
+  const notice = player.resumeNotice;
+  if (!notice) return;
+  const state = player.state;
+  // Either the native result or the detached session may beat the state stream.
+  if (state.playId < notice.id) return;
+  if (state.playId > notice.id || state.error || (notice.expiresAt && (state.eof || !state.running))) {
+    player.resumeNotice = null;
+    return;
+  }
+  if (inPlayerWindow || notice.expiresAt || !state.running || state.loading || state.buffering || state.seeking || state.eof) return;
+  if (notice.position > 0 && Math.abs(state.position - notice.position) <= 3) {
+    player.resumeNotice = { ...notice, expiresAt: Date.now() + 6000 };
+  }
 });
 
-// The owner clears the notice for both windows, including later session snapshots.
-if (!inPlayerWindow) watch(resumeToast, (notice, _, onCleanup) => {
-  if (!notice) return;
-  const timer = window.setTimeout(() => { player.resumeNotice = null; }, 6000);
+// A late session snapshot gets only the remaining time, even if the main
+// window's timers are suspended in the background.
+watch(() => player.resumeNotice?.expiresAt, (deadline, _, onCleanup) => {
+  if (!deadline) return;
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    player.resumeNotice = null;
+    return;
+  }
+  const timer = window.setTimeout(() => { player.resumeNotice = null; }, remaining);
   onCleanup(() => window.clearTimeout(timer));
+});
+
+export const resumeToast = computed(() => {
+  const notice = player.resumeNotice;
+  if (!notice || notice.expiresAt <= Date.now() || appLocked.value) return null;
+  const state = player.state;
+  if (state.playId < notice.id) return inPlayerWindow ? notice : null;
+  return state.playId === notice.id && !state.error && !state.eof ? notice : null;
 });
 
 // The coordinator rejects a delayed click from a previous track, even on replay of the same file.
 export function restartResumedTrack(id: number) {
-  if (appLocked.value || player.resumeNotice?.id !== id) return;
+  const notice = resumeToast.value;
+  if (!notice || notice.id !== id || notice.expiresAt <= Date.now()) return;
   player.resumeNotice = null;
   if (inPlayerWindow) sendPlayerCommand({ name: "restart", index: 0, promptId: id });
   else void trackNativePlayback(playerCommands.seekTo(0));
@@ -12116,7 +12157,7 @@ export async function playAt(index: number, automatic = false, fromPlayerWindow 
     notify(t("需要重新登录"), "error");
     return;
   }
-  const request = beginPlaybackRequest("queue");
+  const request = beginPlaybackRequest({ account: owner, id: entry.id, queue: true });
   resumePromptInPlayer.value = (fromPlayerWindow || automatic) && player.presentation === "window";
   while (nativePlayback) {
     await nativePlayback;
@@ -12125,11 +12166,12 @@ export async function playAt(index: number, automatic = false, fromPlayerWindow 
   if (player.playlist[index] !== entry) return;
   const startAt = await resolvePlaybackStart(owner, entry, request, automatic && index === player.index ? 0 : undefined, automatic);
   if (startAt === null || request !== playRequest || player.playlist[index] !== entry || (accounts.switching && !accounts.keepPlaying) || !accountById(owner) || accountById(owner)?.needsPassword) return;
-  if (!await trackNativePlayback(startTrack(owner, entry, startAt)) || player.playlist[index] !== entry) return;
+  const notice = await trackNativePlayback(startTrack(owner, entry, startAt));
+  if (notice === undefined || player.playlist[index] !== entry) return;
   temporaryWindow = undefined;
   player.index = index;
   player.owner = owner;
-  if (entry.shortcut && startAt > 0 && request === playRequest) player.resumeNotice = { id: request, position: startAt };
+  if (request === playRequest) player.resumeNotice = notice;
   await applyRememberedVolume();
 }
 
@@ -12213,7 +12255,7 @@ async function advanceAfterEnd() {
 
 watch([currentId, () => accounts.switching], () => {
   ui.shortcutExport?.discard();
-  if (!inPlayerWindow && (!playbackRequestFromQueue || !accounts.keepPlaying)) beginPlaybackRequest();
+  if (!inPlayerWindow && (!playbackTarget?.queue || !accounts.keepPlaying)) beginPlaybackRequest();
 }, { flush: "sync" });
 
 watch(appLocked, (locked) => {
@@ -12383,6 +12425,14 @@ export function openTMDBSite(): void {
 let listening = false;
 let workspaceStarted = false;
 
+function acceptPlayerState(state: PlayerState) {
+  const notice = player.resumeNotice;
+  if (state.playId < player.state.playId || (notice && state.playId < notice.id)) return false;
+  if (notice && (state.error || state.playId > notice.id)) player.resumeNotice = null;
+  player.state = state;
+  return true;
+}
+
 // The main renderer owns account and playback coordination even when hidden.
 // Subscribe before reading snapshots, once, on the first actual workspace open.
 async function startWorkspace() {
@@ -12413,7 +12463,7 @@ export async function bootstrap() {
   if (!listening) {
     listening = true;
     Events.On(PlayerStateEvent, (event: { data: PlayerState }) => {
-      player.state = event.data;
+      if (!acceptPlayerState(event.data)) return;
       if (player.state.eof && !eofHandled) {
         eofHandled = true;
         void advanceAfterEnd();
@@ -12552,7 +12602,7 @@ export async function bootstrapPlayerWindow() {
   player.presentation = "window";
   const initialState = player.state;
   Events.On(PlayerStateEvent, (event: { data: PlayerState }) => {
-    player.state = event.data;
+    acceptPlayerState(event.data);
   });
   let received: (() => void) | undefined;
   const sessionReady = new Promise<void>((resolve, reject) => {
@@ -12576,7 +12626,7 @@ export async function bootstrapPlayerWindow() {
   sendPlayerCommand({ name: "sync", index: 0 });
   const [state] = await Promise.all([PlayerService.State(), sessionReady]);
   // A live position may have arrived while waiting for the main window's queue.
-  if (player.state === initialState) player.state = state;
+  if (player.state === initialState || state.playId > player.state.playId) acceptPlayerState(state);
   // A first video shortcut has no published track yet. Confirm the native
   // host before acknowledging it, not after the main window is put away.
   const audio = nowPlaying.value ? nowPlaying.value.category === "audio" : new URLSearchParams(location.search).has("audio");

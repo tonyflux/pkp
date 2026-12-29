@@ -16,7 +16,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
       PlayFileAtSpeed: backend.play, ResumeFileAtSpeed: backend.resume,
       PlayShortcut: backend.track, ShortcutPlaylist: backend.queue,
     }, { get: (target, name) => Reflect.get(target, name) ?? vi.fn().mockResolvedValue(null) }),
-    PlayerService: new Proxy({ SetSpeed: backend.speed, StopPlayback: backend.stop, TogglePause: backend.toggle, OpenWindow: backend.open, CloseWindow: backend.close, SeekTo: backend.seek }, { get: (target, key) => Reflect.get(target, key) ?? vi.fn().mockResolvedValue(undefined) }),
+    PlayerService: new Proxy({ State: async () => ({ ...player.state }), SetSpeed: backend.speed, StopPlayback: backend.stop, TogglePause: backend.toggle, OpenWindow: backend.open, CloseWindow: backend.close, SeekTo: backend.seek }, { get: (target, key) => Reflect.get(target, key) ?? vi.fn().mockResolvedValue(undefined) }),
     AppLockService: service, AppearanceService: service, EdgeDockService: service, ExternalOpenService: service, MenuBarService: service, NotifyService: service, TelemetryService: service,
   };
 });
@@ -25,7 +25,7 @@ import PlaybackResumePrompt from "./components/PlaybackResumePrompt.vue";
 import PlaybackResumeToast from "./components/PlaybackResumeToast.vue";
 import { recordSpeed, setRememberSpeed, setResumePolicy } from "./playbackprefs";
 import { usePlayerKeys } from "./transport";
-import { accounts, answerResumePrompt, bootstrap, bootstrapPlayerWindow, drive, play, playAt, player, playerCommands, popOut, resumePrompt, resumePromptInPlayer, resumeToast, returnToMain, stopPlayback, ui } from "./store";
+import { accounts, answerResumePrompt, bootstrap, bootstrapPlayerWindow, clearPlayHistory, drive, forgetPlay, play, playAt, player, playerCommands, popOut, resumePrompt, resumePromptInPlayer, resumeToast, returnToMain, stopPlayback, ui } from "./store";
 const account = (id: string) => ({ id, label: id, login: `${id}@example.com`, needsPassword: false } as Account);
 const file = (id: string, owner = "a") => ({ id, name: `${id}.mp4`, account: owner, category: "video", playable: true, folder: false, duration: 120 } as unknown as Entry);
 const record = (id: string, position = 40, duration = 120) => ({ fileId: id, name: `${id}.mp4`, position, duration, thumbnail: "", playedAt: "2026-10-22T08:00:00Z", available: true, local: true } as RecentPlay);
@@ -49,7 +49,7 @@ beforeEach(() => {
   backend.position.mockResolvedValue(null);
   backend.track.mockImplementation(async (_owner, _file, _folder, _kind, position) => {
     player.state.position = position;
-    return "url";
+    return ++player.state.playId;
   });
   backend.local.mockResolvedValue([]);
   backend.play.mockResolvedValue("url");
@@ -64,7 +64,7 @@ beforeEach(() => {
   player.presentation = "off"; player.owner = ""; player.playlist = []; player.index = -1;
   player.stopOnClose = false;
   player.resumeNotice = null;
-  player.state = { ...player.state, running: true, loading: false, eof: false, speed: 1, position: 0, duration: 120 };
+  player.state = { ...player.state, playId: 0, running: true, loading: false, eof: false, error: "", seeking: false, speed: 1, position: 0, duration: 120 };
   ui.route = "files"; ui.fullscreen = false;
   player.mode = "sequential";
   setResumePolicy("ask"); setRememberSpeed(false, 1);
@@ -177,18 +177,17 @@ describe("manual playback resume policy", () => {
   it.each([[40, 40], [118, 0], [0, 0]])("opens shortcut at %i as %i without a prompt", async (position, expected) => {
     await bootEvents();
     backend.position.mockResolvedValue(record("one", position));
-    backend.track.mockResolvedValue("url");
     backend.queue.mockResolvedValue([]);
     expect(await play({ ...file("one"), parentId: "folder", shortcut: true })).toBe("opened");
     expect(resumePrompt.value).toBeNull();
-    expect(backend.track).toHaveBeenCalledWith("a", "one", "folder", "video", expected, 1);
+    expect(backend.track).toHaveBeenCalledWith("a", "one", "folder", "video", expected, 1, false);
   });
 
   it.each(["video", "audio"])("resumes a %s shortcut without a modal, then seeks to zero without reopening", async category => {
     backend.position.mockResolvedValue(record("one"));
     backend.queue.mockResolvedValue([]);
     expect(await play({ ...file("one", "b"), category, parentId: "folder", shortcut: true })).toBe("opened");
-    expect(backend.track).toHaveBeenCalledWith("b", "one", "folder", category, 40, 1);
+    expect(backend.track).toHaveBeenCalledWith("b", "one", "folder", category, 40, 1, false);
     expect(resumePrompt.value).toBeNull();
     expect(player.presentation).toBe("window");
     expect(ui.route).toBe("files");
@@ -210,7 +209,7 @@ describe("manual playback resume policy", () => {
     player.state.loading = true;
     await play({ ...file("one", "b"), parentId: "folder", shortcut: true });
     expect(backend.local).toHaveBeenCalledWith("b");
-    expect(backend.track).toHaveBeenCalledWith("b", "one", "folder", "video", 2895, 1);
+    expect(backend.track).toHaveBeenCalledWith("b", "one", "folder", "video", 2895, 1, true);
     expect(resumePrompt.value).toBeNull();
     await vi.advanceTimersByTimeAsync(10000);
     expect(resumeToast.value).toBeNull();
@@ -221,16 +220,65 @@ describe("manual playback resume policy", () => {
     expect(resumeToast.value).toBeNull();
   });
 
-  it.each(["absent", "unavailable", "finished", "failed", "start"])("starts a shortcut at zero without prompting for %s progress", async reason => {
-    backend.position.mockRejectedValue(new Error("incomplete"));
+  it.each(["absent", "unavailable", "finished", "failed", "start", "confirmed none"])("starts a shortcut at zero without prompting for %s progress", async reason => {
+    if (reason !== "confirmed none") backend.position.mockRejectedValue(new Error("incomplete"));
     if (reason === "failed") backend.local.mockRejectedValue(new Error("offline"));
     else if (reason === "unavailable") backend.local.mockResolvedValue([{ ...record("one"), available: false }]);
     else if (reason === "finished") backend.local.mockResolvedValue([record("one", 119)]);
     else if (reason === "start") { setResumePolicy("start"); backend.position.mockResolvedValue(record("one")); }
     await play({ ...file("one"), parentId: "folder", shortcut: true });
-    expect(backend.track).toHaveBeenCalledWith("a", "one", "folder", "video", 0, 1);
+    expect(backend.track).toHaveBeenCalledWith("a", "one", "folder", "video", 0, 1, reason !== "start" && reason !== "confirmed none");
     expect(resumePrompt.value).toBeNull();
     expect(resumeToast.value).toBeNull();
+  });
+
+  it("ignores a failed previous play even on same-file replay, but cancels on the new play's error", async () => {
+    await bootEvents();
+    vi.useFakeTimers();
+    backend.position.mockResolvedValue(record("one"));
+    backend.queue.mockResolvedValue([]);
+    backend.track.mockResolvedValueOnce(73).mockResolvedValueOnce(81);
+    const state = (playId: number, error = "", seeking = false) => backend.listeners.get("player:state")!({
+      data: { ...player.state, playId, position: 40, error, seeking },
+    });
+    state(70, "playback failed");
+    await play({ ...file("one"), shortcut: true });
+    state(70);
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(resumeToast.value).toBeNull();
+    state(73, "", true);
+    await nextTick();
+    expect(resumeToast.value).toBeNull();
+    state(73);
+    await nextTick();
+    expect(resumeToast.value?.id).toBe(73);
+    state(70, "playback failed");
+    await vi.advanceTimersByTimeAsync(5999);
+    expect(resumeToast.value?.id).toBe(73);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(resumeToast.value).toBeNull();
+    await playAt(0);
+    state(81, "playback failed");
+    await nextTick();
+    state(81);
+    await nextTick();
+    expect(player.resumeNotice).toBeNull();
+  });
+
+  it("does not cancel a pending shortcut when forgetting another file or clearing a different account", async () => {
+    const lookup = gate<RecentPlay>();
+    backend.position.mockReturnValueOnce(lookup.promise);
+    backend.queue.mockResolvedValue([]);
+    const pending = play({ ...file("one"), shortcut: true });
+    await vi.waitFor(() => expect(backend.position).toHaveBeenCalledOnce());
+    await forgetPlay(record("other"));
+    lookup.resolve(record("one"));
+    expect(await pending).toBe("opened");
+    await stopPlayback();
+    backend.position.mockResolvedValue(record("one"));
+    await play({ ...file("one", "b"), shortcut: true });
+    await clearPlayHistory();
+    expect(resumeToast.value?.position).toBe(40);
   });
 
   it("drops stale restart clicks after moving to another shortcut track", async () => {
@@ -238,11 +286,12 @@ describe("manual playback resume policy", () => {
     backend.position.mockResolvedValueOnce(record("one")).mockRejectedValueOnce(new Error("incomplete"));
     backend.local.mockResolvedValue([record("two", 60)]);
     backend.queue.mockResolvedValue([file("two")]);
-    await play({ ...file("one"), shortcut: true });
+    await play({ ...file("one"), parentId: "folder", shortcut: true });
     const previous = resumeToast.value!.id;
     await playAt(1, false, true);
     expect(resumePrompt.value).toBeNull();
     expect(resumeToast.value?.position).toBe(60);
+    expect(backend.track).toHaveBeenLastCalledWith("a", "two", "folder", "video", 60, 1, true);
     const command = backend.listeners.get("player:command")!;
     command({ data: { name: "restart", promptId: previous } });
     expect(backend.seek).not.toHaveBeenCalled();
@@ -299,7 +348,7 @@ describe("manual playback resume policy", () => {
     stopped.resolve();
     expect(await reopen).toBe("opened");
     expect(backend.position).toHaveBeenLastCalledWith("b", "one");
-    expect(backend.track).toHaveBeenLastCalledWith("b", "one", "folder", category, 51, 1);
+    expect(backend.track).toHaveBeenLastCalledWith("b", "one", "folder", category, 51, 1, false);
     backend.listeners.get("player:window-closed")!({ data: id });
     expect(player.presentation).toBe("window");
     expect(backend.stop).toHaveBeenCalledOnce();
@@ -309,6 +358,21 @@ describe("manual playback resume policy", () => {
     expect(player.owner).toBe("");
     expect(ui.route).toBe("files");
     expect(backend.close).not.toHaveBeenCalled();
+  });
+
+  it("keeps only the original restart time when returning from a shortcut window", async () => {
+    await bootEvents();
+    vi.useFakeTimers();
+    backend.position.mockResolvedValue(record("one"));
+    backend.queue.mockResolvedValue([]);
+    await play({ ...file("one"), shortcut: true });
+    await vi.advanceTimersByTimeAsync(4000);
+    player.state.position = 44;
+    await returnToMain();
+    expect(player.presentation).toBe("immersive");
+    expect(resumeToast.value?.position).toBe(40);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(resumeToast.value).toBeNull();
   });
 
   it("keeps a returned shortcut playing when a later manual popout closes", async () => {
@@ -355,13 +419,13 @@ describe("manual playback resume policy", () => {
     await bootEvents();
     backend.queue.mockResolvedValue([file("two")]);
     await play({ ...file("one"), shortcut: true });
-    const next = gate<string>();
+    const next = gate<number>();
     backend.track.mockReturnValueOnce(next.promise);
     const advance = playAt(1, true);
     await vi.waitFor(() => expect(backend.track).toHaveBeenCalledTimes(2));
     backend.listeners.get("player:window-closed")!({ data: windowID });
     const fresh = play(file("three"), [file("three")]);
-    next.resolve("url");
+    next.resolve(2);
     await advance;
     expect(await fresh).toBe("opened");
     expect(backend.stop).toHaveBeenCalledOnce();
@@ -382,13 +446,13 @@ describe("manual playback resume policy", () => {
     await bootEvents();
     player.playlist = [file("old")]; player.index = 0; player.owner = "a"; player.presentation = "bar";
     if (stage === "reuse") await popOut();
-    const wait = gate<RecentPlay | string>();
+    const wait = gate<RecentPlay | number>();
     const call = stage === "load" ? backend.track : backend.position;
     call.mockReturnValueOnce(wait.promise);
     const pending = play({ ...file("one"), shortcut: true });
     await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
     backend.listeners.get("player:window-closed")!({ data: windowID });
-    wait.resolve(stage === "load" ? "url" : record("one"));
+    wait.resolve(stage === "load" ? 1 : record("one"));
     expect(await pending).toBe("cancelled");
     expect(resumePrompt.value).toBeNull();
     expect(player.presentation).toBe(stage === "load" ? "off" : "bar");
@@ -465,14 +529,14 @@ describe("manual playback resume policy", () => {
 
   it("does not stop a newer play when closing the first window races with PLAY", async () => {
     await bootEvents();
-    const opening = gate<string>(), stopping = gate<void>();
+    const opening = gate<number>(), stopping = gate<void>();
     backend.track.mockReturnValueOnce(opening.promise);
     backend.stop.mockReturnValueOnce(stopping.promise);
     const first = play({ ...file("one"), shortcut: true });
     await vi.waitFor(() => expect(backend.track).toHaveBeenCalledOnce());
     backend.listeners.get("player:window-closed")!({ data: windowID });
     const second = play(file("two"), [file("two")]);
-    opening.resolve("url");
+    opening.resolve(1);
     await vi.waitFor(() => expect(backend.stop).toHaveBeenCalledOnce());
     expect(backend.play).not.toHaveBeenCalled();
     stopping.resolve();
@@ -484,12 +548,12 @@ describe("manual playback resume policy", () => {
 
   it("stops a late first load if the shortcut player closed during PLAY", async () => {
     await bootEvents();
-    const opening = gate<string>();
+    const opening = gate<number>();
     backend.track.mockReturnValue(opening.promise);
     const request = play({ ...file("one"), shortcut: true });
     await vi.waitFor(() => expect(backend.track).toHaveBeenCalledOnce());
     backend.listeners.get("player:window-closed")!({ data: windowID });
-    opening.resolve("url");
+    opening.resolve(1);
     expect(await request).toBe("cancelled");
     expect(backend.stop).toHaveBeenCalledOnce();
     expect(player.presentation).toBe("off");
@@ -593,7 +657,6 @@ describe("manual playback resume policy", () => {
     await bootEvents();
     const queue = gate<Entry[]>();
     backend.queue.mockReturnValue(Object.assign(queue.promise, { cancel: vi.fn() }));
-    backend.track.mockResolvedValue("url");
     player.mode = action === "shuffle" ? "shuffle" : "sequential";
     const state = (eof: boolean) => backend.listeners.get("player:state")!({ data: { ...player.state, eof } });
     state(false);
@@ -679,10 +742,10 @@ describe("manual playback resume policy", () => {
 
 it("keeps a live progress update received before the initial player session snapshot", async () => {
   const opening = bootstrapPlayerWindow();
-  backend.listeners.get("player:state")!({ data: { ...player.state, position: 42 } });
+  backend.listeners.get("player:state")!({ data: { ...player.state, playId: 1, position: 42 } });
   backend.listeners.get("player:session")!({ data: {
     playlist: [file("one")], index: 0, owner: account("a"), mode: "sequential", source: "", stopOnClose: true,
-    resumePrompt: null, resumePromptInPlayer: false, resumeNotice: { id: 1, position: 42 },
+    resumePrompt: null, resumePromptInPlayer: false, resumeNotice: { id: 1, position: 42, expiresAt: Date.now() + 6000 },
   } });
   await opening;
   expect(player.state.position).toBe(42);
