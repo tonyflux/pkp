@@ -221,6 +221,14 @@ func (op *cloudOp) publish(ctx context.Context, session pkpSession, state string
 	}
 }
 
+func (op *cloudOp) finishLicenseCheck(ctx context.Context) {
+	op.s.mu.Lock()
+	if ctx.Err() == nil {
+		op.s.licensePending = false
+	}
+	op.s.mu.Unlock()
+}
+
 func (op *cloudOp) identityLoop(ctx context.Context, base string, wake <-chan struct{}, license bool) {
 	s, d := op.s, op.d
 	cache := op.cachedIdentity(base)
@@ -243,7 +251,11 @@ func (op *cloudOp) identityLoop(ctx context.Context, base string, wake <-chan st
 		}
 		var dirty bool
 		if err == nil && cache.File == "" {
+			checking := license
 			cache, err = op.roam(attempt, base, &license)
+			if checking && !license {
+				op.finishLicenseCheck(ctx)
+			}
 			if err == nil {
 				cache.Issuer, dirty = base, true
 			}
@@ -297,12 +309,8 @@ func (op *cloudOp) identityLoop(ctx context.Context, base string, wake <-chan st
 		if license {
 			_, _ = d.CheckLicense(ctx, s.key)
 			license = false
+			op.finishLicenseCheck(ctx)
 		}
-		s.mu.Lock()
-		if ctx.Err() == nil {
-			s.licensePending = false
-		}
-		s.mu.Unlock()
 	wait:
 		for {
 			select {

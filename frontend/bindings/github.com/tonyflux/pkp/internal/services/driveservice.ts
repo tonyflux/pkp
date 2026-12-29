@@ -1672,6 +1672,7 @@ export function SyncKeepBoth(pairID: string, issueID: string): $CancellablePromi
 /**
  * SyncLicenseToCloud uploads the account's verified local license credential to
  * /.pkp/license.json so other devices can recover it without re-entering a code.
+ * After verification, upload failures are reported in CloudError, not as denials.
  */
 export function SyncLicenseToCloud(account: string): $CancellablePromise<$models.LicenseStatus> {
     return $Call.ByID(1022205309, account);

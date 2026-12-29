@@ -174,8 +174,12 @@ type accountSession struct {
 	pkpWG          sync.WaitGroup
 	pkpRun         sync.Mutex // serialize identity loops across re-authentication
 	pkpVault       sync.Mutex // fence a final cache write against opt-out
-	// Serialize operations on the shared /.pkp directory, never across accounts.
-	cloudMu sync.Mutex
+	// Only uploads share the stage journal. A slow license verification must
+	// not block other services. When both are needed, take licenseMu first.
+	licenseMu           sync.Mutex
+	licenseDenials      map[string]licenseDenial // guarded by licenseMu
+	licenseDenialsDirty bool
+	cloudMu             sync.Mutex
 	// cloudGeneration also fences re-logins that reuse the client.
 	cloudGeneration uint64
 	personal        personalSession
@@ -491,6 +495,8 @@ func (d *DriveService) removeAccountFiles(key string) {
 		d.accountFile(key, "index-", ".sqlite-shm"),
 		d.accountFile(key, "plays-", ".json"),
 		d.accountFile(key, "license-", ".json"),
+		d.accountFile(key, "license-denials-", ".json"),
+		d.accountFile(key, "license-denials-", ".json.tmp"),
 		d.accountFile(key, "pkp-stage-", ".json"),
 		d.accountFile(key, "pkp-stage-", ".json.tmp"),
 		d.accountFile(key, "uploads-", ".json"),

@@ -603,6 +603,13 @@ export default {
   离线签名验证: { tw: "離線簽章驗證", en: "Verified offline", ja: "オフライン署名検証", ko: "오프라인 서명 검증" },
   已启用云端漫游: { tw: "已啟用雲端漫遊", en: "Cloud roaming enabled", ja: "クラウドローミング有効", ko: "클라우드 로밍 사용" },
   仅本机保存: { tw: "僅本機儲存", en: "Saved locally only", ja: "ローカルのみ保存", ko: "로컬에만 저장됨" },
+  "许可证当前有效，但未能在本机保存验证结果。请检查存储空间和权限后刷新状态，否则重启后可能需要联网验证。": {
+    tw: "授權目前有效，但無法在本機儲存驗證結果。請檢查儲存空間和權限後重新整理狀態，否則重新啟動後可能需要連線驗證。",
+    en: "Your license is active, but the verification result could not be saved on this device. Check storage space and permissions, then refresh the status. Otherwise, you may need to verify online after restarting.",
+    ja: "ライセンスは現在有効ですが、この端末に検証結果を保存できませんでした。空き容量とアクセス権を確認し、状態を更新してください。再起動後にオンライン検証が必要になる場合があります。",
+    ko: "라이선스는 현재 유효하지만 이 기기에 확인 결과를 저장하지 못했습니다. 저장 공간과 권한을 확인한 후 상태를 새로 고치세요. 그렇지 않으면 다시 시작한 후 온라인 확인이 필요할 수 있습니다.",
+  },
+  "云端漫游：{error}": { tw: "雲端漫遊：{error}", en: "Cloud roaming: {error}", ja: "クラウドローミング：{error}", ko: "클라우드 로밍: {error}" },
   "有效期至：{date}": { tw: "有效期限至：{date}", en: "Expires: {date}", ja: "有効期限：{date}", ko: "만료일: {date}" },
   刷新状态: { tw: "重新整理狀態", en: "Refresh status", ja: "状態を更新", ko: "상태 새로고침" },
   "未激活（免费版）": { tw: "未啟用（免費版）", en: "Not activated (Free)", ja: "未有効化（無料版）", ko: "미활성화 (무료)" },

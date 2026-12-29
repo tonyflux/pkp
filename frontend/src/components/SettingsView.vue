@@ -1052,7 +1052,8 @@ onBeforeUnmount(() => {
                     <span>{{ accountLicenses[a.id].value?.verifiedMode === "online" ? t("在线验证") : t("离线签名验证") }}</span>
                     <span>{{ accountLicenses[a.id].value?.cloudSaved ? t("已启用云端漫游") : t("仅本机保存") }}</span>
                     <span v-if="accountLicenses[a.id].value?.expiresAt">{{ t("有效期至：{date}", { date: accountLicenses[a.id].value?.expiresAt ?? "" }) }}</span>
-                    <span v-if="accountLicenses[a.id].value?.cloudError" role="alert">{{ accountLicenses[a.id].value?.cloudError }}</span>
+                    <p v-if="accountLicenses[a.id].value?.localSaveFailed" role="alert">{{ t("许可证当前有效，但未能在本机保存验证结果。请检查存储空间和权限后刷新状态，否则重启后可能需要联网验证。") }}</p>
+                    <p v-if="accountLicenses[a.id].value?.cloudError" role="alert">{{ t("云端漫游：{error}", { error: accountLicenses[a.id].value?.cloudError ?? "" }) }}</p>
                     <button v-if="!accountLicenses[a.id].value?.cloudSaved" class="pill" @click="syncLicenseToCloud(a.id)">{{ t("同步到云盘") }}</button>
                     <button class="pill" @click="checkLicense(a.id)">{{ t("刷新状态") }}</button>
                   </template>
@@ -2420,6 +2421,8 @@ onBeforeUnmount(() => {
   margin: 0;
   line-height: 1.6;
 }
+
+.license-panel p[role="alert"] { color: var(--warning); }
 
 .license-form {
   display: flex;

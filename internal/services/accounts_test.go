@@ -523,7 +523,14 @@ func TestRemovingAccountsLeavesNoTrace(t *testing.T) {
 	if err := os.MkdirAll(checkpoint, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	denials := svc.accountFile(a, "license-denials-", ".json")
+	for _, path := range []string{denials, denials + ".tmp"} {
+		if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	files := []string{
+		denials, denials + ".tmp",
 		svc.credentialsPath(a),
 		svc.accountFile(a, "plays-", ".json"),
 		journal,

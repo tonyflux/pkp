@@ -1767,6 +1767,7 @@ export interface LicenseStatus {
     "verifiedMode": string;
     "cloudSaved": boolean;
     "cloudError"?: string;
+    "localSaveFailed"?: boolean;
     "deviceCount": number;
     "maxDevices": number;
 }

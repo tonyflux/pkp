@@ -2576,9 +2576,12 @@ export async function syncLicenseToCloud(account: string): Promise<boolean> {
     const value = await DriveService.SyncLicenseToCloud(account);
     if (accountLicenses[account] !== read || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return false;
     read.value = value;
-    return true;
+    return value.cloudSaved;
   } catch (err) {
     if (accountLicenses[account] !== read || !accounts.list.some((a) => a.id === account && !a.needsPassword)) return false;
+    // An upload-only failure returns the verified local status. A rejected
+    // verification must not leave the previous activation visible.
+    read.value = null;
     read.error = errorText(err);
     return false;
   } finally {

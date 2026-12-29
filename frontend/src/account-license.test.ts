@@ -247,6 +247,55 @@ describe("account PKP license in Settings", () => {
     expect(row("a").textContent).toContain(t("已启用云端漫游"));
   });
 
+  it("keeps activation after a canceled upload and clears each warning when its save succeeds", async () => {
+    backend.check.mockResolvedValueOnce(license("a", false)).mockResolvedValueOnce(license("a", true));
+    backend.activate.mockResolvedValueOnce(license("a", true, {
+      source: "local", cloudSaved: false, cloudError: "请求已取消", localSaveFailed: true,
+    }));
+    backend.sync.mockResolvedValueOnce(license("a", true, { localSaveFailed: true }));
+    await mount();
+    await checkLicense("a");
+    await settle();
+    const panel = row("a");
+    const input = panel.querySelector<HTMLInputElement>(".license-input")!;
+    input.value = "PKP-ONCE-1234";
+    input.dispatchEvent(new Event("input"));
+    await settle();
+    button(panel, "激活许可证").click();
+    await settle();
+    expect(panel.textContent).toContain("已激活");
+    expect(panel.querySelector(".license-input")).toBeNull();
+    expect(panel.textContent).toContain("云端漫游：请求已取消");
+    expect(panel.textContent).toContain("未能在本机保存");
+    button(panel, "同步到云盘").click();
+    await settle();
+    expect(panel.textContent).toContain("已启用云端漫游");
+    expect(panel.textContent).not.toContain("请求已取消");
+    expect(panel.textContent).toContain("未能在本机保存");
+    button(panel, "刷新状态").click();
+    await settle();
+    expect(panel.querySelector('[role="alert"]')).toBeNull();
+    expect(backend.activate).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains verified status on a failed upload but removes it on a subsequent denial", async () => {
+    backend.check.mockResolvedValueOnce(license("a", true, { source: "local", cloudSaved: false }));
+    backend.sync.mockResolvedValueOnce(license("a", true, { source: "local", cloudSaved: false, cloudError: "上传未完成" }))
+      .mockRejectedValueOnce(new Error("PKP 许可证已被吊销"));
+    await mount();
+    await checkLicense("a");
+    await settle();
+    button(row("a"), "同步到云盘").click();
+    await settle();
+    expect(row("a").textContent).toContain("上传未完成");
+    expect(row("a").textContent).toContain("已激活");
+    button(row("a"), "同步到云盘").click();
+    await settle();
+    expect(row("a").textContent).toContain("已被吊销");
+    expect(row("a").textContent).not.toContain("已激活");
+    expect(row("a").querySelector(".license-input")).not.toBeNull();
+  });
+
   it("keeps activation form visible on check/activate errors and overwrites input on deeplink", async () => {
     backend.check.mockRejectedValueOnce(new Error("PKP 许可证已过期"));
     await mount();

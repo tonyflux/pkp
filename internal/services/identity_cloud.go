@@ -69,6 +69,11 @@ func (op *cloudOp) createIdentity(ctx context.Context, base, folder string) (*dr
 	if err != nil || !claim.Claimed {
 		return nil, identityLogin{}, identityServiceError(status, err)
 	}
+	op.s.cloudMu.Lock()
+	defer op.s.cloudMu.Unlock()
+	if err := op.cleanStage(ctx); err != nil {
+		return nil, identityLogin{}, err
+	}
 	// Recheck inside the lease: our initial listing may predate the winner.
 	file, err := op.find(ctx, folder, identityFile)
 	if err != nil || file != nil {
@@ -143,29 +148,41 @@ func (op *cloudOp) cloudIdentity(ctx context.Context, base, folder string, file 
 	return identityCache{Login: login, Folder: folder, File: file.ID, Modified: file.ModifiedTime, Hash: file.Hash, Checked: time.Now().Unix()}, nil
 }
 
-// One walk for both credentials. A bad license never invalidates an identity
-// and vice versa. Explicit license operations use the same per-account lock.
+// One walk for both credentials. Only a shared license check needs to
+// serialize with activation, from the directory listing to the cache write.
 func (op *cloudOp) roam(ctx context.Context, base string, license *bool) (identityCache, error) {
-	op.s.cloudMu.Lock()
-	defer op.s.cloudMu.Unlock()
-	folder, err := op.rootFolder(ctx, true)
-	if err != nil {
-		return identityCache{}, err
+	if *license {
+		op.s.licenseMu.Lock()
 	}
+	folder, err := op.rootFolder(ctx, true)
 	var id, lic cloudEntry
-	if err := op.lookup(ctx, folder, map[string]*cloudEntry{identityFile: &id, licenseFileName: &lic}); err != nil {
-		return identityCache{}, err
+	if err == nil {
+		err = op.lookup(ctx, folder, map[string]*cloudEntry{identityFile: &id, licenseFileName: &lic})
 	}
 	if *license {
 		*license = false
-		if lic.err == nil {
-			if _, err := op.checkLicense(ctx, folder, lic.file); sessionEnded(err) {
-				return identityCache{}, err
-			}
+		if err != nil {
+			lic.err = err // Ignore any partial directory listing.
+		}
+		_, checkErr := op.checkLicense(ctx, folder, lic.file, lic.err)
+		op.s.licenseMu.Unlock()
+		if licenseSessionError(checkErr) {
+			err = checkErr
+		} else if ctx.Err() != nil {
+			err = ctx.Err()
 		}
 	}
-	if err := op.cleanStage(ctx); err != nil {
+	if err != nil {
 		return identityCache{}, err
+	}
+	// When creating, clean and publish under a single lock after the claim.
+	if id.file != nil || id.err != nil {
+		op.s.cloudMu.Lock()
+		err = op.cleanStage(ctx)
+		op.s.cloudMu.Unlock()
+		if err != nil {
+			return identityCache{}, err
+		}
 	}
 	if id.err != nil {
 		return identityCache{}, id.err
