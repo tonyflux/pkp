@@ -81,7 +81,7 @@ func TestScanRetainsDotfilesEmptyDirectoriesAndSkipsLinks(t *testing.T) {
 	outside := t.TempDir()
 	put(t, filepath.Join(outside, "never-read"), "outside")
 	linked := os.Symlink(outside, filepath.Join(root.Path, "link")) == nil
-	entries, skipped, err := Scan(context.Background(), root, nil)
+	entries, skipped, err := Scan(context.Background(), root, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestScanRetainsDotfilesEmptyDirectoriesAndSkipsLinks(t *testing.T) {
 	if len(skipped) < 2 || (linked && len(skipped) != 3) {
 		t.Fatalf("wrong skips: %+v", skipped)
 	}
-	cached, _, err := Scan(context.Background(), root, found)
+	cached, _, err := Scan(context.Background(), root, found, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestScanRetainsDotfilesEmptyDirectoriesAndSkipsLinks(t *testing.T) {
 	if err = os.Chtimes(filepath.Join(root.Path, ".env"), when, when); err != nil {
 		t.Fatal(err)
 	}
-	updated, _, err := Scan(context.Background(), root, found)
+	updated, _, err := Scan(context.Background(), root, found, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestStageNeverAdoptsUserDirectory(t *testing.T) {
 	if _, err := EnsureStage(root, "pair"); !errors.Is(err, ErrStageOccupied) {
 		t.Fatalf("adopted user directory: %v", err)
 	}
-	if _, _, err := Scan(context.Background(), root, nil); !errors.Is(err, ErrStageOccupied) {
+	if _, _, err := Scan(context.Background(), root, nil, false, nil); !errors.Is(err, ErrStageOccupied) {
 		t.Fatalf("silently excluded user directory: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(path, "mine"))
@@ -154,7 +154,7 @@ func TestOwnedStageBoundToPairAndRoot(t *testing.T) {
 	if _, err = EnsureStage(root, "pair-two"); !errors.Is(err, ErrStageOccupied) {
 		t.Fatalf("pair ownership ignored: %v", err)
 	}
-	entries, _, err := Scan(context.Background(), root, nil)
+	entries, _, err := Scan(context.Background(), root, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestOwnedStageBoundToPairAndRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	put(t, ownerPath, strings.ReplaceAll(string(data), root.File, "different-root"))
-	if _, _, err = Scan(context.Background(), root, nil); !errors.Is(err, ErrStageOccupied) {
+	if _, _, err = Scan(context.Background(), root, nil, false, nil); !errors.Is(err, ErrStageOccupied) {
 		t.Fatalf("root marker not checked: %v", err)
 	}
 }
@@ -318,7 +318,7 @@ func TestScanRefusesPartialSnapshotWhenDirectoryChanges(t *testing.T) {
 			put(t, filepath.Join(root.Path, "late"), "arrived after enumeration")
 		}
 	}}
-	entries, _, err := Scan(ctx, root, nil)
+	entries, _, err := Scan(ctx, root, nil, false, nil)
 	if !errors.Is(err, ErrUnstable) || entries != nil {
 		t.Fatalf("published partial scan: %+v %v", entries, err)
 	}
@@ -334,19 +334,71 @@ func (ctx *scanMutationContext) Err() error { ctx.run(); return ctx.Context.Err(
 func TestArbitrarySyncLookingUserNameIsNotExcluded(t *testing.T) {
 	root := testRoot(t)
 	put(t, filepath.Join(root.Path, ".pkp-sync-my-notes"), "user data")
-	entries, _, err := Scan(context.Background(), root, nil)
+	entries, _, err := Scan(context.Background(), root, nil, false, nil)
 	if err != nil || len(entries) != 1 || entries[0].Name != ".pkp-sync-my-notes" {
 		t.Fatalf("hid user file: %+v %v", entries, err)
 	}
 }
 
-func TestIsStagePathUsesExactComponents(t *testing.T) {
+func TestScanRecognizesOnlyCredentialMirrors(t *testing.T) {
+	root := testRoot(t)
+	for i, name := range []string{"login.json", "identity.json", "license.json", "preferences-device.json", ".pkp-a.tmp", ".license-b.tmp", ".identity-c.tmp"} {
+		dir := filepath.Join(root.Path, strconv.Itoa(i), ".pkp")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		put(t, filepath.Join(dir, name), "private")
+		put(t, filepath.Join(dir, "other"), "also private")
+	}
+	for _, dir := range []string{".pkp", "project/.pkp", "old/.pkp-sync"} {
+		if err := os.MkdirAll(filepath.Join(root.Path, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+		put(t, filepath.Join(root.Path, dir, "notes"), "data")
+	}
+	put(t, filepath.Join(root.Path, "movie.pkp"), "shortcut")
+	put(t, filepath.Join(root.Path, "project", "login.json"), "regular")
+	for _, whole := range []bool{false, true} {
+		entries, skipped, err := Scan(t.Context(), root, nil, whole, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]bool{"movie.pkp": true, "project/login.json": true, "project/.pkp/notes": true}
+		if !whole {
+			want[".pkp/notes"] = true
+		}
+		for _, e := range entries {
+			if !e.Directory {
+				if !want[e.Path] {
+					t.Errorf("exposed %s", e.Path)
+				}
+				delete(want, e.Path)
+			}
+		}
+		if len(want) != 0 || len(skipped) < 8 {
+			t.Fatalf("missing %v, skipped %v", want, skipped)
+		}
+	}
+	stage, err := Identify(filepath.Join(root.Path, "old", ".pkp-sync"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = Scan(t.Context(), stage, nil, false, nil); !errors.Is(err, ErrStageOccupied) {
+		t.Fatalf("selected a staging root: %v", err)
+	}
+}
+
+func TestIsPrivatePathUsesExactComponents(t *testing.T) {
 	for _, tc := range []struct {
 		path      string
 		sensitive bool
 		internal  bool
 	}{
 		{".pkp-sync", true, true},
+		{".pkp/login.json", true, true},
+		{"old/.PKP/login.json", false, true},
+		{".pkp", true, false},
+		{"old/movie.pkp", false, false},
 		{"root/.pkp-sync/owner.json", true, true},
 		{"root/.PKP-SYNC/chunk", false, true},
 		{"root/.PKP-SYNC/chunk", true, false},
@@ -357,12 +409,12 @@ func TestIsStagePathUsesExactComponents(t *testing.T) {
 	} {
 		path := filepath.FromSlash(tc.path)
 		identity := Identity{CaseSensitive: tc.sensitive}
-		if got := IsStagePath(path, identity); got != tc.internal {
-			t.Errorf("IsStagePath(%q, sensitive=%v) = %v", path, tc.sensitive, got)
+		if got := IsPrivatePath(path, identity, false); got != tc.internal {
+			t.Errorf("IsPrivatePath(%q, sensitive=%v) = %v", path, tc.sensitive, got)
 		}
 		absolute := filepath.Join(string(filepath.Separator), path)
-		if got := IsStagePath(absolute, identity); got != tc.internal {
-			t.Errorf("IsStagePath(%q, sensitive=%v) = %v", absolute, tc.sensitive, got)
+		if got := IsPrivatePath(absolute, identity, false); got != tc.internal {
+			t.Errorf("IsPrivatePath(%q, sensitive=%v) = %v", absolute, tc.sensitive, got)
 		}
 	}
 }
@@ -419,7 +471,7 @@ func TestUnicodeAliasesBlockOnlyAffectedPaths(t *testing.T) {
 	}
 	f.WriteString("two")
 	f.Close()
-	entries, skipped, err := Scan(context.Background(), root, nil)
+	entries, skipped, err := Scan(context.Background(), root, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

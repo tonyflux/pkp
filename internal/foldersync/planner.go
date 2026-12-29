@@ -1,6 +1,7 @@
 package foldersync
 
 import (
+	"maps"
 	"path"
 	"runtime"
 	"sort"
@@ -74,6 +75,20 @@ func orderedKeys(a, b map[string]Node, base map[string]baseline) []string {
 
 func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baseline) *plan {
 	p := &plan{preview: Preview{Config: c, Changes: []Change{}}, snapshot: s, observed: map[string]baseline{}, issues: []Issue{}}
+	private := s.private
+	if len(private) != 0 && len(base) != 0 {
+		// A newly excluded tree must not participate even in rename matching
+		// or the denominator for the mass-deletion guard.
+		for rel := range base {
+			if private.blocks(rel, id, false) {
+				if len(p.observed) == 0 {
+					base = maps.Clone(base)
+				}
+				delete(base, rel)
+				p.observed[rel] = baseline{}
+			}
+		}
+	}
 	for _, b := range base {
 		if (b.Local != nil && !b.Local.Directory) || (b.Cloud != nil && !b.Cloud.Directory) {
 			p.preview.Tracked++
@@ -95,6 +110,11 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 		}
 	}
 	for _, i := range s.Issues {
+		// Keep the root file/folder occupancy conflict, not duplicate names
+		// from inside an excluded mirror on a colliding cloud path.
+		if i.Local == nil && private.blocks(i.Path, id, false) {
+			continue
+		}
 		p.issues = append(p.issues, i)
 		blocked[i.Path] = true
 		p.preview.Blocked = true
@@ -103,6 +123,9 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 	// Collision checks use actual destination volume semantics without rewriting names.
 	keys := map[string]string{}
 	for _, rel := range orderedKeys(s.Local, s.Cloud, nil) {
+		if private.blocks(rel, id, false) {
+			continue
+		}
 		for _, n := range []*Node{nodeAt(s.Local, rel), nodeAt(s.Cloud, rel)} {
 			if n == nil {
 				continue
@@ -128,11 +151,17 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 	}
 	var metadata map[string]bool
 	for _, sk := range s.Skipped {
+		if sk.Private && blocked[sk.Path] {
+			continue
+		}
 		if sk.Reason == syncfs.ErrCollision.Error() || syncfs.NameError(path.Base(sk.Path), runtime.GOOS) != nil {
 			issue(sk.Path, "name", sk.Reason, nodeAt(s.Local, sk.Path), nodeAt(s.Cloud, sk.Path))
 		} else {
 			p.preview.Changes = append(p.preview.Changes, Change{Path: sk.Path, Action: "skip", Reason: sk.Reason})
 			p.preview.Skipped++
+		}
+		if sk.Private {
+			continue
 		}
 		if sk.Metadata && !blocked[sk.Path] {
 			if metadata == nil {
@@ -193,7 +222,8 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 					count++
 				}
 			}
-			if count != 1 || found == old || !same(before, nodeAt(current, found)) || nodeAt(other, found) != nil || handled[old] || handled[found] {
+			if count != 1 || found == old || !same(before, nodeAt(current, found)) || nodeAt(other, found) != nil || handled[old] || handled[found] ||
+				private.blocks(found, id, before.Directory) || private.blocks(old, id, before.Directory) {
 				continue
 			}
 			if !sameIdentity(target, nodeAt(other, old)) || before.Directory && !renameTreeProof(old, found, s, base, direction) {
@@ -218,7 +248,7 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 		}
 	}
 	for _, rel := range orderedKeys(s.Local, s.Cloud, base) {
-		if handled[rel] {
+		if handled[rel] || private.blocks(rel, id, false) {
 			continue
 		}
 		isBlocked := false
@@ -337,6 +367,9 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 	// A blocked child must not be removed by a parent's directory operation.
 	kept := p.operations[:0]
 	for _, o := range p.operations {
+		if o.Action == "trash" && o.directory() && private.blocks(o.Path, id, true) {
+			continue
+		}
 		bad := false
 		for b := range blocked {
 			if o.Action == "rename" && metadata[b] && b != o.From && b != o.Path &&
@@ -460,7 +493,8 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 		Local, Cloud map[string]Node
 		Base         map[string]baseline
 		Issues       []Issue
-	}{c, s.Local, s.Cloud, base, p.issues})
+		Private      privatePaths
+	}{c, s.Local, s.Cloud, base, p.issues, private})
 	p.preview.ID = p.fingerprint[:32]
 	return p
 }

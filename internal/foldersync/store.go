@@ -27,9 +27,10 @@ type snapshot struct {
 	Local    map[string]Node  `json:"local"`
 	Cloud    map[string]Node  `json:"cloud"`
 	Skipped  []syncfs.Skipped `json:"skipped"`
-	Issues   []Issue          `json:"issues,omitempty"`
-	Complete bool             `json:"complete"`
-	At       string           `json:"at"`
+	private  privatePaths
+	Issues   []Issue `json:"issues,omitempty"`
+	Complete bool    `json:"complete"`
+	At       string  `json:"at"`
 }
 
 type operation struct {

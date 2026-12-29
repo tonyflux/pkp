@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 
 	"github.com/tonyflux/pkp/internal/i18n"
+	"github.com/tonyflux/pkp/internal/syncfs"
 )
 
 const (
@@ -18,6 +19,7 @@ var (
 	ErrAuth       = i18n.New("同步账号需要重新登录")
 	ErrOffline    = i18n.New("同步正在等待网络")
 	ErrPermission = i18n.New("同步没有访问权限")
+	ErrPrivate    = syncfs.ErrCredential
 	ErrNotFound   = i18n.New("同步项目不存在")
 	ErrUnknown    = i18n.New("同步操作结果待确认，已停止自动重试")
 	ErrRepair     = i18n.New("同步记录不匹配，请重新扫描并关联文件夹")

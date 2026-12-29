@@ -126,6 +126,19 @@ func (m *Manager) readBaseline(v *pairRecord) (map[string]baseline, error) {
 		b.Version != v.Version || digest(b) != v.BaselineHash || !validBaseline(b.Entries) {
 		return nil, errors.Join(ErrRepair, err)
 	}
+	// Read into a detached snapshot: recovery during removal does not hold mu.
+	s := *v.Snapshot
+	v.excludeLegacyMirrors(&s, b.Entries)
+	if len(s.private) != 0 {
+		for rel := range b.Entries {
+			if s.private.blocks(rel, v.Identity, false) {
+				delete(b.Entries, rel)
+			}
+		}
+	}
+	m.mu.Lock()
+	v.Snapshot.private, v.Snapshot.Skipped = s.private, s.Skipped
+	m.mu.Unlock()
 	return b.Entries, nil
 }
 
@@ -413,10 +426,16 @@ func (m *Manager) Preview(ctx context.Context, c Config) (Preview, error) {
 		m.mu.Lock()
 		r := old.record
 		owner = r.Owner
-		if !resetBaseline(r.Pair.Config, c) && !r.Repair {
-			base = clone(r.Baseline)
-			previous = clone(r.Snapshot)
-			oldRoot = new(r.Root)
+		if id.SameDirectory(r.Identity) {
+			if !resetBaseline(r.Pair.Config, c) && !r.Repair {
+				// runMu pins both maps; planning only reads the current generation.
+				base = r.Baseline
+				previous = r.Snapshot
+				oldRoot = new(r.Root)
+			} else if r.Snapshot != nil {
+				// Reset comparison data, not known private subtrees.
+				previous = &snapshot{Skipped: r.Snapshot.Skipped}
+			}
 		}
 		m.mu.Unlock()
 	}
@@ -490,13 +509,15 @@ func (m *Manager) Start(ctx context.Context, previewID string) (Pair, *Preview, 
 	c := pending.plan.preview.Config
 	var base map[string]baseline
 	var oldRoot *Node
+	rebind := false
 	if pending.old != nil {
 		pending.old.runMu.Lock()
 		defer pending.old.runMu.Unlock()
 		m.mu.Lock()
 		r := pending.old.record
-		if !resetBaseline(r.Pair.Config, c) && !r.Repair {
-			base = clone(r.Baseline)
+		rebind = !pending.identity.SameDirectory(r.Identity)
+		if !rebind && !resetBaseline(r.Pair.Config, c) && !r.Repair {
+			base = r.Baseline
 			oldRoot = new(r.Root)
 		}
 		m.mu.Unlock()

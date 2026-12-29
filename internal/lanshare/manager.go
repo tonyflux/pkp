@@ -571,7 +571,7 @@ func (m *Manager) AddSpace(req SpaceRequest) (Space, error) {
 			return Space{}, errInvalid
 		}
 		identity, err := syncfs.Identify(req.LocalPath)
-		if err != nil || syncfs.IsStagePath(identity.Path, identity) {
+		if err != nil || syncfs.IsPrivatePath(identity.Path, identity, true) {
 			return Space{}, errUnavailable
 		}
 		f, err := openAbsolute(identity.Path, true)
@@ -579,7 +579,7 @@ func (m *Manager) AddSpace(req SpaceRequest) (Space, error) {
 			return Space{}, errUnavailable
 		}
 		key, _, volume, err := handleIdentity(f)
-		pathErr := validateLocalHandle(f, identity)
+		pathErr := validateLocalHandle(f, identity, true)
 		f.Close()
 		if err != nil || pathErr != nil {
 			return Space{}, errUnavailable

@@ -64,6 +64,14 @@ func (m *Manager) renameProof(ctx context.Context, r *runtimePair, b Backend, o 
 }
 
 func (m *Manager) renameEntry(ctx context.Context, r *runtimePair, b Backend, localPath, old, dest string, want, cloud *Node, result map[string]baseline) error {
+	// An old journal may move an entire directory containing a hidden mirror.
+	if cloud.Directory {
+		for _, rel := range []string{old, dest} {
+			if err := syncfs.CheckSyncPath(r.record.Identity, rel, true, r.record.Pair.CloudID == ""); err != nil {
+				return err
+			}
+		}
+	}
 	local, err := m.local(ctx, r, localPath)
 	if err != nil {
 		return err

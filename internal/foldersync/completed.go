@@ -35,7 +35,7 @@ func (m *Manager) CompletedFiles(account, owner string, cloud Node) []CompletedF
 	}
 	var files []CompletedFile
 	for _, r := range m.pairs {
-		if r.record.Pair.Account != account || r.record.Owner != owner || r.record.Removing || r.record.Repair || r.broken || syncfs.IsStagePath(r.record.Identity.Path, r.record.Identity) {
+		if r.record.Pair.Account != account || r.record.Owner != owner || r.record.Removing || r.record.Repair || r.broken || syncfs.IsPrivatePath(r.record.Identity.Path, r.record.Identity, true) {
 			continue
 		}
 		// Baseline generations change on every committed update. Index once per
@@ -52,7 +52,7 @@ func (m *Manager) CompletedFiles(account, owner string, cloud Node) []CompletedF
 				}
 			}
 			for path, b := range r.record.Baseline {
-				if !reusableOriginal(path, b) || syncfs.IsStagePath(path, r.record.Identity) {
+				if !reusableOriginal(path, b) || syncfs.IsPrivatePath(path, r.record.Identity, false) {
 					continue
 				}
 				if _, duplicate := r.completedPaths[b.Cloud.ID]; duplicate {

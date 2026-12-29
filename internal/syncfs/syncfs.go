@@ -50,6 +50,7 @@ type Skipped struct {
 	Path     string `json:"path"`
 	Reason   string `json:"reason"`
 	Metadata bool   `json:"metadata,omitempty"`
+	Private  bool   `json:"private,omitempty"`
 }
 
 var (
@@ -60,6 +61,7 @@ var (
 	ErrUnsafePath    = i18n.New("同步路径包含符号链接或存在安全风险，无法同步")
 	ErrUnstable      = i18n.New("文件正在变化，请稍后重新扫描")
 	ErrStageOccupied = i18n.New(".pkp-sync 已被用户文件占用，不能用于同步暂存")
+	ErrCredential    = i18n.New("/.pkp 存放 PKP 登录凭据，不能分享或同步此文件夹及其内容")
 	ErrCollision     = i18n.New("文件名与现有名称冲突")
 )
 
@@ -117,7 +119,7 @@ func Validate(id Identity) error {
 	if err != nil {
 		return err
 	}
-	if !sameVolumeFile(fresh.Volume, fresh.File, id.Volume, id.File) || fresh.Path != id.Path || fresh.CaseSensitive != id.CaseSensitive || fresh.UnicodeSensitive != id.UnicodeSensitive {
+	if !fresh.SameDirectory(id) || fresh.Path != id.Path || fresh.CaseSensitive != id.CaseSensitive || fresh.UnicodeSensitive != id.UnicodeSensitive {
 		return ErrRootChanged
 	}
 	var dir *os.File
@@ -181,10 +183,15 @@ func sameVolumeFile(aVolume, aFile, bVolume, bFile string) bool {
 	return aOK && bOK && a == b
 }
 
+// SameDirectory compares physical roots independently of path aliases.
+func (id Identity) SameDirectory(other Identity) bool {
+	return sameVolumeFile(id.Volume, id.File, other.Volume, other.File)
+}
+
 // Overlaps is deliberately conservative for Unicode canonical aliases, even on
 // volumes that allow both spellings. A second writer must never claim that alias.
 func Overlaps(a, b Identity) bool {
-	if sameVolumeFile(a.Volume, a.File, b.Volume, b.File) {
+	if a.SameDirectory(b) {
 		return true
 	}
 	sensitive := a.CaseSensitive && b.CaseSensitive
@@ -304,14 +311,103 @@ func ValidateRelative(root Identity, rel string) (string, error) {
 const stageName = ".pkp-sync"
 const markerName = "owner.json"
 
-// IsStagePath reports an exact reserved staging component anywhere in an absolute
-// or relative path, using the root's filesystem name semantics. It is lexical;
-// callers must also validate the identity and check canonical opened paths.
-func IsStagePath(path string, identity Identity) bool {
-	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
-		if CollisionKey(part, identity) == stageName {
+// IsCredentialDir takes an exact cloud name or a local CollisionKey.
+func IsCredentialDir(name string) bool { return name == ".pkp" }
+
+// IsStageDir reserves the sync working directory on the local volume.
+func IsStageDir(key string) bool { return key == stageName }
+
+// IsCredentialFile identifies immediate children of a credential mirror,
+// including unpublished files left by cloudOp.uploadStaged.
+func IsCredentialFile(name string) bool {
+	switch name {
+	case "login.json", "identity.json", "license.json":
+		return true
+	}
+	return strings.HasPrefix(name, "preferences-") && strings.HasSuffix(name, ".json") ||
+		strings.HasSuffix(name, ".tmp") && (strings.HasPrefix(name, ".pkp-") || strings.HasPrefix(name, ".identity-") || strings.HasPrefix(name, ".license-"))
+}
+
+func hasCredentials(children []fs.DirEntry, id Identity) bool {
+	for _, child := range children {
+		if !child.IsDir() && IsCredentialFile(CollisionKey(child.Name(), id)) {
 			return true
 		}
+	}
+	return false
+}
+
+// CheckSyncPath also checks ancestors outside the selected root. An old
+// journal can refer to a credential that is no longer present on disk.
+func CheckSyncPath(root Identity, rel string, directory, driveRoot bool) error {
+	dir := root.Path
+	if rel != "" {
+		if !strings.HasPrefix(rel, ".") && !strings.Contains(rel, "/.") && !strings.Contains(root.Path, string(filepath.Separator)+".") {
+			return nil
+		}
+		if !fs.ValidPath(rel) || strings.Contains(rel, `\`) {
+			return ErrUnsafePath
+		}
+		dir = filepath.Join(dir, filepath.FromSlash(rel))
+	}
+	file := ""
+	if !directory {
+		file, dir = filepath.Base(dir), filepath.Dir(dir)
+	}
+	for {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		name := filepath.Base(dir)
+		if strings.HasPrefix(name, ".") {
+			key := CollisionKey(name, root)
+			if key == stageName {
+				return ErrStageOccupied
+			}
+			if IsCredentialDir(key) {
+				if driveRoot && parent == root.Path || IsCredentialFile(CollisionKey(file, root)) {
+					return ErrCredential
+				}
+				if err := checkMirror(dir, root); err != nil {
+					return err
+				}
+			}
+		}
+		file, dir = "", parent
+	}
+}
+
+func checkMirror(dir string, root Identity) error {
+	f, err := openNoFollow(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return pathError(dir, err)
+	}
+	defer f.Close()
+	children, err := f.ReadDir(-1)
+	if err != nil {
+		return pathError(dir, err)
+	}
+	if hasCredentials(children, root) {
+		return ErrCredential
+	}
+	return nil
+}
+
+// IsPrivatePath excludes sync staging and credential directories left by older
+// whole-drive syncs. LAN roots can start anywhere above or inside such a copy.
+func IsPrivatePath(path string, identity Identity, directory bool) bool {
+	path = filepath.ToSlash(path)
+	for path != "" {
+		part, rest, _ := strings.Cut(path, "/")
+		key := CollisionKey(part, identity)
+		if key == stageName || IsCredentialDir(key) && (directory || rest != "") {
+			return true
+		}
+		path = rest
 	}
 	return false
 }
@@ -619,8 +715,15 @@ func Inspect(ctx context.Context, root Identity, rel string) (*Entry, error) {
 
 // Scan publishes no partial snapshot. Directory versions and every observed file
 // are closed over again after hashing, so concurrent removals never look like deletes.
-func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, []Skipped, error) {
+// mirrors contains the previously protected directory keys on this volume.
+func Scan(ctx context.Context, root Identity, cache map[string]Entry, driveRoot bool, mirrors map[string]bool) ([]Entry, []Skipped, error) {
 	if err := Validate(root); err != nil {
+		return nil, nil, err
+	}
+	if mirrors["."] {
+		return nil, nil, ErrCredential
+	}
+	if err := CheckSyncPath(root, "", true, driveRoot); err != nil {
 		return nil, nil, err
 	}
 	var entries []Entry
@@ -672,6 +775,9 @@ func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, 
 		if err != nil {
 			return pathError(absolute, err)
 		}
+		if strings.HasPrefix(info.Name(), ".") && IsCredentialDir(CollisionKey(info.Name(), root)) && hasCredentials(children, root) {
+			return ErrCredential
+		}
 		keys := make(map[string]string)
 		for _, child := range children {
 			if err := ctx.Err(); err != nil {
@@ -687,7 +793,12 @@ func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, 
 			if err != nil {
 				return ErrUnstable
 			}
-			if CollisionKey(name, root) == CollisionKey(stageName, root) && rel == "" {
+			key := CollisionKey(name, root)
+			if IsCredentialDir(key) && childInfo.IsDir() && (driveRoot && rel == "" || len(mirrors) != 0 && mirrors[CollisionKey(sub, root)]) {
+				skipped = append(skipped, Skipped{Path: sub, Reason: ErrCredential.Error(), Private: true})
+				continue
+			}
+			if rel == "" && key == stageName {
 				if name != stageName {
 					return ErrStageOccupied
 				}
@@ -700,6 +811,10 @@ func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, 
 				skipped = append(skipped, Skipped{Path: sub, Reason: i18n.T("符号链接不会参与同步")})
 				continue
 			}
+			if key == stageName && childInfo.IsDir() {
+				skipped = append(skipped, Skipped{Path: sub, Reason: i18n.T("临时文件或系统文件"), Private: true})
+				continue
+			}
 			if metadata := SystemMetadata(name); metadata || excluded(name) {
 				skipped = append(skipped, Skipped{Path: sub, Reason: i18n.T("临时文件或系统文件"), Metadata: metadata && childInfo.Mode().IsRegular()})
 				continue
@@ -708,7 +823,6 @@ func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, 
 				skipped = append(skipped, Skipped{Path: sub, Reason: err.Error()})
 				continue
 			}
-			key := CollisionKey(name, root)
 			if other, ok := keys[key]; ok && other != sub {
 				skipped = append(skipped, Skipped{Path: other, Reason: ErrCollision.Error()}, Skipped{Path: sub, Reason: ErrCollision.Error()})
 			} else {
@@ -732,7 +846,10 @@ func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, 
 			entry := Entry{Path: sub, Name: name, Directory: childInfo.IsDir(), Size: childInfo.Size(), ModTime: childInfo.ModTime().UTC().Format(time.RFC3339Nano), FileID: st.file, Version: st.version}
 			if childInfo.IsDir() {
 				entry.Size = 0
-				if err := walk(sub); err != nil {
+				if err := walk(sub); err == ErrCredential {
+					skipped = append(skipped, Skipped{Path: sub, Reason: err.Error(), Private: true})
+					continue
+				} else if err != nil {
 					return err
 				}
 			} else {
