@@ -41,7 +41,7 @@ export async function personalAction(action: Action, automatic = false) {
   if ((action === "backup" || action === "restore") && !personal.status?.signedIn) return;
   if (action === "resume" && personal.status?.choice !== "on") return;
   const screen = accountKey(), version = generation.value;
-  const wasEnabled = personal.status?.choice === "on";
+  const reportLogout = personal.status?.choice === "on" || !!personal.status?.disableWarning;
   const current = () => version === generation.value && screen === accountKey() && id === account.value;
   pending.add(id);
   personal.error = "";
@@ -76,7 +76,7 @@ export async function personalAction(action: Action, automatic = false) {
       personal.dialog = "";
       if (!automatic) notify(t("偏好服务已登录"), "success", screen);
     } else if (action === "backup") notify(t("偏好已备份到 PikPak"), "success", screen);
-    else if (action === "logout" && wasEnabled) notify(t("已停用 PKP 免密登录"), "success", screen);
+    else if (action === "logout" && reportLogout) notify(t("已停用 PKP 免密登录"), "success", screen);
   } catch (err) {
     if (!current()) return;
     personal.error = err instanceof Error ? err.message : String(err);
@@ -84,7 +84,7 @@ export async function personalAction(action: Action, automatic = false) {
   } finally {
     // Restore can discover a newer backup from another device. Failure may mean a
     // session ended during renewal; a local refresh mustn't mask the action error.
-    if (current() && (action === "restore" || (action === "backup" && personal.error))) {
+    if (current() && (action === "restore" || ((action === "backup" || action === "logout") && personal.error))) {
       const state = await DriveService.PersonalState(id).catch(() => null);
       if (current() && state?.accountId === id) personal.status = state;
     }
@@ -107,7 +107,18 @@ export function usePersonalLogin() {
     document.removeEventListener("visibilitychange", visibility);
     reset();
   });
-  watch(account, reset, { flush: "sync" });
+  // A successful sign-in can replace the session without changing the account ID.
+  watch([account, () => drive.status?.sessionGeneration], reset, { flush: "sync" });
+  // Reflect expiry without polling or keeping a hidden workspace signed in.
+  watch(() => personal.status, (status, _, cleanup) => {
+    if (!status?.signedIn || !status.expiresAt) return;
+    const timer = setTimeout(() => {
+      if (personal.status !== status) return;
+      status.signedIn = false;
+      if (personal.dialog === "restore") personal.dialog = "";
+    }, status.expiresAt * 1000 - Date.now());
+    cleanup(() => clearTimeout(timer));
+  });
 
   const available = computed(() => !!account.value && visible.value && ui.route !== "player" &&
     !nowPlaying.value?.shortcut && !shortcutReview.value && !externalOpen.pending.length && !resumePrompt.value);

@@ -57,7 +57,7 @@ func (p personalPointer) valid() bool {
 }
 
 // Plain HTTP is only for a loopback fixture on its configured origin.
-func personalTransportAllowed(u *url.URL, base string) bool {
+func pkpTransportAllowed(u *url.URL, base string) bool {
 	return u.User == nil && u.Hostname() != "" && (u.Scheme == "https" ||
 		u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback() && "http://"+u.Host == base)
 }
@@ -73,7 +73,7 @@ func (d *DriveService) personalRequest(ctx context.Context, method, path, token 
 	}
 	base := d.opts.PersonalAPIURL
 	req, err := http.NewRequestWithContext(ctx, method, base+"/v1/"+path, body)
-	if err != nil || !personalTransportAllowed(req.URL, base) {
+	if err != nil || !pkpTransportAllowed(req.URL, base) {
 		return errPersonalService
 	}
 	if input != nil {

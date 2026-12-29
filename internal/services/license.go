@@ -113,7 +113,6 @@ type cloudOp struct {
 	user       string
 	generation uint64
 	stage      pendingStage
-	personal   bool
 }
 
 func (op *cloudOp) live(ctx context.Context) error {
@@ -246,19 +245,15 @@ func (op *cloudOp) download(ctx context.Context, file *drive.File) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	client := netproxy.Client()
-	if op.personal {
-		if !personalTransportAllowed(req.URL, op.d.opts.APIBaseURL) {
-			return nil, errPersonalDrive
+	if !pkpTransportAllowed(req.URL, op.d.opts.APIBaseURL) {
+		return nil, errLicenseUnconfirmed
+	}
+	client := *netproxy.Client()
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || !pkpTransportAllowed(next.URL, op.d.opts.APIBaseURL) {
+			return http.ErrUseLastResponse
 		}
-		secure := *client
-		secure.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-			if len(via) >= 10 || !personalTransportAllowed(next.URL, op.d.opts.APIBaseURL) {
-				return http.ErrUseLastResponse
-			}
-			return nil
-		}
-		client = &secure
+		return nil
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -287,23 +282,50 @@ func (op *cloudOp) rootFolder(ctx context.Context, create bool) (string, error) 
 		if !create {
 			return "", nil
 		}
-		if err := op.live(ctx); err != nil {
-			return "", err
-		}
-		// EnsureFolder returns the existing folder if another device won.
-		dir, err = op.client.EnsureFolder(ctx, "", ".pkp")
-		if err != nil {
-			return "", err
-		}
-		requestSync(op.s)
-		if err := op.validate(dir, "", ".pkp"); err != nil {
-			return "", err
-		}
+		return op.ensureRootFolder(ctx)
 	}
 	if !dir.IsFolder() {
 		return "", errLicenseConflict
 	}
 	return dir.ID, nil
+}
+
+// Only after an authoritative lookup returned no folder. EnsureFolder also
+// returns the existing folder if another device has created it since then.
+func (op *cloudOp) ensureRootFolder(ctx context.Context) (string, error) {
+	if err := op.live(ctx); err != nil {
+		return "", err
+	}
+	dir, err := op.client.EnsureFolder(ctx, "", ".pkp")
+	if err != nil {
+		return "", err
+	}
+	requestSync(op.s)
+	if err := op.validate(dir, "", ".pkp"); err != nil {
+		return "", err
+	}
+	if !dir.IsFolder() {
+		return "", errLicenseConflict
+	}
+	return dir.ID, nil
+}
+
+// The original directory may have moved or been renamed during an upload.
+func (op *cloudOp) checkFolder(ctx context.Context, folder string) error {
+	if err := op.live(ctx); err != nil {
+		return err
+	}
+	dir, err := exactCloudEntry(ctx, op.client, op.user, folder, "")
+	if err == errCloudMetadata {
+		return errLicenseConflict
+	}
+	if err != nil {
+		return err
+	}
+	if !privateCloudFolder(dir) {
+		return errLicenseConflict
+	}
+	return op.live(ctx)
 }
 
 func (op *cloudOp) uploadStaged(ctx context.Context, folder, prefix string, data []byte) (string, error) {
@@ -312,7 +334,7 @@ func (op *cloudOp) uploadStaged(ctx context.Context, folder, prefix string, data
 		return "", err
 	}
 	name := prefix + hex.EncodeToString(random[:]) + ".tmp"
-	if err := op.live(ctx); err != nil {
+	if err := op.checkFolder(ctx, folder); err != nil {
 		return "", err
 	}
 	op.stage = pendingStage{Folder: folder, Name: name}
@@ -344,15 +366,13 @@ func (op *cloudOp) uploadStaged(ctx context.Context, folder, prefix string, data
 	if err := op.live(ctx); err != nil {
 		return "", err
 	}
-	if op.personal {
-		// OSS also accepts a bare host. Keep its secure default explicit.
-		if !strings.Contains(grant.Endpoint, "://") {
-			grant.Endpoint = "https://" + grant.Endpoint
-		}
-		endpoint, err := url.Parse(grant.Endpoint)
-		if err != nil || !personalTransportAllowed(endpoint, op.d.opts.APIBaseURL) {
-			return "", errPersonalDrive
-		}
+	// OSS also accepts a bare host. Keep its secure default explicit.
+	if !strings.Contains(grant.Endpoint, "://") {
+		grant.Endpoint = "https://" + grant.Endpoint
+	}
+	endpoint, err := url.Parse(grant.Endpoint)
+	if err != nil || !pkpTransportAllowed(endpoint, op.d.opts.APIBaseURL) {
+		return "", errLicenseUnconfirmed
 	}
 	if err := upload.PutBytes(ctx, *grant, data); err != nil {
 		return "", err

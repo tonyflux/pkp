@@ -127,9 +127,10 @@ type DriveStatus struct {
 	ConfigDir   string `json:"configDir"`
 	// NeedsPassword marks an account on screen whose session died. The
 	// account is known, the password is not: the UI asks for it in place.
-	NeedsPassword      bool `json:"needsPassword"`
-	LicenseConfigured  bool `json:"licenseConfigured,omitempty"`
-	IdentityConfigured bool `json:"identityConfigured,omitempty"`
+	NeedsPassword     bool   `json:"needsPassword"`
+	LicenseConfigured bool   `json:"licenseConfigured,omitempty"`
+	IdentityEndpoint  string `json:"identityEndpoint,omitempty"`
+	SessionGeneration uint64 `json:"sessionGeneration,omitempty"`
 }
 
 // Entry is one row of the file browser.
@@ -308,8 +309,9 @@ type DriveService struct {
 	// which may be mid-request, so the swap cannot run under mu.
 	idxMu sync.Mutex
 	// settingsMu serialises settings.json, accountsMu accounts.json.
-	settingsMu sync.Mutex
-	accountsMu sync.Mutex
+	settingsMu     sync.Mutex
+	accountsMu     sync.Mutex
+	unsavedOptOuts map[string]bool // guarded by accountsMu, only allocated on write failure
 	// signIn is the sign-in in flight, which CancelSignIn can call off.
 	signInMu       sync.Mutex
 	signIn         *signInAttempt
@@ -363,6 +365,7 @@ type DriveService struct {
 	linkPreview        linkPreviewCache
 
 	onSignIn    func()
+	identityAPI string
 	licenseAPI  string
 	licenseKey  ed25519.PublicKey
 	licenseHTTP *http.Client
@@ -398,7 +401,8 @@ func NewDriveService(opts DriveOptions, player *PlayerService) *DriveService {
 		player:      player,
 		vault:       opts.Passwords,
 		tmdb:        newTMDBState(opts),
-		licenseAPI:  strings.TrimRight(opts.LicenseAPIURL, "/"),
+		identityAPI: pkpEndpoint(opts.IdentityAPIURL, "v1/identity"),
+		licenseAPI:  strings.TrimRight(pkpEndpoint(opts.LicenseAPIURL, ""), "/"),
 		licenseKey:  append(ed25519.PublicKey(nil), opts.LicensePublicKey...),
 		licenseHTTP: opts.LicenseHTTP,
 		licenseNow:  time.Now,
@@ -523,11 +527,11 @@ func (d *DriveService) ServiceStartup(ctx context.Context, _ application.Service
 // Status describes the account on screen.
 func (d *DriveService) Status() DriveStatus {
 	status := DriveStatus{
-		LicenseConfigured:  d.licenseConfigured(),
-		IdentityConfigured: d.opts.IdentityAPIURL != "",
-		ClientID:           d.profile().ClientID,
-		APIBaseURL:         d.apiBaseURL(),
-		ConfigDir:          d.configDir,
+		LicenseConfigured: d.licenseConfigured(),
+		IdentityEndpoint:  d.identityAPI,
+		ClientID:          d.profile().ClientID,
+		APIBaseURL:        d.apiBaseURL(),
+		ConfigDir:         d.configDir,
 	}
 	s, err := d.active()
 	if err != nil {
@@ -535,6 +539,7 @@ func (d *DriveService) Status() DriveStatus {
 	}
 	s.mu.RLock()
 	client, tokens, needsPassword, rec := s.client, s.tokens, s.needsPassword, s.rec
+	status.SessionGeneration = s.cloudGeneration
 	s.mu.RUnlock()
 
 	status.AccountID = s.key
@@ -1700,6 +1705,7 @@ func (d *DriveService) expire(s *accountSession, client *drive.Client) {
 	// It was turned down, or there was none: the next sign-in brings one.
 	s.password = ""
 	s.needsPassword = true
+	s.cloudGeneration++
 	s.stopPKPLocked()
 	s.resetPersonalLocked()
 	epoch := s.sessionEpoch.Add(1)

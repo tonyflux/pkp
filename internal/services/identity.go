@@ -119,13 +119,16 @@ func (s *accountSession) stopIdentityLocked() {
 	s.pkp, s.pkpState = pkpSession{}, ""
 }
 
-func identityBase(raw string) string {
+func pkpEndpoint(raw, path string) string {
+	if raw == "" {
+		return ""
+	}
 	base, err := url.Parse(raw)
 	if err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" ||
 		(base.Scheme != "https" && !(base.Scheme == "http" && (base.Hostname() == "localhost" || base.Hostname() == "127.0.0.1" || base.Hostname() == "::1"))) {
 		return ""
 	}
-	return base.JoinPath("v1/identity").String()
+	return base.JoinPath(path).String()
 }
 
 // On sign-in and startup, recover configured licenses even without PKP consent.
@@ -139,7 +142,7 @@ func (d *DriveService) startPKP(s *accountSession, recoverLicense bool) {
 	license := recoverLicense && d.licenseConfigured()
 	var base string
 	if d.opts.IdentityAPIURL != "" && d.loginChoice(s.rec) == "on" {
-		base = identityBase(d.opts.IdentityAPIURL)
+		base = d.identityAPI
 		if base == "" {
 			s.pkpState = "config"
 		}

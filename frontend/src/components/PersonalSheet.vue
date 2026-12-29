@@ -44,7 +44,7 @@ function close() {
       <p class="sheet-lede">{{ t("可在不同设备间手动备份和恢复主题模式与文件视图（网格或列表），不会自动同步。跳过不影响正常使用。") }}</p>
       <div class="disclosure">
         <p>{{ t("同意后，PKP 会在当前云盘创建或复用以下凭据。这不是 PikPak 官方认证，与许可证和使用统计无关。") }}</p>
-        <p v-if="drive.status?.identityConfigured">{{ t("身份服务（默认 telemetry.pkpapp.cc）使用 /.pkp/identity.json，接收 PKP 编号和派生凭据，首次创建时另收用户与目录 ID 的组合摘要。系统凭据库可缓存凭据和 24 小时会话。") }}</p>
+        <p v-if="drive.status?.identityEndpoint">{{ t("身份服务（{endpoint}）使用 /.pkp/identity.json，接收 PKP 编号和派生凭据，首次创建时另收用户与目录 ID 的组合摘要。系统凭据库可缓存凭据和 24 小时会话。", { endpoint: drive.status.identityEndpoint }) }}</p>
         <p>{{ t("偏好服务（Cloudflare · personal.pkpapp.cc）用 /.pkp/login.json 验证一次性签名，保存公钥、最新备份编号和时间，用 IP 限流。30 分钟会话仅存于本机内存。") }}</p>
         <strong>{{ t("请勿分享凭据文件或 /.pkp 文件夹。能读取凭据的人可以冒用你的 PKP 身份。") }}</strong>
         <p>{{ t("每次手动备份都会新增一个 /.pkp/preferences-*.json 文件。保留旧版本，仅支持恢复最新一份。") }}</p>

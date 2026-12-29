@@ -78,7 +78,7 @@ func startIdentity(t *testing.T, f *licenseFixture, dir, endpoint, license strin
 func approveIdentity(t *testing.T, d *DriveService, key string) {
 	t.Helper()
 	s := d.byKey(key)
-	if err := d.storePersonalChoice(s, strings.Repeat("a", 64)); err != nil {
+	if err := d.commitPersonal(t.Context(), s, strings.Repeat("a", 64), personalSession{}); err != nil {
 		t.Fatal(err)
 	}
 	d.startPKP(s, false)

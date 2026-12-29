@@ -393,6 +393,8 @@ func TestShortcutDesktopFolderWithoutDetail(t *testing.T) {
 			page.Files = []drive.File{film}
 		case "ambiguous":
 			page.Files = []drive.File{shortcutVideo("ambiguous"), film}
+		case "paginated":
+			page.Files, page.NextPageToken = []drive.File{shortcutVideo("paginated")}, "more"
 		case "gone":
 			page.Files = []drive.File{}
 		case "busy":
@@ -422,7 +424,7 @@ func TestShortcutDesktopFolderWithoutDetail(t *testing.T) {
 	if child, err := d.ShortcutChild(previewTestContext(main), browser.ID(), got.Entry.ID, "film"); err != nil || child.Account != s.key || !child.Entry.Playable {
 		t.Fatalf("child: %+v %v", child, err)
 	}
-	for _, id := range []string{"gone", "ambiguous", "busy", "unavailable"} {
+	for _, id := range []string{"gone", "ambiguous", "paginated", "busy", "unavailable"} {
 		_, err := exportOne(t.Context(), d, s.key, id, dir)
 		if err == nil || (id == "busy" || id == "unavailable") && err.Error() == errShortcutCloud.Error() {
 			t.Fatalf("%s: %v", id, err)
@@ -662,6 +664,17 @@ func TestShortcutApprovalExpiresWithLogin(t *testing.T) {
 		t.Fatalf("missing original review: %+v %v", first, err)
 	}
 	client, _ := s.api()
+	signIn(t, d, SignInRequest{Login: "user@example.com", Password: "pw"})
+	if live, _ := s.api(); live != client {
+		t.Fatal("expected online sign-in to reuse the current client")
+	}
+	if _, err := d.RememberShortcut(t.Context(), path, first.Remember); err != errShortcutInvalid {
+		t.Fatalf("approval survived online sign-in: %v", err)
+	}
+	first, err = d.ResolveShortcut(t.Context(), path)
+	if err != nil || first.Remember == "" {
+		t.Fatalf("missing review after sign-in: %+v %v", first, err)
+	}
 	d.expire(s, client)
 	if got, err := d.ResolveShortcut(t.Context(), path); err != nil || got.Account != s.key || got.Entry.ID != "" || got.Confirm {
 		t.Fatalf("opening should request login for owner: %+v %v", got, err)

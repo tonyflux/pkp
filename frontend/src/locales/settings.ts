@@ -653,11 +653,11 @@ export default {
     ja: "同意すると、このドライブで以下の認証情報を作成または再利用します。PikPak 公式の認証ではなく、ライセンスや利用統計とは別の機能です。",
     ko: "동의하면 PKP가 현재 드라이브에 아래 자격 증명을 만들거나 기존 파일을 사용합니다. PikPak 공식 인증이 아니며 라이선스 및 사용 통계와 별개입니다.",
   },
-  "身份服务（默认 telemetry.pkpapp.cc）使用 /.pkp/identity.json，接收 PKP 编号和派生凭据，首次创建时另收用户与目录 ID 的组合摘要。系统凭据库可缓存凭据和 24 小时会话。": {
-    tw: "身分服務（預設 telemetry.pkpapp.cc）使用 /.pkp/identity.json，接收 PKP 編號和衍生憑證，首次建立時另收使用者與目錄 ID 的組合摘要。系統憑證庫可快取憑證和 24 小時工作階段。",
-    en: "Identity (default: telemetry.pkpapp.cc) uses /.pkp/identity.json and receives your PKP ID and derived credential, plus a digest of user and folder IDs on creation. The system credential store can cache the credential and 24-hour session.",
-    ja: "認証サービス（既定は telemetry.pkpapp.cc）は /.pkp/identity.json を使用し、PKP ID と派生認証情報、初回作成時にはユーザー ID とフォルダ ID の結合ハッシュも受信します。システムの資格情報ストアに認証情報と 24 時間のセッションを保存できます。",
-    ko: "인증 서비스(기본값: telemetry.pkpapp.cc)는 /.pkp/identity.json을 사용하며 PKP ID와 파생 자격 증명을 받습니다. 최초 생성 시 사용자 및 폴더 ID의 결합 해시도 받습니다. 시스템 자격 증명 저장소에 인증 정보와 24시간 세션을 캐시할 수 있습니다.",
+  "身份服务（{endpoint}）使用 /.pkp/identity.json，接收 PKP 编号和派生凭据，首次创建时另收用户与目录 ID 的组合摘要。系统凭据库可缓存凭据和 24 小时会话。": {
+    tw: "身分服務（{endpoint}）使用 /.pkp/identity.json，接收 PKP 編號和衍生憑證，首次建立時另收使用者與目錄 ID 的組合摘要。系統憑證庫可快取憑證和 24 小時工作階段。",
+    en: "Identity ({endpoint}) uses /.pkp/identity.json and receives your PKP ID and derived credential, plus a digest of user and folder IDs on creation. The system credential store can cache the credential and 24-hour session.",
+    ja: "認証サービス（{endpoint}）は /.pkp/identity.json を使用し、PKP ID と派生認証情報、初回作成時にはユーザー ID とフォルダ ID の結合ハッシュも受信します。システムの資格情報ストアに認証情報と 24 時間のセッションを保存できます。",
+    ko: "인증 서비스({endpoint})는 /.pkp/identity.json을 사용하며 PKP ID와 파생 자격 증명을 받습니다. 최초 생성 시 사용자 및 폴더 ID의 결합 해시도 받습니다. 시스템 자격 증명 저장소에 인증 정보와 24시간 세션을 캐시할 수 있습니다.",
   },
   "请勿分享凭据文件或 /.pkp 文件夹。能读取凭据的人可以冒用你的 PKP 身份。": {
     tw: "請勿分享憑證檔案或 /.pkp 資料夾。能讀取憑證的人可以冒用你的 PKP 身分。",

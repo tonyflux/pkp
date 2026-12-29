@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,7 +25,9 @@ import (
 func personalServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var requests atomic.Int32
-	var challenge, owner, token, latest string
+	var mu sync.Mutex
+	challenges := map[string]bool{}
+	var owner, token, latest string
 	var rejectOnce bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -37,6 +40,8 @@ func personalServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
 		if r.URL.RawQuery != "" || r.Header.Get("X-Device-Id") != "" || r.Header.Get("Cookie") != "" {
 			t.Error("unexpected metadata")
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		pointer := func() personalPointer {
 			if latest == "" {
 				return personalPointer{}
@@ -48,15 +53,18 @@ func personalServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
 			if len(body) != 0 || r.Header.Get("Authorization") != "" {
 				t.Error("challenge leaked context")
 			}
-			challenge = randomLocalID() + randomLocalID()
+			challenge := randomLocalID() + randomLocalID()
+			challenges[challenge] = true
 			writeLicenseJSON(w, map[string]string{"challenge": challenge})
 		case "POST /v1/login":
 			var proof map[string]string
-			if json.Unmarshal(body, &proof) != nil || len(proof) != 3 || proof["challenge"] != challenge || challenge == "" || r.Header.Get("Authorization") != "" {
+			if json.Unmarshal(body, &proof) != nil || len(proof) != 3 || !challenges[proof["challenge"]] || r.Header.Get("Authorization") != "" {
 				t.Error("wrong proof envelope")
 				w.WriteHeader(401)
 				return
 			}
+			challenge := proof["challenge"]
+			delete(challenges, challenge)
 			key, _ := hex.DecodeString(proof["publicKey"])
 			sig, _ := hex.DecodeString(proof["signature"])
 			if len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, []byte("pkp-personal-v1\n"+challenge), sig) || owner != "" && owner != proof["publicKey"] {
@@ -65,7 +73,6 @@ func personalServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
 				return
 			}
 			owner = proof["publicKey"]
-			challenge = ""
 			token = randomLocalID() + randomLocalID()
 			writeLicenseJSON(w, personalSession{Token: token, ExpiresAt: time.Now().Unix() + 1800, personalPointer: pointer()})
 		default:
@@ -205,6 +212,184 @@ func TestPersonalJointConsent(t *testing.T) {
 	}
 }
 
+func TestPersonalConcurrentFirstDevices(t *testing.T) {
+	f, _ := newLicenseFixture(t)
+	prefs, _ := personalServer(t)
+	endpoint := identityServer(t, nil)
+	// Both devices have observed a missing login.json before either publishes.
+	var uploads atomic.Int32
+	ready := make(chan struct{})
+	f.api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/bucket/") {
+			if uploads.Add(1) == 2 {
+				close(ready)
+			}
+			select {
+			case <-ready:
+			case <-r.Context().Done():
+				return
+			case <-time.After(3 * time.Second):
+				t.Error("second device never started")
+				return
+			}
+		}
+		f.serveDrive(w, r)
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	devices := []*DriveService{startIdentity(t, f, t.TempDir(), endpoint, ""), startIdentity(t, f, t.TempDir(), endpoint, "")}
+	done := make(chan error, 2)
+	for _, d := range devices {
+		d.opts.PersonalAPIURL = prefs.URL
+		id := signIn(t, d, SignInRequest{Login: "a@example.com", Password: "pw-a"}).Account.ID
+		go func() { _, err := d.SetPersonalLogin(ctx, id, true); done <- err }()
+	}
+	for range devices {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := devices[0], devices[1]
+	key := a.Status().AccountID
+	first, second := identityState(t, a, key, "ready"), identityState(t, b, key, "ready")
+	pin := a.byKey(key).record().PersonalLogin
+	if first.PKPID == "" || first.PKPID != second.PKPID || pin == "" || pin != b.byKey(key).record().PersonalLogin {
+		t.Fatal("devices did not converge on both credentials")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.files["user-a"]) != 3 || f.trashCalls != 1 {
+		t.Fatal("expected only the competing temporary upload to be removed")
+	}
+}
+
+func TestPersonalFailedOptOutAndExpiry(t *testing.T) {
+	f, _ := newLicenseFixture(t)
+	prefs, calls := personalServer(t)
+	d := startIdentity(t, f, t.TempDir(), identityServer(t, nil), "")
+	d.opts.PersonalAPIURL = prefs.URL
+	key := signIn(t, d, SignInRequest{Login: "a@example.com", Password: "pw-a"}).Account.ID
+	ctx := t.Context()
+	if _, err := d.SetPersonalLogin(ctx, key, true); err != nil {
+		t.Fatal(err)
+	}
+	identityState(t, d, key, "ready")
+	s := d.byKey(key)
+	s.mu.Lock()
+	s.personal.ExpiresAt = time.Now().Unix() - 1
+	s.mu.Unlock()
+	if st, err := d.PersonalState(ctx, key); err != nil || st.SignedIn || st.Choice != "on" || st.ExpiresAt != 0 {
+		t.Fatalf("expired session: %+v %v", st, err)
+	}
+	blocked := d.accountsPath() + ".tmp"
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SetPersonalLogin(ctx, key, false); !errors.Is(err, errPersonalDisable) {
+		t.Fatalf("missing persistence warning: %v", err)
+	}
+	s.pkpWG.Wait()
+	before := calls.Load()
+	d.startPKP(s, false)
+	if st, err := d.PersonalState(ctx, key); err != nil || st.Choice != "off" || st.DisableWarning == "" || st.SignedIn || s.view(false).PKPState != "" {
+		t.Fatalf("local refusal lost: %+v %v", st, err)
+	}
+	if _, err := d.ResumePersonalLogin(ctx, key); !errors.Is(err, errPersonalOff) || calls.Load() != before {
+		t.Fatal("failed save resumed login")
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := d.SetPersonalLogin(ctx, key, false); err != nil || st.DisableWarning != "" {
+		t.Fatalf("retry: %+v, %v", st, err)
+	}
+	if d.loadAccounts().Accounts[0].PersonalLogin != "off" {
+		t.Fatal("retry did not persist the refusal")
+	}
+}
+
+func TestPersonalWarningFollowsAccountUntilSnapshotSaved(t *testing.T) {
+	f, _ := newLicenseFixture(t)
+	server, _ := personalServer(t)
+	d, a := personalDevice(t, f, server, t.TempDir())
+	ctx := t.Context()
+	if _, err := d.SetPersonalLogin(ctx, a, true); err != nil {
+		t.Fatal(err)
+	}
+	b := signIn(t, d, SignInRequest{Login: "b@example.com", Password: "pw-b"}).Account.ID
+	switchTo := func(id string) PersonalStatus {
+		t.Helper()
+		if _, err := d.SwitchAccount(id); err != nil {
+			t.Fatal(err)
+		}
+		st, err := d.PersonalState(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	switchTo(a)
+	blocked := d.accountsPath() + ".tmp"
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SetPersonalLogin(ctx, a, false); !errors.Is(err, errPersonalDisable) {
+		t.Fatal(err)
+	}
+	if switchTo(b).DisableWarning != "" || switchTo(a).DisableWarning == "" {
+		t.Fatal("unsaved choice did not follow its owner")
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RenameAccount(a, "Alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := d.PersonalState(ctx, a); err != nil || st.DisableWarning != "" || d.loadAccounts().Accounts[0].PersonalLogin != "off" {
+		t.Fatalf("completed snapshot did not persist refusal: %+v %v", st, err)
+	}
+}
+
+func TestPersonalLiveReauthenticationResetsSession(t *testing.T) {
+	f, _ := newLicenseFixture(t)
+	server, requests := personalServer(t)
+	d, id := personalDevice(t, f, server, t.TempDir())
+	ctx := t.Context()
+	if _, err := d.SetPersonalLogin(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	before := d.Status()
+	res := signIn(t, d, SignInRequest{Login: "a@example.com", Password: "pw-a"})
+	if res.Status.AccountID != id || res.Status.SessionGeneration == before.SessionGeneration {
+		t.Fatal("online reauthentication did not invalidate the first session")
+	}
+	if st, err := d.PersonalState(ctx, id); err != nil || st.SignedIn || st.Choice != "on" {
+		t.Fatalf("stale session or lost choice: %+v %v", st, err)
+	}
+	calls := requests.Load()
+	if st, err := d.ResumePersonalLogin(ctx, id); err != nil || !st.SignedIn || requests.Load() != calls+2 {
+		t.Fatalf("preference renewal: %+v %v", st, err)
+	}
+}
+
+func TestPersonalCancelledCommitDoesNotGrantOnRestart(t *testing.T) {
+	f, _ := newLicenseFixture(t)
+	server, _ := personalServer(t)
+	d, key := personalDevice(t, f, server, t.TempDir())
+	s := d.byKey(key)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := d.commitPersonal(ctx, s, strings.Repeat("a", 64), personalSession{}); !errors.Is(err, errLicenseIdentity) {
+		t.Fatal(err)
+	}
+	if d.loadAccounts().Accounts[0].PersonalLogin != "" || s.record().PersonalLogin != "" {
+		t.Fatal("cancelled grant was committed")
+	}
+	if _, err := os.Stat(d.accountsPath() + ".tmp"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("cancelled grant left a candidate snapshot")
+	}
+}
+
 func TestPersonalLegacyApprovalDoesNotAuthorizeIdentity(t *testing.T) {
 	ctx := t.Context()
 	f, _ := newLicenseFixture(t)
@@ -228,6 +413,39 @@ func TestPersonalLegacyApprovalDoesNotAuthorizeIdentity(t *testing.T) {
 	}
 	if st, err := d.SetPersonalLogin(ctx, a, true); err != nil || !st.SignedIn || identityState(t, d, a, "ready").PKPID == "" || len(f.files["user-a"]) != 3 {
 		t.Fatalf("upgrade did not preserve the pinned preference credential: %+v %v", st, err)
+	}
+}
+
+func TestPersonalChangedIssuerRequiresFreshApproval(t *testing.T) {
+	f, _ := newLicenseFixture(t)
+	prefs, requests := personalServer(t)
+	dir := t.TempDir()
+	first := startIdentity(t, f, dir, identityServer(t, nil), "")
+	first.opts.PersonalAPIURL = prefs.URL
+	id := signIn(t, first, SignInRequest{Login: "a@example.com", Password: "pw-a"}).Account.ID
+	if _, err := first.SetPersonalLogin(t.Context(), id, true); err != nil {
+		t.Fatal(err)
+	}
+	original := identityState(t, first, id, "ready").PKPID
+	if err := first.ServiceShutdown(); err != nil {
+		t.Fatal(err)
+	}
+	before, reads := requests.Load(), f.cloudRequests()
+	var logins atomic.Int32
+	endpoint := identityServer(t, func(w http.ResponseWriter, r *http.Request, login identityLogin) {
+		logins.Add(1)
+		writeLicenseJSON(w, pkpSession{ID: login.ID, Token: strings.Repeat("b", 64), ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	})
+	d := startIdentity(t, f, dir, endpoint, "")
+	d.opts.PersonalAPIURL = prefs.URL
+	if _, err := d.ResumePersonalLogin(t.Context(), id); !errors.Is(err, errPersonalOff) || logins.Load() != 0 || requests.Load() != before || f.cloudRequests() != reads {
+		t.Fatal("changed receiver reused previous consent")
+	}
+	if _, err := d.SetPersonalLogin(t.Context(), id, true); err != nil {
+		t.Fatal(err)
+	}
+	if identityState(t, d, id, "ready").PKPID != original || logins.Load() != 1 || d.byKey(id).record().IdentityIssuer != endpoint+"/v1/identity" {
+		t.Fatal("new approval did not bind the actual receiver or preserve existing credentials")
 	}
 }
 
@@ -369,12 +587,12 @@ func TestPersonalWrongOwnerAndMissingCredential(t *testing.T) {
 	f, _ := newLicenseFixture(t)
 	server, calls := personalServer(t)
 	d, a := personalDevice(t, f, server, t.TempDir())
-	f.seedCloudLicense("user-a", f.signDoc("user-a", "roam", f.now, f.now.Add(time.Hour), nil))
+	licenseID := f.seedCloudLicense("user-a", f.signDoc("user-a", "roam", f.now, f.now.Add(time.Hour), nil))
 	f.files["user-a"]["legacy"] = drive.File{ID: "legacy", Name: "account.json", Kind: drive.KindFile, ParentID: "folder", UserID: "user-a"}
 	if _, err := d.SetPersonalLogin(ctx, a, true); err != nil {
 		t.Fatal(err)
 	}
-	if f.files["user-a"]["legacy"].Name != "account.json" || f.files["user-a"]["lic-file"].Name != "license.json" || f.trashCalls != 0 {
+	if f.files["user-a"]["legacy"].Name != "account.json" || f.files["user-a"][licenseID].Name != "license.json" || f.trashCalls != 0 {
 		t.Fatal("login disturbed other files")
 	}
 	b := signIn(t, d, SignInRequest{Login: "b@example.com", Password: "pw-b"}).Account.ID
@@ -468,6 +686,11 @@ func TestPersonalNoLateConsent(t *testing.T) {
 			go func() { _, err := d.SetPersonalLogin(ctx, a, true); done <- err }()
 			select {
 			case <-started:
+				s := d.byKey(a)
+				if !s.cloudMu.TryLock() {
+					t.Fatal("slow challenge blocked other drive operations")
+				}
+				s.cloudMu.Unlock()
 			case err := <-done:
 				t.Fatalf("early finish %v", err)
 			case <-time.After(3 * time.Second):

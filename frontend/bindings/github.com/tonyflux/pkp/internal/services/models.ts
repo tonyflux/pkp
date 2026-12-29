@@ -1093,7 +1093,8 @@ export interface DriveStatus {
      */
     "needsPassword": boolean;
     "licenseConfigured"?: boolean;
-    "identityConfigured"?: boolean;
+    "identityEndpoint"?: string;
+    "sessionGeneration"?: number;
 }
 
 /**
@@ -2487,7 +2488,9 @@ export interface PersonalStatus {
     "accountId": string;
     "choice": string;
     "signedIn": boolean;
+    "expiresAt"?: number;
     "backedUpAt": string;
+    "disableWarning"?: string;
 }
 
 /**

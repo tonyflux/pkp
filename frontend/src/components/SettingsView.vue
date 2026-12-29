@@ -1109,12 +1109,15 @@ onBeforeUnmount(() => {
                   <button v-else class="pill" :disabled="personalBusy" @click="personalAction('resume')">{{ t("重试") }}</button>
                   <button class="pill" :disabled="personalBusy" @click="personalAction('logout')">{{ t("停用免密登录") }}</button>
                 </template>
-                <button v-else-if="personal.status" class="pill" :disabled="personalBusy" @click="openPersonal('login')">{{ t("登录 PKP") }}</button>
+                <template v-else-if="personal.status">
+                  <button v-if="personal.status.disableWarning" class="pill" :disabled="personalBusy" @click="personalAction('logout')">{{ t("重试") }}</button>
+                  <button class="pill" :disabled="personalBusy" @click="openPersonal('login')">{{ t("登录 PKP") }}</button>
+                </template>
                 <button v-else-if="personal.error" class="pill" :disabled="personalBusy" @click="personalAction('read')">{{ t("重试") }}</button>
               </div>
-              <div v-if="personal.status?.signedIn || personal.error" class="cloud-config">
+              <div v-if="personal.status?.signedIn || personal.status?.disableWarning || personal.error" class="cloud-config">
                 <p v-if="personal.status?.signedIn">{{ t("每次手动备份都会新增一个 /.pkp/preferences-*.json 文件。保留旧版本，仅支持恢复最新一份。") }}</p>
-                <p v-if="personal.error" role="alert">{{ personal.error }}</p>
+                <p v-if="personal.error || personal.status?.disableWarning" role="alert">{{ personal.error || personal.status?.disableWarning }}</p>
                 <p v-if="personal.error && personal.status?.choice === 'on' && !personal.status.signedIn">{{ t("若登录凭据已丢失，请先停用，再手动启用以创建新身份。") }}</p>
               </div>
             </section>

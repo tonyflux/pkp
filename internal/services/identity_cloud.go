@@ -88,7 +88,7 @@ func (op *cloudOp) createIdentity(ctx context.Context, base, folder string) (*dr
 	if err != nil {
 		return nil, identityLogin{}, err
 	}
-	if err := op.live(ctx); err != nil {
+	if err := op.checkFolder(ctx, folder); err != nil {
 		return nil, identityLogin{}, err
 	}
 	// PikPak rejects a duplicate rename. Read back even on error: the

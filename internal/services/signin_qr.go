@@ -296,6 +296,7 @@ func (d *DriveService) commitQRSignIn(existing *accountSession, trial *drive.Tok
 			}
 			return credentialErr
 		}
+		d.unsavedOptOuts = nil // the proposed snapshot can no longer be rolled back
 		// Publish only sign-in-owned fields; profile/consent edits can occur
 		// while persistence runs and will save again after accountsMu is released.
 		d.mu.Lock()

@@ -453,6 +453,49 @@ func TestShortcutReauthKeepsBrowserAccount(t *testing.T) {
 	}
 }
 
+func TestQRSignInRetainsUnsavedOptOutUntilCommit(t *testing.T) {
+	api := newQRAccountsAPI(t)
+	svc := startAccounts(t, t.TempDir(), api.accountsAPI, &memoryVault{})
+	login := signIn(t, svc, SignInRequest{Login: api.login, Password: "unused-password"})
+	id := login.Account.ID
+	tmp := svc.accountsPath() + ".tmp"
+	if err := os.Mkdir(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetPersonalLogin(t.Context(), id, false); !errors.Is(err, errPersonalDisable) {
+		t.Fatal(err)
+	}
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	credentials := svc.credentialsPath(id)
+	if err := os.Rename(credentials, credentials+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(credentials, 0700); err != nil {
+		t.Fatal(err)
+	}
+	qr := beginQR(t, svc, QRSignInRequest{Account: id})
+	pollQR(t, svc, qr.ID, "error")
+	if st, err := svc.PersonalState(t.Context(), id); err != nil || st.DisableWarning == "" || st.Choice != "off" {
+		t.Fatalf("rolled back QR write lost pending refusal: %+v %v", st, err)
+	}
+	if err := os.Remove(credentials); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(credentials+".old", credentials); err != nil {
+		t.Fatal(err)
+	}
+	qr = beginQR(t, svc, QRSignInRequest{Account: id})
+	res := pollQR(t, svc, qr.ID, "complete").Result
+	if res == nil || res.Status.SessionGeneration == login.Status.SessionGeneration {
+		t.Fatal("QR reauthentication reused the previous UI session")
+	}
+	if st, err := svc.PersonalState(t.Context(), id); err != nil || st.DisableWarning != "" || svc.loadAccounts().Accounts[0].PersonalLogin != "off" {
+		t.Fatalf("successful QR snapshot did not persist refusal: %+v %v", st, err)
+	}
+}
+
 func TestQRExistingAccountPersistenceFailureKeepsSession(t *testing.T) {
 	for _, mode := range []string{"android-to-web", "web-reauth", "duplicate-live", "parked"} {
 		for _, failure := range []string{"accounts", "credentials"} {

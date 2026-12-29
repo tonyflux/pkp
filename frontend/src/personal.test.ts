@@ -21,7 +21,7 @@ import { applyLanguage, LOCALES } from "./i18n";
 const blocked = ref(false);
 let app: App;
 const status = (accountId = "a", choice = "ask", signedIn = false): Services.PersonalStatus => ({ accountId, choice, signedIn, backedUpAt: "" });
-const driveStatus = (accountId: string) => ({ accountId, configured: true, needsPassword: false, identityConfigured: true }) as Services.DriveStatus;
+const driveStatus = (accountId: string) => ({ accountId, configured: true, needsPassword: false, identityEndpoint: "https://issuer.example.test/edge/v1/identity" }) as Services.DriveStatus;
 async function settle() {
   for (let i = 0; i < 12; i++) await Promise.resolve();
   await nextTick();
@@ -115,7 +115,7 @@ describe("PKP opt-in", () => {
     for (const { value } of LOCALES) {
       applyLanguage(value, value);
       await nextTick();
-      for (const token of ["/.pkp/identity.json", "telemetry.pkpapp.cc", "24", "/.pkp/login.json", "Cloudflare", "personal.pkpapp.cc", "IP", "30", "/.pkp/preferences-*.json"]) expect(sheet()?.textContent).toContain(token);
+      for (const token of ["/.pkp/identity.json", "https://issuer.example.test/edge/v1/identity", "24", "/.pkp/login.json", "Cloudflare", "personal.pkpapp.cc", "IP", "30", "/.pkp/preferences-*.json"]) expect(sheet()?.textContent).toContain(token);
       expect(sheet()?.textContent).not.toContain("auser@example.test");
     }
     expect(api.SetPersonalLogin).not.toHaveBeenCalled();
@@ -237,6 +237,82 @@ describe("manual preference backup", () => {
     api.PersonalState.mockImplementation(async (id: string) => status(id, "on", true));
     ui.route = "settings";
   });
+  it("stops locally after a failed opt-out write and allows a save retry without login", async () => {
+    await mount();
+    api.SetPersonalLogin.mockRejectedValueOnce(new Error("未能保存"));
+    api.PersonalState.mockResolvedValueOnce({ ...status("a", "off"), disableWarning: "未能保存" });
+    button("停用免密登录").click();
+    await settle();
+    expect(settings().textContent).toContain("未能保存");
+    expect(settings().textContent).toContain("未登录");
+    button("重试").click();
+    await settle();
+    expect(api.SetPersonalLogin).toHaveBeenLastCalledWith("a", false);
+    expect(settings().textContent).not.toContain("未能保存");
+    expect(ui.message).toBe("已停用 PKP 免密登录");
+    expect(api.ResumePersonalLogin).not.toHaveBeenCalled();
+  });
+
+  it("recovers the unsaved refusal after locking mid-logout, without attributing it to another account", async () => {
+    await mount();
+    const late = deferred<Services.PersonalStatus>();
+    api.SetPersonalLogin.mockReturnValueOnce(late.promise);
+    api.PersonalState.mockImplementation(async (id: string) => id === "a" ? { ...status(id, "off"), disableWarning: "停用未保存" } : status(id, "off"));
+    button("停用免密登录").click();
+    appLock.state!.locked = true;
+    late.resolve(status("a", "off"));
+    await settle();
+    appLock.state!.locked = false;
+    await settle();
+    expect(settings().textContent).toContain("停用未保存");
+    drive.status = driveStatus("b");
+    await settle();
+    expect(settings().textContent).not.toContain("重试");
+    drive.status = driveStatus("a");
+    await settle();
+    button("重试").click();
+    await settle();
+    expect(settings().textContent).not.toContain("停用未保存");
+    expect(api.SetPersonalLogin).toHaveBeenLastCalledWith("a", false);
+    expect(api.ResumePersonalLogin).not.toHaveBeenCalled();
+  });
+
+  it("refreshes preferences once on live reauthentication, not each profile refresh", async () => {
+    await mount();
+    const late = deferred<Services.PersonalPreferences>();
+    api.RestorePreferences.mockReturnValueOnce(late.promise);
+    button("恢复最新备份").click();
+    await nextTick();
+    button("恢复并覆盖").click();
+    api.PersonalState.mockResolvedValueOnce(status("a", "on"));
+    api.ResumePersonalLogin.mockResolvedValueOnce({ ...status("a", "on", true), backedUpAt: "2026-12-28T09:00:00Z" });
+    drive.status = { ...driveStatus("a"), sessionGeneration: 2 };
+    late.resolve({ theme: "dark", layout: "grid" });
+    await settle();
+    drive.status = { ...driveStatus("a"), sessionGeneration: 2, tokenExpiry: "2026-12-30T10:00:00Z" };
+    await settle();
+    expect(api.ResumePersonalLogin).toHaveBeenCalledExactlyOnceWith("a");
+    expect(api.PersonalState).toHaveBeenCalledTimes(2);
+    expect(settings().textContent).toContain("上次备份");
+    expect(ui.themeMode).toBe("system");
+  });
+
+  it("expires the displayed session and dismisses pending restore without polling", async () => {
+    vi.useFakeTimers();
+    try {
+      api.PersonalState.mockResolvedValueOnce({ ...status("a", "on", true), expiresAt: Math.floor(Date.now() / 1000) + 2 });
+      await mount();
+      button("恢复最新备份").click();
+      await settle();
+      expect(sheet()).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(sheet()).toBeNull();
+      expect(settings().textContent).toContain("未登录");
+      expect(api.PersonalState).toHaveBeenCalledOnce();
+      expect(api.ResumePersonalLogin).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("backs up only the unresolved theme mode and file layout, once per click", async () => {
     api.BackupPreferences.mockResolvedValue({ ...status("a", "on", true), backedUpAt: "2026-12-01T10:00:00Z" });
     await mount();

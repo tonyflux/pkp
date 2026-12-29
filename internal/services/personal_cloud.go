@@ -7,11 +7,14 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 
 	"github.com/tonyflux/pkp/internal/drive"
 )
 
 const personalLoginFile = "login.json"
+
+var errPersonalExists = errors.New("PKP file already published")
 
 type personalCredential struct {
 	Version   int    `json:"version"`
@@ -76,21 +79,25 @@ func (p *personalOp) loadIdentity(ctx context.Context, initialize bool) error {
 
 func (p *personalOp) saveIdentity(ctx context.Context) error {
 	if p.folder == "" {
-		folder, err := p.rootFolder(ctx, true)
+		folder, err := p.ensureRootFolder(ctx)
 		if err != nil {
 			return err
 		}
 		p.folder = folder
 	}
-	return p.publish(ctx, personalLoginFile, p.credential)
+	err := p.publish(ctx, personalLoginFile, p.credential)
+	if errors.Is(err, errPersonalExists) {
+		// A concurrent first device won. Only sign with its validated key.
+		return p.loadIdentity(ctx, false)
+	}
+	return err
 }
 
 // Never replace a user file. The uploaded bytes are checked before the
 // rename, and only the same staged file can win publication under this name.
 func (p *personalOp) publish(ctx context.Context, name string, data []byte) error {
-	if err := p.checkFolder(ctx); err != nil {
-		return err
-	}
+	p.s.cloudMu.Lock()
+	defer p.s.cloudMu.Unlock()
 	if err := p.cleanStage(ctx); err != nil {
 		return err
 	}
@@ -104,12 +111,9 @@ func (p *personalOp) publish(ctx context.Context, name string, data []byte) erro
 		return err
 	}
 	if existing != nil {
-		return errPersonalDrive
+		return errPersonalExists
 	}
-	if err := p.checkFolder(ctx); err != nil {
-		return err
-	}
-	if err := p.live(ctx); err != nil {
+	if err := p.checkFolder(ctx, p.folder); err != nil {
 		return err
 	}
 	_, renameErr := p.client.Rename(ctx, id, name)
@@ -121,26 +125,14 @@ func (p *personalOp) publish(ctx context.Context, name string, data []byte) erro
 	if err != nil {
 		return err
 	}
-	if published == nil || published.ID != id || published.Kind != drive.KindFile || published.Phase != drive.PhaseComplete {
+	if published == nil || published.Kind != drive.KindFile || published.Phase != drive.PhaseComplete {
 		return errPersonalDrive
+	}
+	if published.ID != id {
+		return errPersonalExists
 	}
 	p.forgetStage()
 	return p.live(ctx)
-}
-
-// Check by id around a slow upload, without listing the whole drive root again.
-func (p *personalOp) checkFolder(ctx context.Context) error {
-	if err := p.live(ctx); err != nil {
-		return err
-	}
-	root, err := p.client.GetFile(ctx, p.folder, drive.GetFileParams{})
-	if err != nil {
-		return err
-	}
-	if p.validate(root, "", ".pkp") != nil || root.ID != p.folder || root.Kind != drive.KindFolder {
-		return errPersonalDrive
-	}
-	return nil
 }
 
 type personalBackup struct {

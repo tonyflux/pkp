@@ -176,16 +176,10 @@ func (d *DriveService) liveShortcut(ctx context.Context, a lanAccount, id, root 
 		if !drive.ValidShareID(nodeID) || cloud.current(a) != nil || d.shortcutLocked() {
 			return nil, errShortcutCloud
 		}
-		page, err := a.client.ListFiles(ctx, drive.ListFilesParams{
-			ParentID: drive.WholeTree, Filters: drive.OnlyLive().Eq("id", nodeID), Limit: 1,
-		})
+		node, err := exactCloudEntry(ctx, a.client, a.user, nodeID, "")
 		if err != nil {
 			return nil, d.classify(s, a.client, err)
 		}
-		if len(page.Files) != 1 || page.Files[0].ID != nodeID || !liveCloudEntry(&page.Files[0], a.user) {
-			return nil, errShortcutCloud
-		}
-		node := &page.Files[0]
 		if parents != nil && node.IsFolder() && len(parents) < 4096 {
 			parents[key] = shortcutProof{node.ParentID, time.Now().Add(10 * time.Second)}
 		}
@@ -410,11 +404,13 @@ func (d *DriveService) resolveShortcut(ctx context.Context, path, approval strin
 	if err != nil {
 		return ShortcutTarget{}, err
 	}
-	a := shortcutAccount(s)
+	s.mu.RLock()
+	a := lanAccount{s, s.client, s.rec.UserID}
+	generation := s.cloudGeneration
+	s.mu.RUnlock()
 	if a.user != record.Owner {
 		return ShortcutTarget{}, errShortcutInvalid
 	}
-	epoch := s.sessionEpoch.Load()
 	entry, err := d.liveShortcut(ctx, a, record.ID, "", nil)
 	if err == errShortcutLogin {
 		return ShortcutTarget{Account: s.key}, nil
@@ -435,7 +431,7 @@ func (d *DriveService) resolveShortcut(ctx context.Context, path, approval strin
 	if target.Confirm && origin != "" && (record.Origin == "" || identity.legacyDevice(record.Origin)) {
 		// Consent is specific to this session, registration, file and live target.
 		target.Remember = shortcutLocation(strings.Join([]string{record.Key, record.Location, record.Origin, origin, path,
-			record.Account, record.Owner, record.Kind, entry.ID, entry.Name, strconv.FormatUint(epoch, 10)}, "\x00"))
+			record.Account, record.Owner, record.Kind, entry.ID, entry.Name, strconv.FormatUint(generation, 10)}, "\x00"))
 	}
 	if approval != "" && approval != target.Remember {
 		return ShortcutTarget{}, errShortcutInvalid
@@ -444,7 +440,7 @@ func (d *DriveService) resolveShortcut(ctx context.Context, path, approval strin
 		return target, nil
 	}
 	if origin != "" && origin != record.Origin {
-		err := d.upgradeShortcut(ctx, a, record, path, origin)
+		err := d.upgradeShortcut(ctx, a, record, path, origin, generation)
 		if err == errShortcutLogin {
 			return ShortcutTarget{Account: s.key}, nil
 		}
@@ -458,7 +454,7 @@ func (d *DriveService) resolveShortcut(ctx context.Context, path, approval strin
 	return target, nil
 }
 
-func (d *DriveService) upgradeShortcut(ctx context.Context, a lanAccount, record shortcutRecord, path, origin string) (err error) {
+func (d *DriveService) upgradeShortcut(ctx context.Context, a lanAccount, record shortcutRecord, path, origin string, generation uint64) (err error) {
 	s := a.session
 	s.shortcutMu.Lock()
 	defer s.shortcutMu.Unlock()
@@ -493,10 +489,12 @@ func (d *DriveService) upgradeShortcut(ctx context.Context, a lanAccount, record
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if live := shortcutAccount(s); live != a {
-		if live.user == a.user && live.client == nil {
-			return errShortcutLogin
-		}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.rec.UserID == a.user && s.client == nil {
+		return errShortcutLogin
+	}
+	if s.client != a.client || s.rec.UserID != a.user || s.cloudGeneration != generation {
 		return errShortcutInvalid
 	}
 	if writeErr != nil || root.Rename(tmp, record.Key) != nil {

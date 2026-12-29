@@ -124,8 +124,8 @@ type accountRecord struct {
 	AIContentConsent bool `json:"aiContentConsent,omitempty"`
 	// Empty asks once, "off" declines, otherwise the public key pinned on consent.
 	PersonalLogin string `json:"personalLogin,omitempty"`
-	// A previous preference-only opt-in does not authorize another service.
-	IdentityConsent bool `json:"identityConsent,omitempty"`
+	// A legacy boolean or a different receiver cannot authorize this issuer.
+	IdentityIssuer string `json:"identityIssuer,omitempty"`
 }
 
 type accountsFile struct {
@@ -619,7 +619,16 @@ func (d *DriveService) saveAccounts() error {
 	}
 	d.accountsMu.Lock()
 	defer d.accountsMu.Unlock()
-	return d.writeAccounts(d.accountsSnapshot())
+	return d.saveAccountsLocked()
+}
+
+// Every successful full snapshot also persists earlier failed opt-outs.
+func (d *DriveService) saveAccountsLocked() error {
+	if err := d.writeAccounts(d.accountsSnapshot()); err != nil {
+		return err
+	}
+	d.unsavedOptOuts = nil
+	return nil
 }
 
 // Called under accountsMu. Consent changes persist the proposed snapshot
@@ -647,14 +656,18 @@ func (d *DriveService) writeAccounts(file accountsFile) error {
 }
 
 func (d *DriveService) replaceAccounts(data []byte) error {
+	if err := d.stageAccounts(data); err != nil {
+		return err
+	}
+	return os.Rename(d.accountsPath()+".tmp", d.accountsPath())
+}
+
+// Called under accountsMu. Consent can still be cancelled while writing.
+func (d *DriveService) stageAccounts(data []byte) error {
 	if err := os.MkdirAll(d.configDir, 0o700); err != nil {
 		return err
 	}
-	tmp := d.accountsPath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, d.accountsPath())
+	return os.WriteFile(d.accountsPath()+".tmp", data, 0o600)
 }
 
 func readAccounts(path string) (accountsFile, bool, error) {

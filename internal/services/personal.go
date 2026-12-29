@@ -3,8 +3,10 @@ package services
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/tonyflux/pkp/internal/drive"
@@ -12,19 +14,22 @@ import (
 )
 
 var (
-	errPersonalOff    = i18n.New("请先在账号管理中登录 PKP")
-	errPersonalSave   = i18n.New("无法保存 PKP 登录选择，请检查本机存储权限")
-	errPersonalDrive  = i18n.New("无法确认云盘中的 PKP 数据，请检查 /.pkp 后重试")
-	errPersonalKey    = i18n.New("PKP 登录凭据缺失或不匹配，请检查 /.pkp/login.json。要重新设置，请先退出 PKP")
-	errPersonalBackup = i18n.New("没有可用的界面偏好备份，请先备份或检查 /.pkp")
+	errPersonalOff     = i18n.New("请先在账号管理中登录 PKP")
+	errPersonalSave    = i18n.New("无法保存 PKP 登录选择，请检查本机存储权限")
+	errPersonalDisable = i18n.New("本次运行已停用 PKP 自动登录，但未能保存。重启后可能恢复，请检查本机存储权限后重试。")
+	errPersonalDrive   = i18n.New("无法确认云盘中的 PKP 数据，请检查 /.pkp 后重试")
+	errPersonalKey     = i18n.New("PKP 登录凭据缺失或不匹配，请检查 /.pkp/login.json。要重新设置，请先退出 PKP")
+	errPersonalBackup  = i18n.New("没有可用的界面偏好备份，请先备份或检查 /.pkp")
 )
 
 // PersonalStatus contains no PikPak credentials, login keys or bearer tokens.
 type PersonalStatus struct {
-	AccountID  string `json:"accountId"`
-	Choice     string `json:"choice"`
-	SignedIn   bool   `json:"signedIn"`
-	BackedUpAt string `json:"backedUpAt"`
+	AccountID      string `json:"accountId"`
+	Choice         string `json:"choice"`
+	SignedIn       bool   `json:"signedIn"`
+	ExpiresAt      int64  `json:"expiresAt,omitempty"`
+	BackedUpAt     string `json:"backedUpAt"`
+	DisableWarning string `json:"disableWarning,omitempty"`
 }
 
 // PersonalPreferences is an allowlist, not a snapshot of local settings.
@@ -43,7 +48,7 @@ func (d *DriveService) loginChoice(rec accountRecord) string {
 		return "ask"
 	case !personalHex(rec.PersonalLogin, ed25519.PublicKeySize):
 		return "off"
-	case d.opts.IdentityAPIURL != "" && !rec.IdentityConsent:
+	case d.identityAPI != "" && rec.IdentityIssuer != d.identityAPI:
 		return "ask"
 	default:
 		return "on"
@@ -51,11 +56,19 @@ func (d *DriveService) loginChoice(rec accountRecord) string {
 }
 
 func (d *DriveService) personalStatus(s *accountSession) PersonalStatus {
+	d.accountsMu.Lock()
+	defer d.accountsMu.Unlock()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	st := PersonalStatus{AccountID: s.key, Choice: d.loginChoice(s.rec)}
+	if st.Choice == "off" && d.unsavedOptOuts[s.key] {
+		st.DisableWarning = errPersonalDisable.Error()
+	}
 	if st.Choice == "on" {
-		st.SignedIn = s.personal.Token != "" && s.client != nil && !s.needsPassword
+		st.SignedIn = s.personal.Token != "" && s.personal.ExpiresAt > time.Now().Unix() && s.client != nil && !s.needsPassword
+		if st.SignedIn {
+			st.ExpiresAt = s.personal.ExpiresAt
+		}
 		st.BackedUpAt = s.personal.BackedUpAt
 	}
 	return st
@@ -134,21 +147,32 @@ func (d *DriveService) SetPersonalLogin(ctx context.Context, account string, ena
 		d.signInCommitMu.Unlock()
 		return PersonalStatus{}, errLicenseIdentity
 	}
+	d.accountsMu.Lock()
 	s.mu.Lock()
 	token, user := s.personal.Token, s.rec.UserID
-	forget, recoverLicense := s.rec.IdentityConsent, s.licensePending
+	forget, recoverLicense := personalHex(s.rec.PersonalLogin, ed25519.PublicKeySize), s.licensePending
+	// Refusal takes effect even on a read-only disk. Later snapshots must
+	// never resurrect the old choice during this process.
+	s.rec.PersonalLogin, s.rec.IdentityIssuer = "off", ""
 	s.resetPersonalLocked()
 	s.stopIdentityLocked()
 	s.licensePending = false
 	s.mu.Unlock()
-	err = d.storePersonalChoice(s, "off")
+	if d.configErr != nil || d.saveAccountsLocked() != nil {
+		if d.unsavedOptOuts == nil {
+			d.unsavedOptOuts = make(map[string]bool)
+		}
+		d.unsavedOptOuts[s.key] = true
+		err = errPersonalDisable
+	}
+	d.accountsMu.Unlock()
 	if forget {
 		// Serialize with a final vault write, never with an entire network request.
 		s.pkpVault.Lock()
 		d.forgetIdentity(s.key, user)
 		s.pkpVault.Unlock()
 	}
-	if recoverLicense && err == nil {
+	if recoverLicense {
 		d.startPKP(s, true)
 	}
 	d.signInCommitMu.Unlock()
@@ -163,34 +187,45 @@ func (d *DriveService) SetPersonalLogin(ctx context.Context, account string, ena
 	return d.personalStatus(s), err
 }
 
-// storePersonalChoice is called under signInCommitMu, with no network I/O.
-func (d *DriveService) storePersonalChoice(s *accountSession, choice string) error {
-	if d.configErr != nil {
-		return errPersonalSave
-	}
-	d.accountsMu.Lock()
-	defer d.accountsMu.Unlock()
-	file := d.accountsSnapshot()
-	for i, rec := range file.Accounts {
-		if rec.Key != s.key {
-			continue
+// signInCommitMu pins the current account. Keep the slow write cancellable;
+// only the atomic rename and session publication share the cancellation fence.
+func (d *DriveService) commitPersonal(ctx context.Context, s *accountSession, key string, session personalSession) error {
+	var tmp string
+	if key != "" {
+		d.accountsMu.Lock()
+		defer d.accountsMu.Unlock()
+		file := d.accountsSnapshot()
+		for i := range file.Accounts {
+			rec := &file.Accounts[i]
+			if rec.Key == s.key {
+				rec.PersonalLogin, rec.IdentityIssuer = key, d.identityAPI
+				break
+			}
 		}
-		identity := choice != "off" && d.opts.IdentityAPIURL != ""
-		if rec.PersonalLogin == choice && rec.IdentityConsent == identity {
-			return nil
-		}
-		file.Accounts[i].PersonalLogin = choice
-		file.Accounts[i].IdentityConsent = identity
-		if err := d.writeAccounts(file); err != nil {
+		data, err := json.MarshalIndent(file, "", "  ")
+		if err != nil || d.stageAccounts(data) != nil {
 			return errPersonalSave
 		}
-		s.mu.Lock()
-		s.rec.PersonalLogin = choice
-		s.rec.IdentityConsent = identity
-		s.mu.Unlock()
-		return nil
+		tmp = d.accountsPath() + ".tmp"
 	}
-	return errNoSuchAccount
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil || d.shuttingDown() || s.client == nil || d.appLock != nil && d.appLock.Locked() {
+		if tmp != "" {
+			_ = os.Remove(tmp)
+		}
+		return errLicenseIdentity
+	}
+	if tmp != "" {
+		if err := os.Rename(tmp, d.accountsPath()); err != nil {
+			_ = os.Remove(tmp)
+			return errPersonalSave
+		}
+		d.unsavedOptOuts = nil
+		s.rec.PersonalLogin, s.rec.IdentityIssuer = key, d.identityAPI
+	}
+	s.personal = session
+	return nil
 }
 
 // ResumePersonalLogin cannot create files or turn a refusal into consent.
@@ -250,7 +285,7 @@ func (d *DriveService) withPersonal(ctx context.Context, account string, consent
 		return PersonalStatus{}, errLicenseRateLimited
 	}
 	pin, choice := s.rec.PersonalLogin, d.loginChoice(s.rec)
-	p := personalOp{cloudOp: cloudOp{d: d, s: s, user: s.rec.UserID, client: s.client, generation: s.cloudGeneration, personal: true}, session: s.personal}
+	p := personalOp{cloudOp: cloudOp{d: d, s: s, user: s.rec.UserID, client: s.client, generation: s.cloudGeneration}, session: s.personal}
 	s.personalCancel = cancel
 	current := d.current == s
 	s.mu.Unlock()
@@ -264,15 +299,13 @@ func (d *DriveService) withPersonal(ctx context.Context, account string, consent
 	if !consent && choice != "on" {
 		return PersonalStatus{}, errPersonalOff
 	}
-	fresh := p.session.ExpiresAt > time.Now().Unix()+60
+	fresh := p.session.Token != "" && p.session.ExpiresAt > time.Now().Unix()+60
 	if action == nil && fresh && choice == "on" {
 		return d.personalStatus(s), nil
 	}
 	err = d.doIn(ctx, s, func(ctx context.Context, client *drive.Client) error {
-		// Release cloudMu before reacquiring signInCommitMu: removal joins
-		// background identity work which may itself be waiting on cloudMu.
-		s.cloudMu.Lock()
-		defer s.cloudMu.Unlock()
+		// Reads and Worker requests need no directory lock. Only staged
+		// uploads share a journal with identity and license recovery.
 		if err := p.live(ctx); err != nil {
 			return err
 		}
@@ -310,18 +343,13 @@ func (d *DriveService) withPersonal(ctx context.Context, account string, consent
 	if ctx.Err() != nil || !d.isCurrent(s) || d.shuttingDown() {
 		return PersonalStatus{}, errLicenseIdentity
 	}
+	var key string
 	if consent {
-		if err := d.storePersonalChoice(s, p.publicKey()); err != nil {
-			return PersonalStatus{}, err
-		}
+		key = p.publicKey()
 	}
-	s.mu.Lock()
-	if s.client != p.client || s.cloudGeneration != p.generation || ctx.Err() != nil {
-		s.mu.Unlock()
-		return PersonalStatus{}, errLicenseIdentity
+	if err := d.commitPersonal(ctx, s, key, p.session); err != nil {
+		return PersonalStatus{}, err
 	}
-	s.personal = p.session
-	s.mu.Unlock()
 	return d.personalStatus(s), nil
 }
 

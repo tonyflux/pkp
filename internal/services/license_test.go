@@ -139,8 +139,9 @@ func (f *licenseFixture) serveDrive(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		parent := q.Get("parent_id")
 		page := drive.FileList{Files: []drive.File{}}
+		id := shortcutLookupID(r)
 		for _, file := range f.files[user] {
-			if file.ParentID == parent && !file.Trashed {
+			if (file.ParentID == parent || id == file.ID) && !file.Trashed {
 				page.Files = append(page.Files, file)
 			}
 		}
@@ -231,7 +232,7 @@ func (f *licenseFixture) signDoc(userID, roamToken string, issuedAt, expiresAt t
 	return doc
 }
 
-func (f *licenseFixture) seedCloudLicense(userID string, doc LicenseDocument) {
+func (f *licenseFixture) seedCloudLicense(userID string, doc LicenseDocument) string {
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		panic(err)
@@ -243,8 +244,11 @@ func (f *licenseFixture) seedCloudLicense(userID string, doc LicenseDocument) {
 		}
 	}
 	f.files[userID]["folder"] = drive.File{ID: "folder", Name: ".pkp", Kind: drive.KindFolder, UserID: userID}
-	f.files[userID]["lic-file"] = drive.File{ID: "lic-file", ParentID: "folder", Name: "license.json", Kind: drive.KindFile, UserID: userID, Phase: drive.PhaseComplete}
-	f.data["lic-file"] = raw
+	// The content endpoint addresses bytes by file ID, not by signed-in user.
+	id := "lic-" + userID
+	f.files[userID][id] = drive.File{ID: id, ParentID: "folder", Name: "license.json", Kind: drive.KindFile, UserID: userID, Phase: drive.PhaseComplete}
+	f.data[id] = raw
+	return id
 }
 
 func (f *licenseFixture) serveLicense(w http.ResponseWriter, r *http.Request) {
@@ -360,6 +364,8 @@ func TestLicenseAvailability(t *testing.T) {
 		{server.URL, nil, false},
 		{server.URL, f.pub[:1], false},
 		{"", f.pub, false},
+		{"http://insecure.example.test", f.pub, false},
+		{"https://api.example.test?secret=private", f.pub, false},
 		{server.URL, f.pub, true},
 	} {
 		d := NewDriveService(DriveOptions{ConfigDir: t.TempDir(), LicenseAPIURL: tc.url, LicensePublicKey: tc.key}, nil)

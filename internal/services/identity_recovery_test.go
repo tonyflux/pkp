@@ -123,6 +123,13 @@ func TestPKPIdentityRechecksStaleVaultAndChangedIssuer(t *testing.T) {
 			}
 			before := f.cloudRequests()
 			d = startIdentity(t, f, dir, endpoint, "")
+			if kind == "issuer" {
+				st, err := d.PersonalState(t.Context(), key)
+				if err != nil || st.Choice != "ask" || d.Status().IdentityEndpoint != endpoint+"/v1/identity" || d.byKey(key).view(false).PKPState != "" || f.cloudRequests() != before {
+					t.Fatalf("changed issuer reused consent: %+v %v", st, err)
+				}
+				approveIdentity(t, d, key)
+			}
 			if got := identityState(t, d, key, "ready"); got.PKPID != orig || f.cloudRequests()-before != 4 {
 				t.Fatal("stale or unbound cache bypassed cloud revalidation")
 			}
@@ -245,6 +252,7 @@ func TestPKPIdentityStageCleanup(t *testing.T) {
 				}
 				healthy.Store(true)
 				d = startIdentity(t, f, dir, identityServer(t, nil), "")
+				approveIdentity(t, d, key)
 				identityState(t, d, key, "ready")
 			}
 			for _, file := range f.files["user-a"] {
@@ -256,6 +264,60 @@ func TestPKPIdentityStageCleanup(t *testing.T) {
 				t.Fatal("pending upload record was not cleared")
 			}
 		})
+	}
+}
+
+func TestPKPIdentityMovedFolderDuringUpload(t *testing.T) {
+	f, _ := newLicenseFixture(t)
+	f.api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/bucket/") {
+			f.mu.Lock()
+			root := f.files["user-a"]["folder"]
+			root.ParentID = "shared"
+			f.files["user-a"][root.ID] = root
+			f.mu.Unlock()
+		}
+		f.serveDrive(w, r)
+	})
+	d := startIdentity(t, f, t.TempDir(), identityServer(t, nil), "")
+	key := signInIdentity(t, d)
+	identityState(t, d, key, "conflict")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.files["user-a"]) != 1 || f.files["user-a"]["folder"].ParentID != "shared" || f.trashCalls != 1 {
+		t.Fatal("credential published outside the root or upload not reclaimed")
+	}
+}
+
+func TestPKPIdentityRejectsInsecureTransfers(t *testing.T) {
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	defer other.Close()
+	f, _ := newLicenseFixture(t)
+	f.api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/redirect":
+			http.Redirect(w, r, other.URL, http.StatusFound)
+		case r.Method == http.MethodPost && r.URL.Path == "/drive/v1/files":
+			result := httptest.NewRecorder()
+			f.serveDrive(result, r)
+			_, _ = w.Write(bytes.ReplaceAll(result.Body.Bytes(), []byte(f.api.URL), []byte(other.URL)))
+		default:
+			f.serveDrive(w, r)
+		}
+	})
+	d := startIdentity(t, f, t.TempDir(), identityServer(t, nil), "")
+	key := signInIdentity(t, d)
+	identityState(t, d, key, "offline")
+	s := d.byKey(key)
+	op := cloudOp{d: d, s: s, client: s.client, user: s.rec.UserID, generation: s.cloudGeneration}
+	for _, link := range []string{other.URL, f.api.URL + "/redirect"} {
+		if _, err := op.download(t.Context(), &drive.File{Phase: drive.PhaseComplete, WebContentLink: link}); !errors.Is(err, errLicenseUnconfirmed) {
+			t.Fatalf("accepted insecure read: %v", err)
+		}
+	}
+	if hits.Load() != 0 || len(f.files["user-a"]) != 1 || f.trashCalls != 1 {
+		t.Fatal("sent a request to an insecure endpoint or left a temporary upload")
 	}
 }
 
@@ -378,7 +440,7 @@ func TestPKPIdentityIndependentLicenseChecks(t *testing.T) {
 			first := startIdentity(t, f, dir, endpoint, "")
 			key := signIn(t, first, SignInRequest{Login: "a@example.com", Password: "pw-a"}).Account.ID
 			if mode != "disabled" {
-				if err := first.storePersonalChoice(first.byKey(key), strings.Repeat("a", 64)); err != nil {
+				if err := first.commitPersonal(t.Context(), first.byKey(key), strings.Repeat("a", 64), personalSession{}); err != nil {
 					t.Fatal(err)
 				}
 			}
