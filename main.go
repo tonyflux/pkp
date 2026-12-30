@@ -275,6 +275,9 @@ func main() {
 			}
 		},
 		ErrorHandler: func(err error) {
+			if runtime.GOOS == "windows" && frame != nil {
+				checkWindowRecovery(frame, err.Error())
+			}
 			recordWindowError(crashes, err)
 			slog.Error("wails", "error", err)
 		},

@@ -141,6 +141,20 @@ func servePlaybackDocument(w http.ResponseWriter, r *http.Request, next http.Han
 	return d.status, found
 }
 
+// Wails beta.28 emits both forms of exhaustion (renderer and controller)
+// without an owner. Never infer main-window failure from a global log alone.
+func checkWindowRecovery(frame interface{ CheckWebView(bool, bool) }, message string) {
+	if !strings.HasPrefix(message, "webview2: ") {
+		return
+	}
+	exhausted := strings.Contains(message, "consecutive recovery attempts have not restored the webview; giving up") ||
+		message == "webview2: no navigation available for renderer recovery"
+	if exhausted || strings.HasPrefix(message, "webview2: process failed") || strings.HasPrefix(message, "webview2: controller rebuild failed;") {
+		rebuilding := strings.HasPrefix(message, "webview2: process failed (kind=0)") || strings.HasPrefix(message, "webview2: controller rebuild failed;")
+		frame.CheckWebView(rebuilding, exhausted)
+	}
+}
+
 func recordWindowError(recorder *crashlog.Recorder, err error) {
 	if recorder == nil {
 		return
