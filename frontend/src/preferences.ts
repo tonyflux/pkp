@@ -1,6 +1,14 @@
 import { Events } from "@wailsio/runtime";
 import { shallowRef, type Ref } from "vue";
 
+// Retry only portable settings, never arbitrary localStorage writes. A newer
+// choice replaces an older failure even if the in-memory value is unchanged.
+const unsaved = new Map<string, string>();
+
+// Account-specific outbox. A synchronous write here survives an exit before
+// the main WebView gets a response from RecordPersonalChanges.
+export function roamingEditKey(account: string) { return `pkp.roamingEdits.${account}`; }
+
 // Only for preferences that still work in memory. Explicit saves must report failures.
 // Access the getter inside each try: a restricted webview can throw before getItem.
 export const preferences = {
@@ -10,6 +18,16 @@ export const preferences = {
   setItem(key: string, value: string): boolean {
     try { window.localStorage.setItem(key, value); return true; } catch { return false; }
   },
+  setPortable(key: string, value: string): boolean {
+    const saved = preferences.setItem(key, value);
+    if (saved) unsaved.delete(key);
+    else unsaved.set(key, value);
+    return saved;
+  },
+  retryPortable() {
+    for (const [key, value] of unsaved) preferences.setPortable(key, value);
+  },
+  get portableSaved() { return unsaved.size === 0; },
   removeItem(key: string): boolean {
     try { window.localStorage.removeItem(key); return true; } catch { return false; }
   },
@@ -20,7 +38,7 @@ export const preferences = {
 const event = "player:preferences";
 const role = new URLSearchParams(location.search).get("window") ?? "main";
 const peer = role === "main" ? "player" : role === "player" ? "main" : null;
-type Choice = { revision: number; writer: string; value: unknown };
+type Choice = { revision: number; writer: string; value: unknown; unsaved?: boolean };
 const choices: Record<string, Choice> = {};
 const receivers = new Map<string, (choice: Choice, snapshot?: boolean) => void>();
 const page = Number(document.documentElement.dataset.pkpPage || 0);
@@ -70,7 +88,7 @@ export function sharePlaybackPreference<T>(
   let lastSave: string | null = null;
 
   function persist(encoded: string) {
-    lastSave = preferences.setItem(key, encoded) ? encoded : null;
+    lastSave = preferences.setPortable(key, encoded) ? encoded : null;
   }
 
   function publish() {
@@ -98,9 +116,21 @@ export function sharePlaybackPreference<T>(
         if (snapshot && current.writer === role && current.revision === 0 && encode(value) !== encode(state.value)) publish();
         return;
       }
-      // The concurrent loser may have saved last. Repair only that write,
-      // never overwrite another edit already saved by the peer.
-      if (lastSave !== null) {
+      if (role === "main" && writer === "player" && revision > 0 && incoming.unsaved) {
+        // The player can write to a restricted store or disappear before it
+        // can retry. The coordinator owns the durable copy of the winner.
+        const encoded = encode(value);
+        if (preferences.getItem(key) !== encoded) persist(encoded);
+        else {
+          lastSave = encoded;
+          unsaved.delete(key);
+        }
+      } else if (unsaved.has(key)) {
+        const encoded = encode(value);
+        if (preferences.getItem(key) === encoded) unsaved.delete(key);
+        else unsaved.set(key, encoded);
+      } else if (lastSave !== null) {
+        // Repair a concurrent loser's write, not a newer choice already saved by the peer.
         if (preferences.getItem(key) !== lastSave) lastSave = null;
         else {
           const encoded = encode(value);
@@ -118,7 +148,7 @@ export function sharePlaybackPreference<T>(
     state.value = value;
     persist(encode(value));
     const revision = Math.max(0, choices[key].revision) + 1;
-    choices[key] = { revision, writer: role, value };
+    choices[key] = { revision, writer: role, value, unsaved: lastSave === null };
     if (paired) publish();
   }
   return [state, save] as const;

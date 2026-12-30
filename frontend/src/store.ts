@@ -268,6 +268,9 @@ export const skins: { key: Skin; label: string }[] = [
   { key: "graphite", get label() { return t("石墨"); } },
 ];
 const savedSkin = preferences.getItem("pkp.skin");
+const savedSort = preferences.getItem("pkp.sortKey");
+const savedPlayMode = preferences.getItem("pkp.playMode");
+const savedLayout = preferences.getItem("pkp.layout");
 
 /** The right column's views. */
 export type PanelTab = "overview" | "details" | "assistant";
@@ -335,13 +338,13 @@ export const ui = reactive({
   wallpaper: preferences.getItem("pkp.wallpaper") ?? "",
   route: "files" as Route,
   view: "all" as LibraryView,
-  layout: (preferences.getItem("pkp.layout") as "grid" | "list" | null) ?? "grid",
+  layout: (savedLayout === "list" ? savedLayout : "grid") as "grid" | "list",
   category: "all" as CategoryFilter,
   videoLayout: "files" as "files" | "works",
   // Only All Files has it; the folder (drive.trail) is kept while the drive is shown.
   scope: "folder" as FilesScope,
-  sortKey: (preferences.getItem("pkp.sortKey") as SortKey | null) ?? "modified",
-  sortAsc: false,
+  sortKey: sorts.find(s => s.key === savedSort)?.key ?? "modified",
+  sortAsc: preferences.getItem("pkp.sortAsc") === "1",
   // The toolbar search is the page's own: files and folders (query), the
   // share list (shareQuery), the transfer list (transferQuery). One text
   // never filters another page behind the user's back.
@@ -580,7 +583,7 @@ export const player = reactive({
   state: { ...emptyPlayerState },
   playlist: [] as Track[],
   index: -1,
-  mode: (preferences.getItem("pkp.playMode") as PlayMode | null) ?? "sequential",
+  mode: (savedPlayMode === "one" || savedPlayMode === "shuffle" || savedPlayMode === "stop" ? savedPlayMode : "sequential") as PlayMode,
   presentation: "off" as Presentation,
   // Belongs to this popout, not the track: a manual popout after returning home keeps playing.
   stopOnClose: false,
@@ -646,7 +649,7 @@ function applyTheme() {
 
 export function setThemeMode(mode: ThemeMode) {
   ui.themeMode = mode;
-  const saved = preferences.setItem("pkp.theme", mode);
+  const saved = preferences.setPortable("pkp.theme", mode);
   applyTheme();
   return saved;
 }
@@ -658,7 +661,7 @@ systemDark.addEventListener("change", () => {
 
 export function setSkin(skin: Skin) {
   ui.skin = skin;
-  preferences.setItem("pkp.skin", skin);
+  preferences.setPortable("pkp.skin", skin);
   document.documentElement.dataset.skin = skin;
 }
 
@@ -740,7 +743,7 @@ export function forgetWallpaper() {
 
 export function setLayout(layout: "grid" | "list") {
   ui.layout = layout;
-  return preferences.setItem("pkp.layout", layout);
+  return preferences.setPortable("pkp.layout", layout);
 }
 
 export const videoWorksShown = computed(() => ui.view !== "trash" && ui.view !== "recent" && !(ui.view === "all" && ui.scope === "accounts") && ui.category === "video" && ui.videoLayout === "works" && !localSearchShown.value);
@@ -754,20 +757,20 @@ export function setVideoLayout(layout: "files" | "works"): void {
 
 export function setReduceTransparency(on: boolean) {
   ui.reduceTransparency = on;
-  preferences.setItem("pkp.reduceTransparency", on ? "1" : "0");
+  preferences.setPortable("pkp.reduceTransparency", on ? "1" : "0");
   applyTransparency();
 }
 
 export function setContentOpacity(value: number) {
   if (!Number.isFinite(value)) return;
   ui.contentOpacity = Math.min(100, Math.max(0, Math.round(value)));
-  preferences.setItem("pkp.contentOpacity", String(ui.contentOpacity));
+  preferences.setPortable("pkp.contentOpacity", String(ui.contentOpacity));
   applyTransparency();
 }
 
 export function setNavCompact(on: boolean) {
   ui.navCompact = on;
-  preferences.setItem("pkp.navCompact", on ? "1" : "0");
+  preferences.setPortable("pkp.navCompact", on ? "1" : "0");
 }
 
 function persistEdgeDockUiPref() {
@@ -3337,10 +3340,8 @@ watch([() => ui.category, () => ui.sortKey, () => ui.sortAsc], ([category], [pre
 });
 
 // The sort is a preference (Settings · General), so it outlives the session.
-watch(
-  () => ui.sortKey,
-  (key) => preferences.setItem("pkp.sortKey", key),
-);
+watch(() => ui.sortKey, key => preferences.setPortable("pkp.sortKey", key), { flush: "sync" });
+watch(() => ui.sortAsc, asc => preferences.setPortable("pkp.sortAsc", asc ? "1" : "0"), { flush: "sync" });
 
 // The list follows the words of the box; conditions alone do not refetch it
 // (FilesSearch answers them from the index, see below).
@@ -4102,7 +4103,7 @@ export function retryDetail() {
 /** setPanelOpen shows or puts away the right column; the choice is kept across launches. */
 export function setPanelOpen(open: boolean) {
   ui.panelOpen = open;
-  preferences.setItem("pkp.panel", open ? "1" : "0");
+  preferences.setPortable("pkp.panel", open ? "1" : "0");
 }
 
 
@@ -10112,7 +10113,7 @@ export function stepViewer(delta: number) {
 
 export function setTextWrap(wrap: boolean) {
   viewer.wrap = wrap;
-  preferences.setItem("pkp.textWrap", wrap ? "1" : "0");
+  preferences.setPortable("pkp.textWrap", wrap ? "1" : "0");
 }
 
 /* ---------------- shares ---------------- */
@@ -12273,7 +12274,7 @@ watch(appLocked, (locked) => {
 export function setPlayMode(mode: PlayMode) {
   if (inPlayerWindow) return sendPlayerCommand({ name: "mode", index: 0, mode });
   player.mode = mode;
-  preferences.setItem("pkp.playMode", mode);
+  preferences.setPortable("pkp.playMode", mode);
 }
 
 // cancelNextOnce dismisses the "up next" notice for this file only, without
