@@ -5,6 +5,10 @@ package i18n
 func init() {
 	add(map[string]Msg{
 		// accounts.go, signin.go
+		"无法读取本机账号，请恢复账号文件或检查权限后重启 PKP。":        {Hant: "無法讀取本機帳號，請還原帳號檔案或檢查權限後重新啟動 PKP。", En: "Can’t read local accounts. Restore the account file or check its permissions, then restart PKP.", Ja: "ローカルアカウントを読み取れません。アカウントファイルを復元するか権限を確認してから PKP を再起動してください。", Ko: "로컬 계정을 읽을 수 없습니다. 계정 파일을 복원하거나 권한을 확인한 후 PKP를 다시 시작하세요."},
+		"未能删除已保存的密码，请检查系统凭据存储后重试。":             {Hant: "未能刪除已儲存的密碼，請檢查系統憑證儲存空間後重試。", En: "Couldn’t remove the saved password. Check your system credential store and retry.", Ja: "保存したパスワードを削除できませんでした。システムの資格情報ストアを確認してから再試行してください。", Ko: "저장된 암호를 삭제할 수 없습니다. 시스템 자격 증명 저장소를 확인하고 다시 시도하세요."},
+		"已登录，但未能记住密码。请检查系统凭据存储。":               {Hant: "已登入，但未能記住密碼。請檢查系統憑證儲存空間。", En: "Signed in, but your password wasn’t saved. Check your system credential store.", Ja: "ログインしましたがパスワードを保存できませんでした。システムの資格情報ストアを確認してください。", Ko: "로그인했지만 암호를 저장할 수 없습니다. 시스템 자격 증명 저장소를 확인하세요."},
+		"无法读取设置，请恢复 settings.json 或检查文件权限后重试。": {Hant: "無法讀取設定，請還原 settings.json 或檢查檔案權限後重試。", En: "Can’t read settings. Restore settings.json or check file permissions, then retry.", Ja: "設定を読み取れません。settings.json を復元するかファイルの権限を確認してから再試行してください。", Ko: "설정을 읽을 수 없습니다. settings.json을 복원하거나 파일 권한을 확인한 후 다시 시도하세요."},
 		"本机未保存此账号":                         {Hant: "本機未儲存此帳號", En: "This account isn't on this computer", Ja: "このコンピュータにこのアカウントはありません", Ko: "이 컴퓨터에 해당 계정이 없습니다"},
 		"请填写账号备注":                          {Hant: "請填寫帳號備註", En: "Enter a local nickname for the account", Ja: "アカウントのローカルメモを入力してください", Ko: "계정 로컬 메모를 입력하세요"},
 		"账号备注最多 %d 个字符":                    {Hant: "帳號備註最多 %d 個字元", En: "The local nickname can be at most %d characters", Ja: "ローカルメモは最大 %d 文字です", Ko: "로컬 메모는 최대 %d자입니다"},
@@ -37,7 +41,6 @@ func init() {
 		"无法保存独立密码，系统没有接受这条记录": {Hant: "無法儲存獨立密碼，系統沒有接受這筆記錄", En: "Couldn't save the PKP password; the system didn't accept the record", Ja: "PKP パスワードを保存できません。システムが記録を受け付けませんでした", Ko: "PKP 암호를 저장할 수 없습니다. 시스템이 기록을 받아들이지 않았습니다"},
 		"独立密码是当前的解锁方式，不能移除":   {Hant: "獨立密碼是目前的解鎖方式，無法移除", En: "The PKP password is the current way to unlock, so it can't be removed", Ja: "PKP パスワードは現在のロック解除方法のため、削除できません", Ko: "PKP 암호가 현재 잠금 해제 방식이므로 제거할 수 없습니다"},
 		"系统验证不可用时，独立密码是唯一的解锁方式，不能移除":    {Hant: "系統驗證無法使用時，獨立密碼是唯一的解鎖方式，無法移除", En: "Without system authentication, the PKP password is the only way to unlock, so it can't be removed", Ja: "システム認証が使えない間は PKP パスワードが唯一のロック解除方法のため、削除できません", Ko: "시스템 인증을 사용할 수 없을 때는 PKP 암호가 유일한 잠금 해제 방식이므로 제거할 수 없습니다"},
-		"无法移除独立密码，系统没有删除这条记录":           {Hant: "無法移除獨立密碼，系統沒有刪除這筆記錄", En: "Couldn't remove the PKP password; the system didn't delete the record", Ja: "PKP パスワードを削除できません。システムが記録を削除しませんでした", Ko: "PKP 암호를 제거할 수 없습니다. 시스템이 기록을 삭제하지 않았습니다"},
 		"自动锁定时间需在 0 到 1440 分钟（24 小时）之间": {Hant: "自動鎖定時間需在 0 到 1440 分鐘（24 小時）之間", En: "Auto-lock time must be between 0 and 1440 minutes (24 hours)", Ja: "自動ロックまでの時間は 0〜1440 分（24 時間）の範囲で指定してください", Ko: "자동 잠금 시간은 0~1440분(24시간) 사이여야 합니다"},
 		"请先开启应用锁":                 {Hant: "請先開啟應用程式鎖", En: "Turn on App Lock first", Ja: "先にアプリロックをオンにしてください", Ko: "먼저 앱 잠금을 켜세요"},
 		"本机的 PKP 仅支持使用独立密码解锁":     {Hant: "本機的 PKP 僅支援使用獨立密碼解鎖", En: "PKP on this computer can only be unlocked with the PKP password", Ja: "このコンピュータの PKP は PKP パスワードでのみロックを解除できます", Ko: "이 컴퓨터의 PKP는 PKP 암호로만 잠금 해제할 수 있습니다"},

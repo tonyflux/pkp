@@ -167,6 +167,10 @@ func (d *DriveService) ApplyProxy(in ProxyInput) (ProxySettings, error) {
 	}
 	d.settingsMu.Lock()
 	s := d.readSettings()
+	if s.readErr != nil {
+		d.settingsMu.Unlock()
+		return d.proxySettings(s), s.readErr
+	}
 	bound := proxyPasswordFor(cfg)
 	switch {
 	case draft.Password != "":
@@ -264,6 +268,10 @@ func (d *DriveService) TestProxy(in ProxyInput) ProxyTestResult {
 func (d *DriveService) ForgetProxyPassword() (ProxySettings, error) {
 	d.settingsMu.Lock()
 	s := d.readSettings()
+	if s.readErr != nil {
+		d.settingsMu.Unlock()
+		return d.proxySettings(s), s.readErr
+	}
 	if err := d.forgetProxyPassword(); err != nil {
 		d.settingsMu.Unlock()
 		return d.proxySettings(s), err

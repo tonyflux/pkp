@@ -271,6 +271,9 @@ func (d *DriveService) SetAIKey(key string) (AISettings, error) {
 	d.settingsMu.Lock()
 	defer d.settingsMu.Unlock()
 	s := d.readSettings()
+	if s.readErr != nil {
+		return d.aiSettings(s), s.readErr
+	}
 	if key == "" {
 		if err := d.forgetAIKey(); err != nil {
 			return d.aiSettings(s), err
@@ -512,6 +515,9 @@ func (d *DriveService) changeAISettings(change func(*LocalSettings) error) (AISe
 	d.settingsMu.Lock()
 	defer d.settingsMu.Unlock()
 	s := d.readSettings()
+	if s.readErr != nil {
+		return d.aiSettings(s), s.readErr
+	}
 	if err := change(&s); err != nil {
 		return d.aiSettings(s), err
 	}

@@ -238,6 +238,25 @@ func TestTelemetryOffForgetsTheInstallAndCollectsNothing(t *testing.T) {
 	}
 }
 
+func TestTelemetryUnreadableSettingsPreservePriorChoice(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, telemetryFileName)
+	if err := os.WriteFile(path, []byte("retained"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	u, _, _ := newTelemetryForTest(t, dir)
+	u.RecordActivity()
+	if u.State().Enabled || u.rec != nil {
+		t.Fatal("unreadable preferences enabled collection")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "retained" {
+		t.Fatal("read failure treated as an explicit opt-out")
+	}
+}
+
 func TestTelemetryDefaultOnAndLegacyMigration(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

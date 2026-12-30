@@ -122,7 +122,7 @@ func NewTelemetryService(drive *DriveService, endpoint, version string) *Telemet
 	settings := drive.LocalSettings()
 	u.off.Store(!settings.UsageStatsEnabled)
 	u.noticeSeen = settings.UsageStatsNoticeSeen
-	if u.endpoint != "" && u.off.Load() {
+	if settings.readErr == nil && u.endpoint != "" && u.off.Load() {
 		if err := u.removeLocked(); err != nil {
 			u.log.Warn("telemetry: old activity not removed", "error", err)
 		}

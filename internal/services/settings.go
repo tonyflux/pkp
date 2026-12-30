@@ -31,6 +31,7 @@ const (
 // the webview only shows and changes them. One file beside the credentials
 // holds them for every account signed in here.
 type LocalSettings struct {
+	readErr error // Never persist fallback values over unreadable settings.
 	// Update checks are opt-out, independent of anonymous usage statistics.
 	UpdateChecksOff   bool   `json:"updateChecksOff"`
 	UpdateLastCheck   string `json:"updateLastCheck,omitempty"`
@@ -181,9 +182,7 @@ func (d *DriveService) settingsPath() string {
 	return filepath.Join(d.configDir, "settings.json")
 }
 
-// LocalSettings reads this computer's settings. A missing file, or one that
-// cannot be read, reads as the defaults; a setting the file does not name
-// keeps its default.
+// LocalSettings uses defaults for a new installation, not a failed read.
 func (d *DriveService) LocalSettings() LocalSettings {
 	d.settingsMu.Lock()
 	defer d.settingsMu.Unlock()
@@ -298,25 +297,28 @@ func (d *DriveService) updateSettings(change func(*LocalSettings)) error {
 func (d *DriveService) readSettings() LocalSettings {
 	s := defaultLocalSettings
 	if d.configErr != nil {
-		return settled(s)
+		return unreadableSettings(d.configErr)
 	}
 	data, err := os.ReadFile(d.settingsPath())
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			d.log.Warn("drive: settings unreadable, using defaults", "error", err)
-		}
+	if errors.Is(err, os.ErrNotExist) {
 		return settled(s)
 	}
-	stored := struct {
+	if err != nil {
+		return unreadableSettings(errSettingsUnreadable)
+	}
+	stored := &struct {
 		*LocalSettings
-		UsageStatsEnabled    *bool `json:"usageStatsEnabled"`
-		UsageStatsNoticeSeen *bool `json:"usageStatsNoticeSeen"`
-		UsageStatsChoiceMade bool  `json:"usageStatsChoiceMade"`
-		UsageStatsOff        bool  `json:"usageStatsOff"`
-	}{LocalSettings: &s}
-	if err := json.Unmarshal(data, &stored); err != nil {
-		d.log.Warn("drive: settings unreadable, using defaults", "error", err)
-		return settled(defaultLocalSettings)
+		// Explicit null must not silently turn off the lock or change its method.
+		AppLock              *bool   `json:"appLock"`
+		AppLockMethod        *string `json:"appLockMethod"`
+		UsageStatsEnabled    *bool   `json:"usageStatsEnabled"`
+		UsageStatsNoticeSeen *bool   `json:"usageStatsNoticeSeen"`
+		UsageStatsChoiceMade bool    `json:"usageStatsChoiceMade"`
+		UsageStatsOff        bool    `json:"usageStatsOff"`
+	}{LocalSettings: &s, AppLock: &s.AppLock, AppLockMethod: &s.AppLockMethod}
+	if json.Unmarshal(data, &stored) != nil || stored == nil || stored.AppLock == nil || stored.AppLockMethod == nil ||
+		(s.AppLock && s.AppLockMethod != lockMethodSystem && (s.AppLockMethod != lockMethodPassword || !s.AppLockPassword)) {
+		return unreadableSettings(errSettingsUnreadable)
 	}
 	if stored.UsageStatsEnabled != nil {
 		s.UsageStatsEnabled = *stored.UsageStatsEnabled
@@ -329,6 +331,15 @@ func (d *DriveService) readSettings() LocalSettings {
 	} else {
 		s.UsageStatsNoticeSeen = stored.UsageStatsChoiceMade || stored.UsageStatsEnabled != nil
 	}
+	return settled(s)
+}
+
+var errSettingsUnreadable = i18n.New("无法读取设置，请恢复 settings.json 或检查文件权限后重试。")
+
+func unreadableSettings(err error) LocalSettings {
+	s := defaultLocalSettings
+	s.readErr, s.AppLock, s.AppLockDelay = err, true, 0
+	s.NoRememberSignIn, s.NoAutoSignIn, s.UsageStatsEnabled = true, true, false
 	return settled(s)
 }
 
@@ -379,6 +390,9 @@ func settled(s LocalSettings) LocalSettings {
 
 // writeSettings replaces the file atomically; settingsMu must be held.
 func (d *DriveService) writeSettings(s LocalSettings) error {
+	if s.readErr != nil {
+		return s.readErr
+	}
 	if d.configErr != nil {
 		return d.configErr
 	}
