@@ -46,7 +46,11 @@ A shortcut identifies the resource by a random local key, not a credential or do
 
 Sign in with your own PikPak account. QR sign-in is selected by default: scan the code with the PikPak app and confirm on your phone to enter your drive. Refresh an expired code to try again. Adding accounts and reauthentication also support QR sign-in; when reauthenticating, select the matching account on your phone. QR codes contain temporary authorization information; do not publish screenshots or forward them.
 
-If a confirmation request is already in progress when the QR countdown ends, the page waits for its final result: success completes sign-in; otherwise it offers a refresh. Closing the sign-in view or changing sign-in methods still cancels the flow.
+Under “Social sign-in”, choose Google, Apple or Facebook. PikPak redirects your system browser to that provider without asking you to choose again. After signing in, check the account and confirm the device on PikPak’s page. PKP finishes sign-in automatically. This also works when adding an account or signing in again. For reauthentication, select the original account.
+
+Use one sign-in tab at a time. To reopen it, close the old tab and click the same provider before the countdown ends to reuse the link. To change providers, click Cancel or Switch provider, close the previous tab and follow the prompt. PKP cannot close browser tabs for you.
+
+While waiting for QR or social sign-in approval, cancel, switch methods, or close the sign-in dialog or main window to stop waiting. If a confirmation request is in progress when the countdown ends, PKP waits for its result. For all sign-in methods, including passwords, wait for the result once “Finishing sign-in…” appears. Closing the window cannot undo a save that has already started.
 
 You can switch to “Password.” Its “Remember account and password” option saves your password in the system credential store, and “Sign in automatically” depends on it. Both are selected by default and can be deselected before signing in. QR sign-in needs no password and leaves an existing account’s remembered-password settings unchanged. The resulting session is still stored locally and renewed with a refresh token. A revoked session requires renewed authorization; existing password auto-sign-in preferences continue to apply.
 
@@ -301,6 +305,8 @@ To send feedback, choose “Settings → About & Updates → Community & Feedbac
 
 On macOS, closing the main window only hides it; menu bar residency and background transfers for each account may continue. Use “Quit PKP” or `⌘Q` to fully quit. App lock is disabled by default. Locking does not stop already authorized background transfers or sync, nor does it encrypt downloaded files or the entire local data directory.
 The standalone App Lock password also has no minimum length or complexity requirement: enter a nonempty password twice when setting or changing it. Short passwords are easier to guess. Both password types retain their existing input-size limits and failed-attempt throttling.
+
+If settings can’t be read, restore `settings.json` in the local configuration folder or fix its permissions. Click Retry, then unlock as before. If the account list can’t be read, restore `accounts.json` and restart PKP. If password deletion fails, restore access to your system credential store and retry sign-in or account removal.
 
 After a crash or startup failure, PKP asks on the next launch whether to share an available report with the developer, after unlock and even before sign-in. Review and remove sensitive content first; nothing is sent unless you click Send report. Don't send or closing preserves the local file and stops reminders for that report. Retry manually if sending fails. Find originals on the desktop as `PKP-Crash-*.log`, or in `~/Library/Caches/pkp/crash-reports` (macOS) or `%LocalAppData%\pkp\crash-reports` (Windows) if the desktop is not writable. Not all native crashes or forced terminations produce a report; see the [privacy notice](../PRIVACY.en.md#signing-out-deletion-and-issue-reporting) for collection, retention and limitations.
 

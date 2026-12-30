@@ -2,6 +2,14 @@
 
 [简体中文](CHANGELOG.md) · English
 
+## Unreleased
+
+- Choose Google, Apple or Facebook directly in PKP when signing in, adding an account or signing in again. Your browser opens the selected provider automatically, then PikPak asks you to confirm the device.
+- Cancelling, closing the main window or clearing local accounts stops pending QR and social sign-in. PKP asks you to close the previous tab before reopening or switching providers and skips polling if the browser fails to launch. Fixed lost sign-in results, stale accounts after rapid switches and skipped playback preferences.
+- Clearing local accounts from any window reloads the main window and closes detached players and viewers. Even if cleanup only partly succeeds, unlocking no longer resumes previously queued operations. Once password sign-in starts saving, wait for the result.
+- PKP stays locked if clearing accounts or the standalone password fails, so you can retry. It warns if some local records could not be cleared. Passwords are no longer remembered by default when preferences cannot be read, and expired sessions no longer report a successful sign-in.
+- PKP stays locked and preserves existing settings if they can’t be read. Fixed late unlock replies across windows and saved passwords left behind after opting out. Credential store failures are now reported.
+
 ## 1.0.7 · 2026-12-27
 
 - Create desktop shortcuts for cloud files and folders, individually or in batches, without downloading the originals. Rename shortcuts in place without changing their target. Windows uses native `.lnk` files; macOS and Linux use `.pkp` files.
