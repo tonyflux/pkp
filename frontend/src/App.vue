@@ -173,7 +173,10 @@ onMounted(() => {
     <LANView />
     <Teleport to="body"><StatusPill style="position: fixed" /></Teleport>
   </div>
-  <LoginView v-else-if="!signedIn" />
+  <template v-else-if="!signedIn">
+    <LoginView />
+    <StatusPill v-if="ui.message && !appLocked" />
+  </template>
 
   <div v-else class="shell" :class="{ immersive, fullscreen: immersive && ui.fullscreen, unified: !immersive && ui.route !== 'viewer', mac: onMac, windows: onWindows }">
     <FloatingNav v-if="!immersive" />

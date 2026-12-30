@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, nextTick, type App } from "vue";
-import type { Account, DriveStatus, Entry, RecentPlay } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import type { Account, DriveStatus, Entry, RecentPlay, SignInResult } from "../bindings/github.com/tonyflux/pkp/internal/services";
 
+const device = vi.hoisted(() => ({ finish: vi.fn(), recover: vi.fn(), switch: vi.fn(), save: vi.fn(), status: vi.fn(), accounts: vi.fn(), quota: vi.fn() }));
 const backend = vi.hoisted(() => ({ position: vi.fn(), local: vi.fn(), play: vi.fn(), resume: vi.fn(), speed: vi.fn(), stop: vi.fn(), toggle: vi.fn(), track: vi.fn(), queue: vi.fn(), open: vi.fn(), close: vi.fn(), listeners: new Map<string, (event: { data: unknown }) => void>() }));
 vi.mock("@wailsio/runtime", () => ({
   Events: { On: (name: string, handler: (event: { data: unknown }) => void) => { backend.listeners.set(name, handler); return () => {}; }, Emit: vi.fn(async () => false) },
@@ -11,7 +12,8 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
   const service = new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) });
   return {
     DriveService: new Proxy({
-      Status: async () => ({ configured: false, accountId: "a", needsPassword: false }),
+      Status: device.status, Accounts: device.accounts, FinishQRSignIn: device.finish, RecoverSignIn: device.recover,
+      SwitchAccount: device.switch, SavePlayback: device.save, Quota: device.quota,
       PlaybackPosition: backend.position, LocalPlayHistory: backend.local,
       PlayFileAtSpeed: backend.play, ResumeFileAtSpeed: backend.resume,
       PlayShortcut: backend.track, ShortcutPlaylist: backend.queue,
@@ -24,7 +26,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
 import PlaybackResumePrompt from "./components/PlaybackResumePrompt.vue";
 import { recordSpeed, setRememberSpeed, setResumePolicy } from "./playbackprefs";
 import { usePlayerKeys } from "./transport";
-import { accounts, answerResumePrompt, bootstrap, drive, play, playAt, player, playerCommands, popOut, resumePrompt, resumePromptInPlayer, returnToMain, stopPlayback, ui } from "./store";
+import { accounts, answerResumePrompt, bootstrap, drive, finishDeviceSignIn, loadAccounts, play, playAt, player, playerCommands, popOut, resumePrompt, resumePromptInPlayer, returnToMain, stopPlayback, switchAccount, ui } from "./store";
 const account = (id: string) => ({ id, label: id, login: `${id}@example.com`, needsPassword: false } as Account);
 const file = (id: string, owner = "a") => ({ id, name: `${id}.mp4`, account: owner, category: "video", playable: true, folder: false, duration: 120 } as unknown as Entry);
 const record = (id: string, position = 40, duration = 120) => ({ fileId: id, name: `${id}.mp4`, position, duration, thumbnail: "", playedAt: "2026-10-22T08:00:00Z", available: true, local: true } as RecentPlay);
@@ -45,6 +47,9 @@ async function bootEvents() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  device.status.mockResolvedValue({ configured: false, accountId: "a", needsPassword: false });
+  device.accounts.mockResolvedValue(null);
+  device.quota.mockResolvedValue(null);
   backend.position.mockResolvedValue(null);
   backend.local.mockResolvedValue([]);
   backend.play.mockResolvedValue("url");
@@ -69,6 +74,191 @@ afterEach(() => {
   app?.unmount(); app = undefined; host?.remove(); host = undefined;
   setResumePolicy("ask"); setRememberSpeed(false, 1);
   accounts.keepPlaying = false;
+});
+
+it("catches up on a missed close at reopen without replaying sign-in or older events", async () => {
+  await bootEvents();
+  const epoch = accounts.signInEpoch + 1;
+  backend.listeners.get("menubar:open")!({ data: epoch });
+  backend.listeners.get("menubar:open")!({ data: epoch - 1 });
+  expect(accounts.signInEpoch).toBe(epoch);
+  expect(device.finish).not.toHaveBeenCalled();
+});
+
+it("preserves an expired receipt instead of accepting the shortcut owner", async () => {
+  await bootEvents();
+  const shortcut = vi.fn();
+  accounts.dialog = { kind: "signin", account: "b", shortcut };
+  device.finish.mockRejectedValue(new Error("reply lost"));
+  device.recover.mockResolvedValue({ failure: "credentials", message: "expired" });
+  expect(await finishDeviceSignIn("grant", 2)).toMatchObject({ failure: "credentials", message: "expired" });
+  expect(drive.status?.accountId).toBe("a");
+  expect(accounts.dialog?.kind).toBe("signin");
+  expect(shortcut).not.toHaveBeenCalled();
+  accounts.dialog = null;
+});
+
+it("keeps the vault warning visible when recovering an otherwise successful login", async () => {
+  await bootEvents();
+  const status = { accountId: "b", configured: true } as DriveStatus;
+  device.finish.mockRejectedValue(new Error("reply lost"));
+  device.recover.mockResolvedValue({ account: account("b"), status, failure: "", message: "vault unavailable" });
+  device.accounts.mockResolvedValue([account("a"), account("b")]);
+  device.status.mockResolvedValue(status);
+  await finishDeviceSignIn("grant", 1);
+  expect(drive.status?.accountId).toBe("b");
+  expect(ui.message).toBe("vault unavailable");
+  expect(ui.messageTone).toBe("error");
+});
+
+it("replays an unrelated account change if device sign-in is refused", async () => {
+  await bootEvents();
+  const result = gate<SignInResult>();
+  device.finish.mockReturnValue(result.promise);
+  device.accounts.mockResolvedValue([account("a")]);
+  const request = finishDeviceSignIn("device", 1);
+  backend.listeners.get("drive:accounts")!({ data: null });
+  result.resolve({ failure: "mismatch" } as SignInResult);
+  await request;
+  expect(accounts.list.map(a => a.id)).toEqual(["a"]);
+});
+
+it.each(["blocked", "failed"])("reconciles session expiry after a %s read during login", async phase => {
+  await bootEvents();
+  drive.entries = [file("private")];
+  const result = gate<SignInResult>();
+  device.finish.mockReturnValue(result.promise);
+  device.accounts.mockResolvedValue([{ ...account("a"), needsPassword: true }]);
+  device.status.mockResolvedValue({ accountId: "a", configured: false, needsPassword: true });
+  const request = finishDeviceSignIn("device", 1);
+  backend.listeners.get("drive:accounts")!({ data: null });
+  if (phase === "failed") device.status.mockRejectedValueOnce(new Error("offline"));
+  await loadAccounts();
+  expect(drive.status?.configured).toBe(true);
+  result.resolve({ failure: "mismatch" } as SignInResult);
+  await request;
+  expect(drive.status?.needsPassword).toBe(true);
+  expect(drive.entries).toEqual([]);
+});
+
+it("does not let an older account read overwrite a newer expiry event", async () => {
+  await bootEvents();
+  const stale = gate<DriveStatus>();
+  device.accounts.mockResolvedValueOnce([account("a")]).mockResolvedValue([{ ...account("a"), needsPassword: true }]);
+  device.status.mockReturnValueOnce(stale.promise).mockResolvedValue({ accountId: "a", configured: false, needsPassword: true });
+  const first = loadAccounts();
+  backend.listeners.get("drive:accounts")!({ data: null });
+  await vi.waitFor(() => expect(drive.status?.needsPassword).toBe(true));
+  stale.resolve({ accountId: "a", configured: true } as DriveStatus);
+  await first;
+  expect(drive.status?.configured).toBe(false);
+  expect(accounts.list[0].needsPassword).toBe(true);
+});
+
+it.each([false, true])("settles playback once when the account event beats the device receipt (keep=%s)", async keep => {
+  await bootEvents();
+  accounts.keepPlaying = keep;
+  accounts.dialog = { kind: "signin", account: "" };
+  Object.assign(player, { owner: "a", presentation: "bar", playlist: [file("one")], index: 0 });
+  const result = gate<SignInResult>();
+  const status = { accountId: "b", configured: true } as DriveStatus;
+  device.finish.mockReturnValue(result.promise);
+  device.status.mockResolvedValue(status);
+  device.accounts.mockClear().mockResolvedValue([account("a"), account("b")]);
+  device.save.mockResolvedValue(true);
+  const signingIn = finishDeviceSignIn("device", 1);
+  backend.listeners.get("drive:accounts")!({ data: null });
+  await nextTick(); await nextTick();
+  expect(drive.status?.accountId).toBe("a");
+  result.resolve({ status, account: account("b"), failure: "", message: "", existed: false });
+  await signingIn;
+  expect(drive.status?.accountId).toBe("b");
+  expect(accounts.dialog).toBeNull();
+  expect(device.accounts).toHaveBeenCalledOnce();
+  expect(device.quota).toHaveBeenCalledOnce();
+  expect(device.save).toHaveBeenCalledTimes(keep ? 0 : 1);
+  expect(backend.stop).toHaveBeenCalledTimes(keep ? 0 : 1);
+  expect(player.presentation).toBe(keep ? "bar" : "off");
+});
+
+it.each(["commit", "playback"])("keeps C selected when it overtakes B during %s", async phase => {
+  await bootEvents();
+  accounts.dialog = { kind: "signin", account: "" };
+  Object.assign(player, { owner: "a", presentation: "bar", playlist: [file("one")], index: 0 });
+  const saved = gate<boolean>();
+  const result = gate<SignInResult>();
+  const receipt = { status: { accountId: "b", configured: true }, account: account("b"), existed: false, failure: "" } as SignInResult;
+  const final = { accountId: "c", configured: true } as DriveStatus;
+  device.finish.mockReturnValue(result.promise);
+  device.save.mockReturnValue(saved.promise);
+  device.switch.mockResolvedValue(final);
+  device.status.mockResolvedValue(final);
+  device.accounts.mockResolvedValue([account("a"), account("b"), account("c")]);
+  const login = finishDeviceSignIn("grant", 2);
+  if (phase === "playback") {
+    result.resolve(receipt);
+    await vi.waitFor(() => expect(device.save).toHaveBeenCalledOnce());
+    expect(accounts.switching).toBe("b");
+    expect(accounts.dialog).toBeNull();
+  }
+  const next = switchAccount("c");
+  await vi.waitFor(() => expect(accounts.switching).toBe("c"));
+  if (phase === "commit") {
+    expect(device.switch).not.toHaveBeenCalled();
+    result.resolve(receipt);
+  }
+  await vi.waitFor(() => expect(device.switch).toHaveBeenCalledWith("c"));
+  saved.resolve(true);
+  await login;
+  expect(await next).toBe(true);
+  expect(drive.status?.accountId).toBe("c");
+  expect(device.save).toHaveBeenCalledOnce();
+  expect(backend.stop).toHaveBeenCalledOnce();
+  expect(accounts.switching).toBe("");
+  expect(accounts.dialog).toBeNull();
+});
+
+it("settles playback on the committed account if a newer switch fails", async () => {
+  await bootEvents();
+  accounts.dialog = { kind: "signin", account: "" };
+  Object.assign(player, { owner: "a", presentation: "bar", playlist: [file("one")], index: 0 });
+  const result = gate<SignInResult>();
+  const status = { accountId: "b", configured: true } as DriveStatus;
+  device.finish.mockReturnValue(result.promise);
+  device.switch.mockRejectedValue(new Error("missing C"));
+  device.accounts.mockResolvedValue([account("a"), account("b")]);
+  device.status.mockResolvedValue(status);
+  const login = finishDeviceSignIn("grant", 3);
+  const next = switchAccount("c");
+  await vi.waitFor(() => expect(accounts.switching).toBe("c"));
+  result.resolve({ status, account: account("b"), failure: "", message: "", existed: false });
+  await login;
+  expect(await next).toBe(false);
+  expect(drive.status?.accountId).toBe("b");
+  expect(device.save).toHaveBeenCalledOnce();
+  expect(backend.stop).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])("recovers the committed receipt without repeating sign-in (shortcut=%s)", async shortcut => {
+  await bootEvents();
+  const resume = vi.fn();
+  accounts.dialog = { kind: "signin", account: shortcut ? "b" : "", shortcut: shortcut ? resume : undefined };
+  Object.assign(player, { owner: "a", presentation: "bar", playlist: [file("one")], index: 0 });
+  const status = { accountId: shortcut ? "a" : "b", configured: true } as DriveStatus;
+  device.status.mockResolvedValue(status);
+  device.accounts.mockResolvedValue([account("a"), account("b")]);
+  device.finish.mockRejectedValue(new Error("lost IPC response"));
+  device.recover.mockResolvedValue({ account: account("b"), status, failure: "", existed: shortcut });
+  const request = finishDeviceSignIn("grant", 2);
+  if (!shortcut) backend.listeners.get("drive:accounts")!({ data: null });
+  expect((await request).failure).toBe("");
+  expect(device.finish).toHaveBeenCalledExactlyOnceWith("grant");
+  expect(device.recover).toHaveBeenCalledExactlyOnceWith(2);
+  expect(drive.status?.accountId).toBe(status.accountId);
+  expect(accounts.dialog).toBeNull();
+  expect(device.save).toHaveBeenCalledTimes(shortcut ? 0 : 1);
+  expect(backend.stop).toHaveBeenCalledTimes(shortcut ? 0 : 1);
+  if (shortcut) expect(resume).toHaveBeenCalledExactlyOnceWith(true);
 });
 
 describe("manual playback resume policy", () => {

@@ -7,6 +7,7 @@ const backend = vi.hoisted(() => ({
   pendingRead: null as null | (() => Promise<ExternalOpen[]>),
   tucked: [] as number[],
   account: "a",
+  finish: vi.fn<() => Promise<SignInResult>>(),
   resolve: vi.fn(),
   remember: vi.fn(),
   queue: vi.fn(),
@@ -47,6 +48,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
     if (name === "ReadTorrent") return backend.read!(args[0] as string);
     if (name === "ClipboardShare") return backend.clipboard();
     if (name === "InspectShare") return { shareId: "Share_123", url: args[1], title: "Travel collection", owner: "Sample owner", status: "OK", statusText: "", fileCount: 1, entries: [], nextPageToken: "", passCodeToken: "share-capability" };
+    if (name === "FinishQRSignIn") return backend.finish();
     if (name === "SwitchAccount") backend.account = args[0] as string;
     if (name === "SwitchAccount" || name === "Status") return { configured: true, accountId: backend.account };
     if (name === "Accounts") return [{ id: "a", label: "Account A" }, { id: "b", label: "Account B" }];
@@ -57,7 +59,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
   return { DriveService: service, ExternalOpenService: service, PlayerService: service, AppearanceService: service, AppLockService: service, MenuBarService: service, NotifyService: service, TelemetryService: service };
 });
 
-import { accounts, appLock, assistant, clearTorrent, closeRelocate, cloudAdd, completeQRSignIn, confirmRelocate, createRelocateFolder, drive, externalOpen, loadAccounts, openAssistantFolderPicker, openPikPakShare, openShareFolderPicker, openSignIn, pickTorrent, relocate, searchRelocateFolders, switchAccount, ui, watchExternalOpen } from "./store";
+import { accounts, appLock, assistant, clearTorrent, closeRelocate, cloudAdd, finishDeviceSignIn, confirmRelocate, createRelocateFolder, drive, externalOpen, loadAccounts, openAssistantFolderPicker, openPikPakShare, openShareFolderPicker, openSignIn, pickTorrent, relocate, searchRelocateFolders, switchAccount, ui, watchExternalOpen } from "./store";
 import { closeAccountDialog, playAt, player, shortcutReview } from "./store";
 import ShortcutFolder from "./components/ShortcutFolder.vue";
 import { closeShareImport, shareImport } from "./shareimport";
@@ -66,6 +68,10 @@ import RelocateSheet from "./components/RelocateSheet.vue";
 
 const magnet = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789&dn=Example";
 const status = (id = "a") => ({ configured: true, accountId: id } as DriveStatus);
+function signInB() {
+  backend.finish.mockResolvedValueOnce({ status: status(backend.account), account: { id: "b", label: "Account B" }, existed: backend.account === "a" } as SignInResult);
+  return finishDeviceSignIn("grant-b", 1);
+}
 const meta = (path: string): TorrentMeta => ({
   path, name: path, hash: "0123456789012345678901234567890123456789", size: 1030,
   files: [{ index: 0, path: "video.mp4", size: 1000, category: "video" }, { index: 1, path: "notes.txt", size: 30, category: "document" }],
@@ -295,7 +301,7 @@ describe("local PKP shortcuts", () => {
     add(item);
     await vi.waitFor(() => expect(accounts.dialog).toMatchObject({ kind: "signin", account: "b" }));
     expect(backend.calls).toContain("Open");
-    if (success) await completeQRSignIn({ status: status(), account: { id: "b" }, existed: true } as SignInResult);
+    if (success) await signInB();
     else closeAccountDialog();
     await vi.waitFor(() => expect(backend.pending).toEqual([]));
     expect(backend.viewer).toHaveBeenCalledTimes(success ? 1 : 0);
@@ -1018,7 +1024,7 @@ describe("share intake alongside cloud add", () => {
     expect(shareImport.open).toBe(false);
     expect(backend.pending.map(p => p.id)).toEqual([92]);
     backend.account = "b";
-    await completeQRSignIn({ status: status("b"), account: { id: "b", label: "Account B" }, existed: false } as SignInResult);
+    await signInB();
     await vi.waitFor(() => expect(shareImport.url).toBe("https://mypikpak.com/s/After_signin"));
     expect(shareImport.account).toBe("b");
   });
@@ -1085,7 +1091,7 @@ describe("share intake alongside cloud add", () => {
     expect(backend.pending.map(p => p.id)).toEqual([43]);
     if (outcome === "complete") {
       backend.account = "b";
-      await completeQRSignIn({ status: status("b"), account: { id: "b", label: "Account B" }, existed: false } as SignInResult);
+      await signInB();
     } else accounts.dialog = null;
     await vi.waitFor(() => expect(shareImport.url).toBe(link));
     await vi.waitFor(() => expect(backend.pending).toEqual([]));

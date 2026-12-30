@@ -46,10 +46,10 @@ it("keeps the workspace dormant after shortcut close and preserves progressive r
   const second = new Promise(resolve => { finish = resolve; });
   backend.tasks.mockResolvedValueOnce({ tasks: [{ id: "one" }], nextPageToken: "p2" }).mockReturnValueOnce(second);
   const wake = backend.events.get("menubar:open")!;
-  wake();
+  wake({ data: 0 });
   await vi.waitFor(() => expect(backend.tasks).toHaveBeenCalledWith("a", "p2"));
   expect(currentTasks.value.map(t => t.id)).toEqual(["one"]);
-  wake();
+  wake({ data: 0 });
   finish({ tasks: [{ id: "two" }], nextPageToken: "" });
   await loadTasks();
   expect(currentTasks.value.map(t => t.id)).toEqual(["one", "two"]);

@@ -12,7 +12,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import Logo from "./Logo.vue";
-import { appLock, forgetAppLock, unlockApp, unlockWithPassword } from "../store";
+import { appLock, forgetAppLock, unlockApp, unlockWithPassword, watchAppLock } from "../store";
 import { t } from "../i18n";
 
 const state = computed(() => appLock.state);
@@ -50,6 +50,7 @@ const passwordError = computed(() => {
   return answer.value;
 });
 
+const readError = computed(() => state.value?.method === "unavailable" ? state.value.unavailable : "");
 const lead = computed(() =>
   passwordShown.value ? t("输入 PKP 独立密码以解锁并恢复原界面。") : t("完成身份验证以解锁并恢复原界面。"),
 );
@@ -177,9 +178,10 @@ onBeforeUnmount(() => clearInterval(tick));
       </div>
       <p class="kicker"><i aria-hidden="true"></i>{{ t("已锁定") }}</p>
       <h1 id="lock-title">{{ t("请先解锁 PKP") }}</h1>
-      <p class="lead">{{ lead }}</p>
+      <p class="lead" :role="readError ? 'alert' : undefined">{{ readError || lead }}</p>
 
-      <form v-if="passwordShown" class="password" :class="{ shaking }" @submit.prevent="submit" @animationend="shaking = false">
+      <button v-if="readError" ref="button" type="button" class="unlock" @click="watchAppLock()">{{ t("重试") }}</button>
+      <form v-else-if="passwordShown" class="password" :class="{ shaking }" @submit.prevent="submit" @animationend="shaking = false">
         <div class="field" :class="{ off: cooling }">
           <input
             ref="field"
@@ -220,13 +222,13 @@ onBeforeUnmount(() => clearInterval(tick));
         <Icon class="arrow" name="arrowRight" :size="17" />
       </button>
 
-      <div class="ways">
+      <div v-if="!readError" class="ways">
         <button v-if="!passwordShown && state?.hasPassword" type="button" class="link" @click="switchWay(true)">{{ t("改用独立密码") }}</button>
         <button v-if="passwordShown && systemReady" type="button" class="link" @click="switchWay(false)">{{ t("改用系统验证") }}</button>
         <button v-if="passwordShown" type="button" class="link" @click="openForget">{{ t("忘记密码？") }}</button>
         <button v-else-if="state && !state.hasPassword && systemSelected" type="button" class="link" @click="openForget">{{ t("无法使用系统验证？") }}</button>
       </div>
-      <p v-if="hint" class="hint" role="status">{{ hint }}</p>
+      <p v-if="!readError && hint" class="hint" role="status">{{ hint }}</p>
     </div>
 
     <footer class="bottom">

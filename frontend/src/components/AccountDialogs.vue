@@ -132,7 +132,7 @@ const leaveText = computed(() => {
 
 async function dismiss() {
   const d = dialog.value;
-  if (signin.value) await signin.value.cancel();
+  if (signin.value && !(await signin.value.cancel())) return;
   if (dialog.value === d) closeAccountDialog();
 }
 
@@ -161,7 +161,7 @@ function triggerFallback(): HTMLElement | null {
 
 <template>
   <AssistantSheet v-if="dialog" :key="dialog.kind + ':' + subject?.id" class="account-scrim"
-    labelledby="account-dialog-title" :focus-fallback="triggerFallback" @close="dismiss">
+    labelledby="account-dialog-title" :dismissable="!signin?.committing" :focus-fallback="triggerFallback" @close="dismiss">
     <h2 id="account-dialog-title">{{ title }}</h2>
     <div v-if="dialog.kind === 'signin'" class="body">
       <p class="lead">{{ dialog.account ? t("重新登录此账号即可恢复使用，原有任务仍归属该账号。") : t("添加更多 PikPak 账号，统一管理多个云盘空间。") }}</p>

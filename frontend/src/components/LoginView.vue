@@ -21,6 +21,12 @@ const netLabel = computed(() => {
   return PROXY_MODES.find((m) => m.key === s.mode)?.label ?? "";
 });
 
+async function leaveLogin(target: "privacy" | "updates" | "lan") {
+  if (form.value && !(await form.value.cancel())) return;
+  if (target === "lan") ui.route = "lan";
+  else openSettings(target);
+}
+
 async function closeNet() {
   netOpen.value = false;
   await nextTick();
@@ -68,9 +74,9 @@ async function closeNet() {
         {{ t("网络与代理") }} · {{ netLabel }}
       </p>
       <div class="settings-links">
-        <button class="quiet" type="button" @click="openSettings('privacy')">{{ t("tab|隐私与安全") }}</button>
-        <button class="quiet" type="button" @click="openSettings('updates')">{{ t("关于与更新") }}</button>
-        <button class="quiet" type="button" data-lan-entry @click="ui.route = 'lan'">{{ t("局域网共享") }}</button>
+        <button class="quiet" type="button" :disabled="form?.committing" @click="leaveLogin('privacy')">{{ t("tab|隐私与安全") }}</button>
+        <button class="quiet" type="button" :disabled="form?.committing" @click="leaveLogin('updates')">{{ t("关于与更新") }}</button>
+        <button class="quiet" type="button" :disabled="form?.committing" data-lan-entry @click="leaveLogin('lan')">{{ t("局域网共享") }}</button>
       </div>
     </section>
 

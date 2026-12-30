@@ -137,6 +137,7 @@ export default {
   },
   返回锁屏: { tw: "返回鎖定畫面", en: "Back to lock screen", ja: "ロック画面に戻る", ko: "잠금 화면으로 돌아가기" },
   "正在清除…": { tw: "正在清除…", en: "Clearing…", ja: "消去中…", ko: "지우는 중…" },
+  "部分本机记录未能清除，请检查本机存储权限。": { tw: "部分本機記錄未能清除，請檢查本機儲存權限。", en: "Some local records could not be cleared. Check storage permissions.", ja: "一部のローカル記録を消去できませんでした。ストレージの権限を確認してください。", ko: "일부 로컬 기록을 지우지 못했습니다. 저장소 권한을 확인하세요." },
   退出登录并清除本机数据: { tw: "登出並清除本機資料", en: "Sign out and clear local data", ja: "ログアウトして本機データを消去", ko: "로그아웃 및 로컬 데이터 삭제" },
 
   /* ---------- PrivacySettings ---------- */

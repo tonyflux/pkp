@@ -202,7 +202,7 @@ import { mergeMoving, pollDelay, retryLabel, taskMoving, uploadKey, type Transfe
 import { emptyQuery, parseSearch, searchText, sentenceSearch, type AIQuery, type ParsedSearch } from "./searchquery";
 import { viewerError, viewerKind, type ViewerKind } from "./viewer";
 import type { FolderCover, FolderStats } from "../bindings/github.com/tonyflux/pkp/internal/services";
-import { dropAccountSavedSearches, loadSavedSearches, removeSavedSearch, renameSavedSearch, savedSearches, saveSearch, updateSavedSearch, type SavedSearch, type SavedSearchCategory, type SavedSearchRange } from "./savedsearches";
+import { dropAccountSavedSearches, loadSavedSearches, pruneSavedSearches, removeSavedSearch, renameSavedSearch, savedSearches, saveSearch, updateSavedSearch, type SavedSearch, type SavedSearchCategory, type SavedSearchRange } from "./savedsearches";
 import { cancelMediaLibraryLoad, dropAccountMediaLibrary, loadMediaLibrary } from "./medialibrary";
 
 // Mirrors the services.Event* names on the Go side.
@@ -535,6 +535,10 @@ export const accounts = reactive({
   switching: "",
   // Continue Playing When Switching Accounts (LocalSettings.keepPlayingOnSwitch), off by default.
   keepPlaying: false,
+  // PikPak shares a single OAuth return target across browser tabs. Keep the
+  // reminder across form remounts, never the authorization URL.
+  needsBrowserTabConfirmation: false,
+  signInEpoch: 0,
   dialog: null as AccountDialog | null,
 });
 
@@ -945,20 +949,60 @@ export const appLock = reactive({
   note: "",
 });
 
+const resettingAccounts = ref(false);
 /** The lock screen is up in this window. */
-export const appLocked = computed(() => !!appLock.state?.locked);
-
+export const appLocked = computed(() => resettingAccounts.value || !!appLock.state?.locked);
 let lockListening = false;
+
+// A reset may have been initiated in a player/viewer which Go already closed.
+// Never reveal a pre-reset document, even if storage or the initiating RPC fails.
+function applyLockState(state: AppLockState) {
+  const previous = appLock.state;
+  if (resettingAccounts.value || (state.revision ?? 0) < (previous?.revision ?? 0) || (state.reset ?? 0) < (previous?.reset ?? 0)) return;
+  if (previous && (state.reset ?? 0) !== (previous.reset ?? 0)) {
+    void resetAccountWindow(state.enabled);
+    return;
+  }
+  appLock.state = state;
+  if (previous?.locked !== state.locked) appLock.note = "";
+}
+
+async function resetAccountWindow(partial: boolean) {
+  if (resettingAccounts.value) return;
+  resettingAccounts.value = true;
+  document.documentElement.dataset.locked = "";
+  if (inPlayerWindow || inViewerWindow) {
+    await Window.Close().catch(() => undefined);
+    return;
+  }
+  try {
+    const remaining = partial ? await DriveService.Accounts() : [];
+    const keep = new Set((remaining ?? []).map(a => a.id));
+    const cleared = pruneAccountCaches(id => !keep.has(id));
+    pruneSavedSearches(keep);
+    if (!cleared) throw new Error("account storage unavailable");
+  } catch (err) {
+    console.warn("applock: local account cleanup failed", err);
+    try { sessionStorage.setItem("pkp.cleanupFailed", "1"); } catch { /* storage unavailable */ }
+  } finally {
+    location.reload();
+  }
+}
+
+function pruneAccountCaches(remove: (id: string) => boolean): boolean {
+  for (const id of extensionConsents.keys()) if (remove(id)) extensionConsents.delete(id);
+  for (const [key, task] of Object.entries(offlineLinkTasks)) {
+    if (remove(task.account)) delete offlineLinkTasks[key];
+  }
+  const consents = saveExtensionConsents();
+  return saveOfflineLinkTasks() && consents;
+}
 
 /** watchAppLock reads how the lock stands and follows it; every window but the menu bar panel calls it first. */
 export async function watchAppLock(): Promise<void> {
   if (!lockListening) {
     lockListening = true;
-    Events.On(AppLockStateEvent, (event: { data: AppLockState }) => {
-      const was = appLock.state?.locked;
-      appLock.state = event.data;
-      if (was !== event.data.locked) appLock.note = "";
-    });
+    Events.On(AppLockStateEvent, ({ data }) => applyLockState(data));
     // Under the lock screen nothing of the page is drawn, focused or read
     // out (style.css): the old page is replaced, not dimmed.
     watch(
@@ -971,7 +1015,7 @@ export async function watchAppLock(): Promise<void> {
     );
   }
   try {
-    appLock.state = await AppLockService.State();
+    applyLockState(await AppLockService.State());
   } catch (err) {
     console.warn("applock: state unread", err);
   }
@@ -998,7 +1042,7 @@ function lockNote(r: AppLockResult, locked: boolean): string {
 async function lockCall(call: () => Promise<AppLockResult>): Promise<AppLockResult | null> {
   try {
     const r = await call();
-    appLock.state = r.state;
+    applyLockState(r.state);
     return r;
   } catch (err) {
     appLock.note = errorText(err);
@@ -1118,7 +1162,7 @@ export function manageLockPassword(): void {
 export async function setAppLockDelay(minutes: number): Promise<boolean> {
   try {
     await AppLockService.SetDelay(minutes);
-    appLock.state = await AppLockService.State();
+    applyLockState(await AppLockService.State());
     return true;
   } catch (err) {
     notify(t("无法保存自动锁定时间：{error}", { error: errorText(err) }), "error");
@@ -1152,18 +1196,12 @@ export async function unlockWithPassword(password: string): Promise<AppLockResul
 
 /** forgetAppLock is Forgot Password → Sign Out and Clear Local Data. The page starts afresh after: nothing of the old accounts stays in memory. */
 export async function forgetAppLock(): Promise<string> {
-  const accountIds = accounts.list.map((account) => account.id);
   try {
     await AppLockService.ForgetAndSignOut();
   } catch (err) {
     return errorText(err);
   }
-  try {
-    for (const id of accountIds) dropAccountSavedSearches(id);
-  } catch (err) {
-    return errorText(err);
-  }
-  location.reload();
+  await resetAccountWindow(false);
   return "";
 }
 
@@ -1376,6 +1414,7 @@ export function accountName(id: string): string {
 
 export async function refreshStatus() {
   const status = await DriveService.Status();
+  accounts.signInEpoch = Math.max(accounts.signInEpoch, status.signInEpoch ?? 0);
   drive.status = status;
   return status;
 }
@@ -1404,16 +1443,18 @@ export function accountKey(): string {
   return `${currentId.value}#${epoch}`;
 }
 
-// Account actions of this page in flight. They put the right account on
-// screen themselves; the backend's account event meanwhile only refreshes
-// the list.
+// A switch or sign-in refreshes the list itself. Replay a coalesced event
+// only when it didn't (e.g. a refused sign-in or an unrelated late change).
 let ownActions = 0;
+let accountVersion = 0;
+let appliedAccountVersion = 0;
 async function own<T>(fn: () => Promise<T>): Promise<T> {
   ownActions += 1;
   try {
     return await fn();
   } finally {
     ownActions -= 1;
+    if (!ownActions && appliedAccountVersion !== accountVersion) await loadAccounts();
   }
 }
 
@@ -1428,9 +1469,11 @@ async function own<T>(fn: () => Promise<T>): Promise<T> {
 let enteringAccount = 0;
 
 export async function loadAccounts() {
+  const version = accountVersion;
   const seen = epoch;
   const [list, status] = await Promise.all([DriveService.Accounts(), DriveService.Status()]).catch(() => [null, null]);
-  if (!list || !status || seen !== epoch) return;
+  if (!list || !status || seen !== epoch || version !== accountVersion) return;
+  accounts.signInEpoch = Math.max(accounts.signInEpoch, status.signInEpoch ?? 0);
   const before = accounts.list;
   accounts.list = list;
   for (const id of Object.keys(accountLicenses)) {
@@ -1454,8 +1497,16 @@ export async function loadAccounts() {
     const owner = list.find((a) => a.id === player.owner);
     if (!owner || owner.needsPassword) void ownerLost(before.find((a) => a.id === player.owner) ?? null, !owner);
   }
-  if (ownActions > 0 || accounts.switching) return;
   const was = drive.status;
+  // A successful receipt already installed its own status. A different
+  // session (especially an expiry) must be replayed after the mutation.
+  if (accounts.switching) return;
+  if (ownActions) {
+    if (was && status.accountId === was.accountId && status.configured === was.configured &&
+        status.needsPassword === was.needsPassword) appliedAccountVersion = version;
+    return;
+  }
+  appliedAccountVersion = version;
   if (status.accountId !== (was?.accountId ?? "")) {
     // Moved from elsewhere: show where the backend is.
     leaveScreen();
@@ -1565,8 +1616,17 @@ type MenuDelivery = Pick<MenuBarOpen, "id" | "viewer">;
 
 // Switches reach the backend one after another, in the order asked, so the
 // last one asked is also the one on screen there.
-let switchChain: Promise<unknown> = Promise.resolve();
+let switchChain: Promise<unknown> | undefined;
 let switchSerial = 0;
+
+// Serialize native mutations, not the potentially slow file and quota reads.
+function orderedSwitch<T>(change: () => Promise<T>): Promise<T> {
+  const call = switchChain ? switchChain.then(change) : change();
+  const tail = call.then(done, done);
+  switchChain = tail;
+  function done() { if (switchChain === tail) switchChain = undefined; }
+  return call;
+}
 
 /**
  * leaveScreen keeps where the account on screen was browsing, while it
@@ -1643,18 +1703,18 @@ export async function switchAccount(id: string, delivery?: MenuDelivery): Promis
       const serial = ++switchSerial;
       // Go checks a viewer delivery under the same lock as withdrawal. Keep
       // the old page, its drafts and playback intact until the switch commits.
-      const call = switchChain.then(() => delivery?.viewer
-        ? MenuBarService.SwitchViewerAccount(delivery.id)
-        : DriveService.SwitchAccount(id));
-      switchChain = call.catch(() => undefined);
       let status: DriveStatus | null;
       try {
-        status = await call;
+        status = await orderedSwitch(() => delivery?.viewer
+          ? MenuBarService.SwitchViewerAccount(delivery.id)
+          : DriveService.SwitchAccount(id));
       } catch (err) {
         if (serial !== switchSerial) return false;
         const back = await DriveService.Status().catch(() => null);
         if (serial !== switchSerial) return false;
         if (back && back.accountId !== currentId.value) {
+          await settlePlayback(back.accountId);
+          if (serial !== switchSerial) return false;
           clearSession();
           await enterAccount(back, {});
         } else {
@@ -2104,6 +2164,8 @@ export const playingElsewhere = computed(
   () => !inPlayerWindow && player.presentation !== "off" && !!player.owner && player.owner !== currentId.value,
 );
 
+let pausingOwner: Promise<string> | undefined;
+
 /**
  * settlePlayback applies the playback preference to a switch towards
  * target. Off — the default — another account's video is paused for good:
@@ -2112,8 +2174,14 @@ export const playingElsewhere = computed(
  * Continue Playing. It returns what to say about that, "" when nothing changed.
  */
 async function settlePlayback(target: string): Promise<string> {
+  if (pausingOwner) return pausingOwner;
   if (inPlayerWindow || player.presentation === "off" || !player.owner || player.owner === target || accounts.keepPlaying) return "";
-  return pauseOwner();
+  pausingOwner = pauseOwner();
+  try {
+    return await pausingOwner;
+  } finally {
+    pausingOwner = undefined;
+  }
 }
 
 /** pauseOwner stops the video playing and says whether its position was kept. */
@@ -2202,78 +2270,87 @@ export function openSignUp(): void {
   void Browser.OpenURL(SIGN_UP_URL).catch((err: unknown) => notify(t("无法打开注册网页：{error}", { error: errorText(err) }), "error"));
 }
 
-/**
- * submitSignIn sends a sign-in form: the sign-in page's, Add Account or Sign In Again.
- * A refusal comes back for the form to show, changing nothing. Success puts
- * the account on screen: a new one at its root, one already here where it
- * was browsing.
- */
-export async function submitSignIn(req: SignInRequest): Promise<SignInResult> {
-  return own(async () => {
-    let res: SignInResult;
-    try {
-      res = await DriveService.SignIn(req);
-    } catch (err) {
-      return { failure: "other", message: errorText(err) } as SignInResult;
-    }
-    return applySignInResult(res);
-  });
+// Like shortcut exports, each document owns a disjoint range across reloads.
+let signInSequence = mainPage * 2 ** 32;
+export function nextSignIn() { return ++signInSequence; }
+
+export function submitSignIn(req: SignInRequest): Promise<SignInResult> {
+  return signInWith(req.seq, () => DriveService.SignIn(req));
 }
 
-/** Password and QR sign-in share account switching and playback ownership. */
-export async function completeQRSignIn(res: SignInResult): Promise<SignInResult> {
-  return own(() => applySignInResult(res));
+export function finishDeviceSignIn(id: string, seq: number): Promise<SignInResult> {
+  return signInWith(seq, () => DriveService.FinishQRSignIn(id));
 }
 
-async function applySignInResult(res: SignInResult): Promise<SignInResult> {
-  if (res.failure) return res;
-  externalAccountChanges++;
+type SignInDialog = Extract<AccountDialog, { kind: "signin" }>;
+
+async function restoreSignInOwner(login: SignInDialog | null, res: SignInResult, current: boolean) {
   try {
-    const from = currentId.value;
-    const login = accounts.dialog?.kind === "signin" ? accounts.dialog : null;
-    if (login) accounts.dialog = null;
-    if (login?.shortcut || (res.account.id && res.account.id !== res.status.accountId)) {
-      void loadUploads();
-      try {
-        if (login?.account === from && res.status.accountId === from) {
-          if (!drive.status?.configured && ui.route === "files" && places.has(from)) restorePlace(from, false);
-          drive.status = res.status;
-          void loadAccountData();
-        }
-        await loadAccounts();
-      } finally {
-        login?.shortcut?.(res.account.id === login.account);
-      }
-      return res;
+    const id = currentId.value;
+    if (current && login?.account === id && res.status.accountId === id) {
+      if (!drive.status?.configured && ui.route === "files" && places.has(id)) restorePlace(id, false);
+      drive.status = res.status;
+      void loadAccountData();
     }
-    const id = res.status.accountId;
-    // Re-login installs a different queue. Reconcile parked records even when
-    // their successful cleanup won't emit another visible state.
-    removedAccounts.delete(id);
-    void loadUploads();
-    const paused = id !== from ? await settlePlayback(id) : "";
-    const name = accountLabel(res.account);
-    if (id === from) {
-      // Signing In Again to the account on screen — or adding it again — comes
-      // back where it was browsing.
-      leaveScreen();
-      await enterAccount(res.status, { message: t("「{name}」已重新登录", { name }) });
-      return res;
-    }
-    leaveScreen();
-    accounts.switching = id;
-    const message = [res.existed ? t("已切换到「{name}」", { name }) : t("已添加并切换到「{name}」", { name }), paused].filter(Boolean).join(" · ");
-    await enterAccount(res.status, { fresh: !res.existed, message });
-    return res;
+    await loadAccounts();
   } finally {
-    externalAccountChanges--;
-    if (!externalAccountChanges) void refreshExternalOpen();
+    login?.shortcut?.(res.account.id === login.account && !res.account.needsPassword);
   }
 }
 
-/** cancelSignIn calls off a sign-in in flight: a late success is not kept. */
-export async function cancelSignIn() {
-  await DriveService.CancelSignIn().catch(() => undefined);
+function signInWith(seq: number, commit: () => Promise<SignInResult>) {
+  const login = accounts.dialog?.kind === "signin" ? accounts.dialog : null;
+  const before = switchSerial;
+  return own(async () => {
+    const res = await orderedSwitch(async () => {
+      try {
+        return await commit();
+      } catch (err) {
+        // A lost reply must never cause a second credential write.
+        const receipt = await DriveService.RecoverSignIn(seq).catch(() => null);
+        if (receipt && receipt.failure !== "cancelled") return receipt;
+        return { failure: "other", message: errorText(err) } as SignInResult;
+      }
+    });
+    if (res.failure) return res;
+    externalAccountChanges++;
+    try {
+      const from = currentId.value;
+      const id = res.status.accountId;
+      const restoreOnly = !!login?.shortcut || (!!res.account.id && res.account.id !== id);
+      const current = before === switchSerial;
+      if (current && !restoreOnly) {
+        rememberPlace();
+        accounts.switching = id;
+        switchSerial++;
+      }
+      const serial = switchSerial;
+      if (login && accounts.dialog === login) accounts.dialog = null;
+      void loadUploads();
+      if (restoreOnly) {
+        await restoreSignInOwner(login, res, current);
+        return res;
+      }
+      if (!current) return res;
+      removedAccounts.delete(id);
+      const paused = id !== from ? await settlePlayback(id) : "";
+      if (serial !== switchSerial) return res;
+      clearSession();
+      const name = accountLabel(res.account);
+      const switched = id === from ? t("「{name}」已重新登录", { name })
+        : res.existed ? t("已切换到「{name}」", { name }) : t("已添加并切换到「{name}」", { name });
+      await enterAccount(res.status, { fresh: !res.existed, message: [switched, paused].filter(Boolean).join(" · ") });
+      return res;
+    } finally {
+      if (res.message) notify(res.message, "error");
+      externalAccountChanges--;
+      if (!externalAccountChanges) void refreshExternalOpen();
+    }
+  });
+}
+
+export function cancelSignIn(seq: number) {
+  return DriveService.CancelSignIn(seq).catch(() => undefined);
 }
 
 /** renameAccount sets an account's Local Note. */
@@ -2304,28 +2381,18 @@ export async function removeAccount(id: string): Promise<boolean> {
     try {
       status = await DriveService.RemoveAccount(id);
     } catch (err) {
-      // Not removed: nothing changed, and the dialog says so.
+      // A partial cleanup may already have ended the session.
       notify(t("无法移除「{name}」：{error}", { name, error: errorText(err) }), "error");
       await loadAccounts();
       return false;
     }
     removedAccounts.add(id);
     uploadRead = undefined;
-    let cleanupError = "";
+    let cleanupError = pruneAccountCaches(key => key === id) ? "" : t("部分本机记录未能清除，请检查本机存储权限。");
+    dropAccountMediaLibrary(id);
+    clearLinkPreviewCache();
     try {
       dropAccountSavedSearches(id);
-      dropAccountMediaLibrary(id);
-      clearExtensionConsent(id);
-      const offlinePrefix = `${id}\n`;
-      let removedOffline = false;
-      for (const k of Object.keys(offlineLinkTasks)) {
-        if (k.startsWith(offlinePrefix)) {
-          delete offlineLinkTasks[k];
-          removedOffline = true;
-        }
-      }
-      if (removedOffline) saveOfflineLinkTasks();
-      clearLinkPreviewCache();
     } catch (err) {
       cleanupError = errorText(err);
     }
@@ -5369,13 +5436,10 @@ function loadExtensionConsents(): Map<string, string> {
   return map;
 }
 
-function saveExtensionConsents(map: Map<string, string>): void {
-  try {
-    if (map.size === 0) localStorage.removeItem(EXTENSION_CONSENT_KEY);
-    else localStorage.setItem(EXTENSION_CONSENT_KEY, JSON.stringify(Object.fromEntries(map)));
-  } catch {
-    // Ignore storage errors in restricted contexts.
-  }
+function saveExtensionConsents(): boolean {
+  return extensionConsents.size
+    ? preferences.setItem(EXTENSION_CONSENT_KEY, JSON.stringify(Object.fromEntries(extensionConsents)))
+    : preferences.removeItem(EXTENSION_CONSENT_KEY);
 }
 
 /** Per-account persisted consent fingerprint for turns using skills or MCP tools. */
@@ -5384,7 +5448,7 @@ const extensionConsents = loadExtensionConsents();
 export function rememberExtensionConsent(account: string, fingerprint: string): void {
   if (!account || !fingerprint) return;
   extensionConsents.set(account, fingerprint);
-  saveExtensionConsents(extensionConsents);
+  saveExtensionConsents();
 }
 
 export function hasRememberedExtensionConsent(account: string, fingerprint: string): boolean {
@@ -5403,7 +5467,7 @@ export function hasRememberedExtensionConsent(account: string, fingerprint: stri
 export function clearExtensionConsent(account?: string): void {
   if (account) extensionConsents.delete(account);
   else extensionConsents.clear();
-  saveExtensionConsents(extensionConsents);
+  saveExtensionConsents();
 }
 /** The confirmed card owns its account and receipt until submission ends. */
 let cardRun: { card: Card; account: string; stop: boolean } | null = null;
@@ -6010,7 +6074,8 @@ async function startTurn(text: string, range: AskScope = assistant.scope, retryS
   }
   const hasExtensions = !!skillConfig.skills?.length || !!externalTools?.length;
   const extFingerprint = hasExtensions ? extensionConsentFingerprint(account, s, skillConfig.skills ?? [], externalTools) : "";
-  const extensionRemembered = hasExtensions && hasRememberedExtensionConsent(account, extFingerprint);
+  // An account re-added under the same key has no native metadata consent.
+  const extensionRemembered = hasExtensions && !!accountById(account)?.aiConsent && hasRememberedExtensionConsent(account, extFingerprint);
   const turn = await runTurn(
     {
       chat,
@@ -10847,19 +10912,15 @@ function loadOfflineLinkTasks(): Record<string, OfflineLinkRecord> {
 
 const offlineLinkTasks = reactive<Record<string, OfflineLinkRecord>>(loadOfflineLinkTasks());
 
-function saveOfflineLinkTasks() {
-  try {
-    const entries = Object.entries(offlineLinkTasks)
-      .sort((a, b) => b[1].at - a[1].at)
-      .slice(0, OFFLINE_LINK_TASKS_LIMIT);
-    const keep = new Set(entries.map(([k]) => k));
-    for (const k of Object.keys(offlineLinkTasks)) {
-      if (!keep.has(k)) delete offlineLinkTasks[k];
-    }
-    localStorage.setItem(OFFLINE_LINK_TASKS_KEY, JSON.stringify(Object.fromEntries(entries)));
-  } catch {
-    // Ignore storage quota/availability errors.
+function saveOfflineLinkTasks(): boolean {
+  const entries = Object.entries(offlineLinkTasks);
+  if (entries.length > OFFLINE_LINK_TASKS_LIMIT) {
+    entries.sort((a, b) => b[1].at - a[1].at);
+    for (let i = OFFLINE_LINK_TASKS_LIMIT; i < entries.length; i++) delete offlineLinkTasks[entries[i][0]];
   }
+  return entries.length
+    ? preferences.setItem(OFFLINE_LINK_TASKS_KEY, JSON.stringify(offlineLinkTasks))
+    : preferences.removeItem(OFFLINE_LINK_TASKS_KEY);
 }
 
 function recordOfflineLinkResults(account: string, results: readonly OfflineResult[]) {
@@ -12382,7 +12443,13 @@ export async function bootstrap() {
     Events.On(PlayerCommandEvent, (event: { data: PlayerCommand }) => onPlayerCommand(event.data));
     Events.On(PlayerWindowClosedEvent, ({ data }) => playerWindowClosed(data));
     // An account signed in, switched, renamed, removed or its session ended.
-    Events.On(AccountsEvent, () => void loadAccounts());
+    Events.On(AccountsEvent, () => {
+      accountVersion++;
+      if (!ownActions) void loadAccounts();
+    });
+    Events.On("drive:signin-closed", ({ data }) => {
+      accounts.signInEpoch = Math.max(accounts.signInEpoch, data);
+    });
     // A Film and TV Organization run or its Undo as its changes finish, for the run's account only.
     Events.On(OrganizeProgressEvent, (event: { data: OrganizeProgress }) => {
       const p = event.data;
@@ -12418,10 +12485,14 @@ export async function bootstrap() {
     );
     // The window came back from the menu bar, desktop edge dock (or the Dock), maybe with something to show.
     const wake = () => {
+      if (!ownActions && appliedAccountVersion !== accountVersion) void loadAccounts();
       void startWorkspace();
       void drainMenuOpens();
     };
-    Events.On(MenuBarOpenEvent, wake);
+    Events.On(MenuBarOpenEvent, ({ data }) => {
+      accounts.signInEpoch = Math.max(accounts.signInEpoch, data);
+      wake();
+    });
     Events.On(MenuBarWithdrawEvent, ({ data }) => withdrawMenuOpen(data));
     window.addEventListener("pagehide", () => { menuPageReady = false; });
     window.addEventListener("focus", wake);
@@ -12490,6 +12561,12 @@ export async function bootstrap() {
   if (status.needsPassword) {
     notify(t("「{name}」的登录已失效，请重新登录", { name: accountName(status.accountId) }), "error");
   }
+  try {
+    if (sessionStorage.getItem("pkp.cleanupFailed")) {
+      sessionStorage.removeItem("pkp.cleanupFailed");
+      notify(t("部分本机记录未能清除，请检查本机存储权限。"), "error");
+    }
+  } catch { /* storage unavailable */ }
   if (workspaceActive.value) await startWorkspace();
 }
 

@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp, nextTick } from "vue";
 
-const actions = vi.hoisted(() => ({ unlock: vi.fn(), forget: vi.fn() }));
+const actions = vi.hoisted(() => ({ state: vi.fn(), unlock: vi.fn(), forget: vi.fn() }));
 vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => ({
-  AppLockService: { Unlock: actions.unlock, ForgetAndSignOut: actions.forget },
+  AppLockService: { State: actions.state, Unlock: actions.unlock, ForgetAndSignOut: actions.forget },
   DriveService: {}, PlayerService: {}, AppearanceService: {}, ExternalOpenService: {},
   MenuBarService: {}, NotifyService: {}, TelemetryService: {},
 }));
@@ -37,6 +37,21 @@ function button(host: HTMLElement, text: string): HTMLButtonElement {
   expect(found).toBeDefined();
   return found!;
 }
+
+it("re-reads damaged settings without authenticating or discarding account data", async () => {
+  const host = await screen();
+  appLock.state = { ...base, method: "unavailable", unavailable: "restore settings.json" };
+  await nextTick();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("settings.json");
+  expect(host.textContent).not.toContain("无法使用系统验证？");
+  expect(host.textContent).not.toContain("忘记密码？");
+  actions.state.mockResolvedValue({ ...base, method: "password", hasPassword: true });
+  button(host, "重试").click();
+  await vi.waitFor(() => expect(host.querySelector('input[type="password"]')).not.toBeNull());
+  expect(appLock.state?.locked).toBe(true);
+  expect(actions.unlock).not.toHaveBeenCalled();
+  expect(actions.forget).not.toHaveBeenCalled();
+});
 
 describe("unavailable system authentication", () => {
   it("allows retrying after the system recovers without clearing data", async () => {
