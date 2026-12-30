@@ -30,19 +30,19 @@ func TestLinuxPortalResponseRequiresActualSuccess(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		body []any
-		ok   bool
+		want string
 	}{
-		{"success", []any{uint32(0), results}, true},
-		{"cancelled", []any{uint32(1), results}, false},
-		{"failed", []any{uint32(2), results}, false},
-		{"unknown", []any{uint32(3), results}, false},
-		{"wrong results type", []any{uint32(0), "invalid"}, false},
-		{"wrong code type", []any{int32(0), results}, false},
-		{"missing results", []any{uint32(0)}, false},
-		{"empty", nil, false},
+		{"success", []any{uint32(0), results}, "opened"},
+		{"cancelled", []any{uint32(1), results}, "failed"},
+		{"failed", []any{uint32(2), results}, "failed"},
+		{"unknown", []any{uint32(3), results}, "unknown"},
+		{"wrong results type", []any{uint32(0), "invalid"}, "unknown"},
+		{"wrong code type", []any{int32(0), results}, "unknown"},
+		{"missing results", []any{uint32(0)}, "unknown"},
+		{"empty", nil, "unknown"},
 	} {
-		if err := linuxPortalResponse(tc.body); (err == nil) != tc.ok {
-			t.Errorf("%s: response error = %v", tc.name, err)
+		if got := signInLaunchResult(linuxPortalResponse(tc.body)); got != tc.want {
+			t.Errorf("%s: dispatch = %s, want %s", tc.name, got, tc.want)
 		}
 	}
 }
