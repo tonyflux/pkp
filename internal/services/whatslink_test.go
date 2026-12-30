@@ -1,11 +1,139 @@
 package services
 
 import (
+	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
+
+func TestPreviewLinkImageCacheIdleExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var cache linkPreviewCache
+		c := cache.imageCache()
+		c.put("old", "old", time.Now())
+		c.put("frame", "before", time.Now())
+		time.Sleep(time.Minute)
+		c.put("frame", "after", time.Now())
+		time.Sleep(whatsLinkImageTTL - time.Minute + time.Nanosecond)
+		synctest.Wait()
+		c.mu.Lock()
+		retained := len(c.entries) == 1 && c.bytes == len("after") && c.entries["frame"].value == "after"
+		c.mu.Unlock()
+		if !retained {
+			t.Fatal("old deadline did not release just the stale image")
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if len(c.entries) != 0 || c.bytes != 0 {
+			t.Fatal("idle cache retained the replacement past its deadline")
+		}
+	})
+}
+
+func TestPreviewLinkImageCacheReplacementAndExpiry(t *testing.T) {
+	var cache linkPreviewCache
+	c := cache.imageCache()
+	c.maxBytes = 8
+	now := time.Now()
+	c.put("a", "123456", now)
+	c.put("b", "12", now.Add(time.Second))
+	c.put("a", "1", now.Add(2*time.Second))
+	c.put("c", "12345", now.Add(3*time.Second))
+	c.put("oversized", "123456789", now.Add(4*time.Second))
+	if len(c.entries) != 3 || c.bytes != 8 {
+		t.Fatalf("replacement or oversized insert displaced valid entries: %d entries, %d bytes", len(c.entries), c.bytes)
+	}
+	if _, ok := c.get("oversized", now.Add(5*time.Second)); ok {
+		t.Fatal("cached oversized image")
+	}
+
+	// A replacement starts a fresh TTL; B expires first, then A on insert pressure.
+	now = now.Add(whatsLinkImageTTL + 2*time.Second)
+	if _, ok := c.get("b", now); ok || c.bytes != 6 {
+		t.Fatalf("expired lookup left %d bytes, want 6", c.bytes)
+	}
+	if got, ok := c.get("a", now); !ok || got != "1" {
+		t.Fatalf("replacement at TTL boundary = %q, %t", got, ok)
+	}
+	c.put("d", "123", now.Add(time.Second))
+	if _, ok := c.get("c", now.Add(time.Second)); !ok || len(c.entries) != 2 || c.bytes != 8 {
+		t.Fatalf("expiry sweep: got %d entries, %d bytes", len(c.entries), c.bytes)
+	}
+}
+
+func TestPreviewLinkImageCacheEvictsOldest(t *testing.T) {
+	var cache linkPreviewCache
+	c := cache.imageCache()
+	now := time.Now()
+	for i := range whatsLinkImageCacheCap {
+		c.put(string(rune('A'+i)), "1", now.Add(time.Duration(i)*time.Second))
+	}
+	now = now.Add(time.Minute)
+	c.put("extra", "2", now)
+	if _, ok := c.get("A", now); ok || len(c.entries) != whatsLinkImageCacheCap {
+		t.Fatal("count limit did not evict the oldest image")
+	}
+
+	// A large replacement can require several evictions even below the count cap.
+	c.maxBytes = whatsLinkImageCacheCap
+	c.put("extra", "1234", now)
+	for _, key := range []string{"B", "C", "D"} {
+		if _, ok := c.get(key, now); ok {
+			t.Fatalf("old image %q survived byte pressure", key)
+		}
+	}
+	if got, ok := c.get("extra", now); !ok || got != "1234" || c.bytes != c.maxBytes {
+		t.Fatalf("large replacement = %q, %t; bytes = %d", got, ok, c.bytes)
+	}
+}
+
+func TestPreviewLinkImageLargeFrames(t *testing.T) {
+	var cache linkPreviewCache
+	c := cache.imageCache()
+	now := time.Now()
+	data := strings.Repeat("\xff\x01", whatsLinkImageMaxBytes/2)
+	want := "data:image/webp;base64," + base64.StdEncoding.EncodeToString([]byte(data))
+	for i, length := range []int64{whatsLinkImageMaxBytes, -1} {
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(data)), ContentLength: length}
+		got, err := whatsLinkImageDataURL(resp, "image/webp")
+		if err != nil || got != want {
+			t.Fatalf("ContentLength %d: incorrect data URL (%d bytes), err = %v", length, len(got), err)
+		}
+		for _, key := range []string{"abc", "def"}[i] {
+			c.put(string(key), got, now)
+			now = now.Add(time.Second)
+		}
+	}
+	for _, key := range "abcdef" {
+		_, ok := c.get(string(key), now)
+		if ok != (key >= 'c') {
+			t.Fatalf("cache hit for %c = %t, want only four most recent frames", key, ok)
+		}
+	}
+}
+
+func TestPreviewLinkImageRejectsInvalidBodies(t *testing.T) {
+	large := strings.Repeat("x", whatsLinkImageMaxBytes+1)
+	for _, tc := range []struct {
+		length int64
+		body   string
+	}{
+		{-1, ""},
+		{5, "abc"},
+		{whatsLinkImageMaxBytes + 1, large},
+		{-1, large},
+	} {
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(tc.body)), ContentLength: tc.length}
+		if got, err := whatsLinkImageDataURL(resp, "image/jpeg"); err == nil || got != "" {
+			t.Errorf("accepted %d bytes with ContentLength %d", len(tc.body), tc.length)
+		}
+	}
+}
 
 func TestPreviewLinkHeadersParseAndCache(t *testing.T) {
 	var apiHits, imgHits int
@@ -87,7 +215,7 @@ func TestPreviewLinkHeadersParseAndCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PreviewLinkImage: %v", err)
 	}
-	if !strings.HasPrefix(dataURL, "data:image/jpeg;base64,") {
+	if dataURL != "data:image/jpeg;base64,/9j/2Q==" {
 		t.Fatalf("unexpected dataURL: %q", dataURL)
 	}
 	if _, err := d.PreviewLinkImage(srv.URL + "/image/abc123"); err != nil {

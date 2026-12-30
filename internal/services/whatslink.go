@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"weak"
 
 	"github.com/tonyflux/pkp/internal/netproxy"
 	"github.com/tonyflux/pkp/internal/torrent"
@@ -30,6 +32,7 @@ const (
 	whatsLinkMaxURLLen     = 2048
 	whatsLinkMetaCacheCap  = 128
 	whatsLinkImageCacheCap = 32
+	whatsLinkImageBudget   = 12 << 20 // Encoded data URLs, including their prefixes.
 	whatsLinkMetaTTL       = 15 * time.Minute
 	whatsLinkImageTTL      = 30 * time.Minute
 )
@@ -38,6 +41,7 @@ var (
 	whatsLinkBaseURL    = whatsLinkDefaultBase
 	whatsLinkHTTPClient = func() *http.Client { return netproxy.Client() }
 	whatsLinkBTMH       = regexp.MustCompile(`^urn:btmh:1220([0-9a-f]{64})$`)
+	errWhatsLinkImage   = errors.New("screenshot image too large or unreadable")
 )
 
 // LinkScreenshot is one preview frame returned by WhatsLink.
@@ -63,26 +67,62 @@ type ttlEntry[V any] struct {
 }
 
 type ttlCache[V any] struct {
-	mu      sync.Mutex
-	entries map[string]ttlEntry[V]
-	cap     int
-	ttl     time.Duration
+	mu         sync.Mutex
+	entries    map[string]ttlEntry[V]
+	cap        int
+	ttl        time.Duration
+	byteLen    func(V) int
+	maxBytes   int
+	bytes      int
+	expireIdle bool
+	timer      *time.Timer
+}
+
+// remove runs under mu, including on replacement and expiry.
+func (c *ttlCache[V]) remove(key string) {
+	if c.byteLen != nil {
+		c.bytes -= c.byteLen(c.entries[key].value)
+	}
+	delete(c.entries, key)
+}
+
+// Sweep current deadlines under mu, so a replaced key never inherits an old expiry.
+func (c *ttlCache[V]) sweep(now time.Time) (string, time.Time) {
+	var oldestKey string
+	var oldestTime time.Time
+	for k, v := range c.entries {
+		if now.After(v.expiresAt) {
+			c.remove(k)
+		} else if oldestTime.IsZero() || v.expiresAt.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = v.expiresAt
+		}
+	}
+	return oldestKey, oldestTime
+}
+
+func (c *ttlCache[V]) expire() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, next := c.sweep(time.Now())
+	if next.IsZero() {
+		c.timer = nil
+		return
+	}
+	// Image lookups include the exact deadline; sweep after it, not at it.
+	c.timer.Reset(time.Until(next) + time.Nanosecond)
 }
 
 func (c *ttlCache[V]) get(key string, now time.Time) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.entries == nil {
-		var zero V
-		return zero, false
-	}
 	entry, ok := c.entries[key]
 	if !ok {
 		var zero V
 		return zero, false
 	}
 	if now.After(entry.expiresAt) {
-		delete(c.entries, key)
+		c.remove(key)
 		var zero V
 		return zero, false
 	}
@@ -95,22 +135,34 @@ func (c *ttlCache[V]) put(key string, val V, now time.Time) {
 	if c.entries == nil {
 		c.entries = make(map[string]ttlEntry[V])
 	}
-	if _, exists := c.entries[key]; !exists && len(c.entries) >= c.cap {
-		var oldestKey string
-		var oldestTime time.Time
-		for k, v := range c.entries {
-			if now.After(v.expiresAt) {
-				delete(c.entries, k)
-			} else if oldestKey == "" || v.expiresAt.Before(oldestTime) {
-				oldestKey = k
-				oldestTime = v.expiresAt
-			}
-		}
-		if len(c.entries) >= c.cap && oldestKey != "" {
-			delete(c.entries, oldestKey)
-		}
+	if _, exists := c.entries[key]; exists {
+		c.remove(key)
 	}
-	c.entries[key] = ttlEntry[V]{value: val, expiresAt: now.Add(c.ttl)}
+	if c.byteLen != nil {
+		size := c.byteLen(val)
+		if size > c.maxBytes {
+			return
+		}
+		c.bytes += size
+	}
+	for len(c.entries) >= c.cap || c.bytes > c.maxBytes {
+		oldestKey, _ := c.sweep(now)
+		if len(c.entries) < c.cap && c.bytes <= c.maxBytes {
+			break
+		}
+		c.remove(oldestKey)
+	}
+	expiresAt := now.Add(c.ttl)
+	c.entries[key] = ttlEntry[V]{value: val, expiresAt: expiresAt}
+	if c.expireIdle && c.timer == nil {
+		// The image cache is embedded in DriveService; don't keep its owner alive.
+		ref := weak.Make(c)
+		c.timer = time.AfterFunc(time.Until(expiresAt)+time.Nanosecond, func() {
+			if cache := ref.Value(); cache != nil {
+				cache.expire()
+			}
+		})
+	}
 }
 
 type linkPreviewCache struct {
@@ -131,7 +183,10 @@ func (c *linkPreviewCache) metaCache() *ttlCache[LinkPreview] {
 func (c *linkPreviewCache) imageCache() *ttlCache[string] {
 	c.imagesOnce.Do(func() {
 		c.images.cap = whatsLinkImageCacheCap
+		c.images.maxBytes = whatsLinkImageBudget
+		c.images.byteLen = func(s string) int { return len(s) }
 		c.images.ttl = whatsLinkImageTTL
+		c.images.expireIdle = true
 	})
 	return &c.images
 }
@@ -336,12 +391,38 @@ func (d *DriveService) PreviewLinkImage(rawURL string) (string, error) {
 	default:
 		return "", errors.New("unsupported screenshot content type")
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, whatsLinkImageMaxBytes+1))
-	if err != nil || len(data) == 0 || len(data) > whatsLinkImageMaxBytes {
-		return "", errors.New("screenshot image too large or unreadable")
+	dataURL, err := whatsLinkImageDataURL(resp, mediaType)
+	if err != nil {
+		return "", err
 	}
-
-	dataURL := "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data)
 	d.linkPreview.imageCache().put(rawURL, dataURL, time.Now())
 	return dataURL, nil
+}
+
+func whatsLinkImageDataURL(resp *http.Response, mediaType string) (string, error) {
+	var src io.Reader = io.LimitReader(resp.Body, whatsLinkImageMaxBytes+1)
+	size := resp.ContentLength
+	if size <= 0 {
+		// Size the retained string exactly even for chunked responses.
+		data, err := io.ReadAll(src)
+		if err != nil {
+			return "", errWhatsLinkImage
+		}
+		size = int64(len(data))
+		src = bytes.NewReader(data)
+	}
+	if size == 0 || size > whatsLinkImageMaxBytes {
+		return "", errWhatsLinkImage
+	}
+	var out strings.Builder
+	out.Grow(len("data:;base64,") + len(mediaType) + base64.StdEncoding.EncodedLen(int(size)))
+	out.WriteString("data:")
+	out.WriteString(mediaType)
+	out.WriteString(";base64,")
+	enc := base64.NewEncoder(base64.StdEncoding, &out)
+	n, err := io.Copy(enc, src)
+	if err != nil || n != size || enc.Close() != nil {
+		return "", errWhatsLinkImage
+	}
+	return out.String(), nil
 }

@@ -269,12 +269,10 @@ func TestCatalogInstallWithFIFOSkillSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := strings.Repeat("b", 64)
-	stage := &catalogStage{owner: d, expires: time.Now().Add(time.Minute), root: root, configured: root, identity: info,
+	stage := &catalogStage{root: root, configured: root, identity: info,
 		files: map[string][]byte{"SKILL.md": []byte("---\nname: sample\ndescription: test\n---\ncontent")}, preview: AISkillCatalogPreview{Name: "sample"}}
-	catalogStages.Lock()
-	catalogStages.entries[token] = stage
-	catalogStages.Unlock()
-	defer func() { catalogStages.Lock(); delete(catalogStages.entries, token); catalogStages.Unlock() }()
+	catalogStages.put(token, stagedSkill[catalogStage]{d, stage}, time.Now())
+	defer lookupSkillStage(catalogStages, token, d, true)
 
 	done := make(chan error, 1)
 	go func() {

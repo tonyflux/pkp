@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -682,9 +683,8 @@ func TestCatalogTargetStatusAndNoOverwrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			token := "collision-" + kind
-			catalogStages.Lock()
-			catalogStages.entries[token] = &catalogStage{owner: d, expires: time.Now().Add(time.Minute), root: skills, configured: skills, identity: info, files: map[string][]byte{"SKILL.md": []byte("new")}, preview: AISkillCatalogPreview{Name: "sample"}}
-			catalogStages.Unlock()
+			stage := &catalogStage{root: skills, configured: skills, identity: info, files: map[string][]byte{"SKILL.md": []byte("new")}, preview: AISkillCatalogPreview{Name: "sample"}}
+			catalogStages.put(token, stagedSkill[catalogStage]{d, stage}, time.Now())
 			if _, err := d.AISkillCatalogInstall(token); err == nil {
 				t.Fatal("overwrote existing target")
 			}
@@ -717,10 +717,8 @@ func TestCatalogInstallPinnedAndNoOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := []byte("---\nname: sample\ndescription: test skill\n---\noriginal")
-	stage := &catalogStage{owner: d, expires: time.Now().Add(time.Minute), root: skills, configured: skills, identity: info, files: map[string][]byte{"SKILL.md": data, "references/guide.md": []byte("guide")}, preview: AISkillCatalogPreview{Name: "sample", Source: "owner/repo", Revision: "revision"}}
-	catalogStages.Lock()
-	catalogStages.entries["test-install-token"] = stage
-	catalogStages.Unlock()
+	stage := &catalogStage{root: skills, configured: skills, identity: info, files: map[string][]byte{"SKILL.md": data, "references/guide.md": []byte("guide")}, preview: AISkillCatalogPreview{Name: "sample", Source: "owner/repo", Revision: "revision"}}
+	catalogStages.put("test-install-token", stagedSkill[catalogStage]{d, stage}, time.Now())
 	result, err := d.AISkillCatalogInstall("test-install-token")
 	if err != nil {
 		t.Fatal(err)
@@ -749,9 +747,7 @@ func TestCatalogInstallPinnedAndNoOverwrite(t *testing.T) {
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatal("installed bytes differ")
 	}
-	catalogStages.Lock()
-	catalogStages.entries["test-overwrite-token"] = stage
-	catalogStages.Unlock()
+	catalogStages.put("test-overwrite-token", stagedSkill[catalogStage]{d, stage}, time.Now())
 	if _, err = d.AISkillCatalogInstall("test-overwrite-token"); err == nil {
 		t.Fatal("overwrote existing skill")
 	}
@@ -789,16 +785,14 @@ func TestCatalogChangedRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, _ := os.Stat(skills)
-	stage := &catalogStage{owner: d, expires: time.Now().Add(time.Minute), root: skills, configured: skills, identity: info, files: map[string][]byte{"SKILL.md": []byte("x")}, preview: AISkillCatalogPreview{Name: "sample"}}
+	stage := &catalogStage{root: skills, configured: skills, identity: info, files: map[string][]byte{"SKILL.md": []byte("x")}, preview: AISkillCatalogPreview{Name: "sample"}}
 	if err := os.Rename(skills, skills+"-old"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(skills, 0700); err != nil {
 		t.Fatal(err)
 	}
-	catalogStages.Lock()
-	catalogStages.entries["test-root-token"] = stage
-	catalogStages.Unlock()
+	catalogStages.put("test-root-token", stagedSkill[catalogStage]{d, stage}, time.Now())
 	if _, err := d.AISkillCatalogInstall("test-root-token"); err == nil || !strings.Contains(err.Error(), "changed") {
 		t.Fatalf("expected changed root, got %v", err)
 	}
@@ -1126,18 +1120,42 @@ func TestCatalogSourceRejectsServer(t *testing.T) {
 	}
 }
 
+func TestSkillPreviewIdleExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		catalog := newSkillStages[catalogStage](4)
+		upgrades := newSkillStages[skillUpgradeStage](8)
+		d := &DriveService{}
+		catalog.put("install", stagedSkill[catalogStage]{d, &catalogStage{}}, time.Now())
+		upgrades.put("upgrade", stagedSkill[skillUpgradeStage]{d, &skillUpgradeStage{}}, time.Now())
+		time.Sleep(9 * time.Minute)
+		if stage, _ := lookupSkillStage(catalog, "install", &DriveService{}, true); stage != nil {
+			t.Fatal("another owner could use the token")
+		}
+		if stage, _ := lookupSkillStage(catalog, "install", d, false); stage == nil {
+			t.Fatal("another owner invalidated the token")
+		}
+		if stage, _ := lookupSkillStage(upgrades, "upgrade", d, false); stage == nil {
+			t.Fatal("upgrade expired early")
+		}
+		time.Sleep(time.Minute + time.Nanosecond)
+		synctest.Wait()
+		if len(catalog.entries) != 0 || len(upgrades.entries) != 0 {
+			t.Fatal("idle skill previews retained past expiry")
+		}
+	})
+}
+
 func TestCatalogReadPreviewFile(t *testing.T) {
 	service := &DriveService{}
 	other := &DriveService{}
 	token := "read-preview-test"
-	catalogStages.Lock()
-	catalogStages.entries[token] = &catalogStage{owner: service, expires: time.Now().Add(time.Minute), files: map[string][]byte{
+	stage := &catalogStage{files: map[string][]byte{
 		"references/guide.md": []byte("reference text"),
 		"binary":              {0xff},
 		"large":               bytes.Repeat([]byte("x"), aiSkillFileLimit+1),
 	}}
-	catalogStages.Unlock()
-	defer func() { catalogStages.Lock(); delete(catalogStages.entries, token); catalogStages.Unlock() }()
+	catalogStages.put(token, stagedSkill[catalogStage]{service, stage}, time.Now())
+	defer lookupSkillStage(catalogStages, token, service, true)
 	if text, err := service.AISkillCatalogReadFile(token, "references/guide.md"); err != nil || text != "reference text" {
 		t.Fatalf("reference: %q %v", text, err)
 	}
@@ -1149,9 +1167,7 @@ func TestCatalogReadPreviewFile(t *testing.T) {
 	if _, err := other.AISkillCatalogReadFile(token, "references/guide.md"); err == nil {
 		t.Fatal("accepted another owner")
 	}
-	catalogStages.Lock()
-	catalogStages.entries[token].expires = time.Now().Add(-time.Second)
-	catalogStages.Unlock()
+	catalogStages.put(token, stagedSkill[catalogStage]{service, stage}, time.Now().Add(-catalogStages.ttl))
 	if _, err := service.AISkillCatalogReadFile(token, "references/guide.md"); err == nil {
 		t.Fatal("accepted expired preview")
 	}

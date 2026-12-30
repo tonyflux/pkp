@@ -58,8 +58,6 @@ type AISkillCatalogPreview struct {
 	TargetSkillName string   `json:"targetSkillName"`
 }
 type catalogStage struct {
-	owner      *DriveService
-	expires    time.Time
 	root       string
 	configured string
 	identity   os.FileInfo
@@ -67,10 +65,30 @@ type catalogStage struct {
 	preview    AISkillCatalogPreview
 }
 
-var catalogStages = struct {
-	sync.Mutex
-	entries map[string]*catalogStage
-}{entries: make(map[string]*catalogStage)}
+type stagedSkill[T any] struct {
+	owner *DriveService
+	data  *T
+}
+
+func newSkillStages[T any](limit int) *ttlCache[stagedSkill[T]] {
+	return &ttlCache[stagedSkill[T]]{cap: limit, ttl: 10 * time.Minute, expireIdle: true}
+}
+
+// Check ownership and consume a confirmation token in the same critical section.
+func lookupSkillStage[T any](c *ttlCache[stagedSkill[T]], token string, owner *DriveService, consume bool) (*T, time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[token]
+	if !ok || entry.value.owner != owner {
+		return nil, time.Time{}
+	}
+	if consume {
+		c.remove(token)
+	}
+	return entry.value.data, entry.expiresAt
+}
+
+var catalogStages = newSkillStages[catalogStage](4)
 var catalogRepo = regexp.MustCompile(`^[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,98}[A-Za-z0-9_])?/[A-Za-z0-9_.-]{1,100}$`)
 var catalogSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
@@ -1246,23 +1264,8 @@ func (d *DriveService) AISkillCatalogPreview(id, source, name, origin string) (A
 	}
 	sort.Strings(names)
 	preview := AISkillCatalogPreview{Token: token, Source: source, Name: name, Description: skill.Description, Instructions: string(files["SKILL.md"]), Files: names, License: license, SourceURL: sourceURL, Revision: revision, TargetPath: filepath.Join(root, name), TargetStatus: targetStatus, TargetSkillName: targetSkillName}
-	catalogStages.Lock()
-	defer catalogStages.Unlock()
-	now := time.Now()
-	oldest := ""
-	for k, v := range catalogStages.entries {
-		if now.After(v.expires) {
-			delete(catalogStages.entries, k)
-			continue
-		}
-		if oldest == "" || v.expires.Before(catalogStages.entries[oldest].expires) {
-			oldest = k
-		}
-	}
-	if len(catalogStages.entries) >= 4 {
-		delete(catalogStages.entries, oldest)
-	}
-	catalogStages.entries[token] = &catalogStage{owner: d, expires: now.Add(10 * time.Minute), root: root, configured: configured, identity: info, files: files, preview: preview}
+	stage := &catalogStage{root: root, configured: configured, identity: info, files: files, preview: preview}
+	catalogStages.put(token, stagedSkill[catalogStage]{d, stage}, time.Now())
 	return preview, nil
 }
 
@@ -1273,10 +1276,8 @@ func (d *DriveService) AISkillCatalogReadFile(token, name string) (string, error
 	if !catalogSafePath(name) {
 		return "", errors.New("invalid skill resource path")
 	}
-	catalogStages.Lock()
-	defer catalogStages.Unlock()
-	stage := catalogStages.entries[token]
-	if stage == nil || stage.owner != d || !time.Now().Before(stage.expires) {
+	stage, expires := lookupSkillStage(catalogStages, token, d, false)
+	if stage == nil || !time.Now().Before(expires) {
 		return "", errors.New("skill preview expired or invalid")
 	}
 	data, ok := stage.files[name]
@@ -1318,13 +1319,8 @@ func (d *DriveService) AISkillCatalogInstall(token string) (AISkillsConfig, erro
 	if application.System.IsServer() {
 		return AISkillsConfig{}, errors.New("local skills are unavailable in server mode")
 	}
-	catalogStages.Lock()
-	stage := catalogStages.entries[token]
-	if stage != nil && stage.owner == d {
-		delete(catalogStages.entries, token)
-	}
-	catalogStages.Unlock()
-	if stage == nil || stage.owner != d || time.Now().After(stage.expires) {
+	stage, expires := lookupSkillStage(catalogStages, token, d, true)
+	if stage == nil || time.Now().After(expires) {
 		return AISkillsConfig{}, errors.New("skill preview expired or invalid")
 	}
 	d.settingsMu.Lock()

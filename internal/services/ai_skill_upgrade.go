@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -50,8 +49,6 @@ type AISkillUpgradePreview struct {
 }
 
 type skillUpgradeStage struct {
-	owner               *DriveService
-	expires             time.Time
 	configured          string
 	root                string
 	name                string
@@ -64,10 +61,7 @@ type skillUpgradeStage struct {
 	preview             AISkillUpgradePreview
 }
 
-var skillUpgradeStages = struct {
-	sync.Mutex
-	entries map[string]*skillUpgradeStage
-}{entries: make(map[string]*skillUpgradeStage)}
+var skillUpgradeStages = newSkillStages[skillUpgradeStage](8)
 
 type checkableSkill struct {
 	name     string
@@ -376,24 +370,7 @@ func (d *DriveService) AIPrepareSkillUpgrade(id, name, expectedRoot string) (AIS
 	token := hex.EncodeToString(tokenBytes[:])
 	preview.Token = token
 
-	now := time.Now()
-	skillUpgradeStages.Lock()
-	oldest := ""
-	for k, v := range skillUpgradeStages.entries {
-		if !now.Before(v.expires) {
-			delete(skillUpgradeStages.entries, k)
-			continue
-		}
-		if oldest == "" || v.expires.Before(skillUpgradeStages.entries[oldest].expires) {
-			oldest = k
-		}
-	}
-	if len(skillUpgradeStages.entries) >= 8 {
-		delete(skillUpgradeStages.entries, oldest)
-	}
-	skillUpgradeStages.entries[token] = &skillUpgradeStage{
-		owner:               d,
-		expires:             now.Add(10 * time.Minute),
+	stage := &skillUpgradeStage{
 		configured:          configured,
 		root:                canonical,
 		name:                name,
@@ -405,7 +382,7 @@ func (d *DriveService) AIPrepareSkillUpgrade(id, name, expectedRoot string) (AIS
 		files:               files,
 		preview:             preview,
 	}
-	skillUpgradeStages.Unlock()
+	skillUpgradeStages.put(token, stagedSkill[skillUpgradeStage]{d, stage}, time.Now())
 	return preview, nil
 }
 
@@ -417,10 +394,8 @@ func (d *DriveService) AISkillUpgradeReadFile(token, name string) (string, error
 	if !catalogSafePath(name) {
 		return "", errors.New("invalid skill resource path")
 	}
-	skillUpgradeStages.Lock()
-	defer skillUpgradeStages.Unlock()
-	stage := skillUpgradeStages.entries[token]
-	if stage == nil || stage.owner != d || !time.Now().Before(stage.expires) {
+	stage, expires := lookupSkillStage(skillUpgradeStages, token, d, false)
+	if stage == nil || !time.Now().Before(expires) {
 		return "", i18n.New("升级预览已失效，请重新检查更新")
 	}
 	data, ok := stage.files[name]
@@ -440,13 +415,8 @@ func (d *DriveService) applySkillUpgrade(token string, trashMove func(string, st
 	if application.System.IsServer() {
 		return AISkillsConfig{}, i18n.New("服务器模式不支持升级本机技能")
 	}
-	skillUpgradeStages.Lock()
-	stage := skillUpgradeStages.entries[token]
-	if stage != nil && stage.owner == d {
-		delete(skillUpgradeStages.entries, token)
-	}
-	skillUpgradeStages.Unlock()
-	if stage == nil || stage.owner != d || !time.Now().Before(stage.expires) {
+	stage, expires := lookupSkillStage(skillUpgradeStages, token, d, true)
+	if stage == nil || !time.Now().Before(expires) {
 		return AISkillsConfig{}, i18n.New("升级预览已失效，请重新检查更新")
 	}
 
