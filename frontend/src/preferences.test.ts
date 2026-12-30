@@ -74,7 +74,7 @@ it.each(["getter", "methods", "missing"])("initializes window state and applies 
   expect(playback.rememberSpeed.value).toBe(false);
   expect(seek.seekInterval.value).toBe(15);
 
-  language.applyLanguage("ja", "ja");
+  await language.applyLanguage("ja", "ja");
   store.setThemeMode("dark");
   store.ui.wallpaper = "custom";
   store.forgetWallpaper();

@@ -565,16 +565,16 @@ describe("indexBlocked and retryable", () => {
     const { pref, locale } = i18n;
     try {
       for (const { value } of LOCALES) {
-        applyLanguage(value, value);
+        await applyLanguage(value, value);
         const saved = JSON.parse(JSON.stringify(await blockedTurn())) as Turn;
         const next = value === "en" ? "ja" : "en";
-        applyLanguage(next, next);
+        await applyLanguage(next, next);
         expect(saved.stop).toBe("end");
         expect(indexBlocked(saved)).toBe(true);
         expect(retryable(saved)).toBe(true);
       }
     } finally {
-      applyLanguage(pref, locale);
+      await applyLanguage(pref, locale);
     }
   });
 

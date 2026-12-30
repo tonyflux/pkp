@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import wails from "@wailsio/runtime/plugins/vite";
+import { localeCatalogs } from "./scripts/locale-catalogs";
 
 // https://vitejs.dev/config/
 export default defineConfig({
@@ -16,5 +17,5 @@ export default defineConfig({
       "/appearance": { target: process.env.PKP_SERVER || "http://localhost:8080", changeOrigin: true },
     },
   },
-  plugins: [vue(), wails("./bindings")],
+  plugins: [vue(), wails("./bindings"), localeCatalogs()],
 });

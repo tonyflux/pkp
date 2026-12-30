@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApp, nextTick, reactive, type App } from "vue";
+import { createApp, nextTick, reactive, ref, type App } from "vue";
 import type * as Dom from "../dom";
 import { applyLanguage } from "../i18n";
 import { appLock } from "../store";
@@ -15,7 +15,7 @@ vi.mock("../updatestore", () => ({
 }));
 vi.mock("../store", () => ({
   APP_LOCK_PRESETS: [0, 1, 5], MAX_APP_LOCK_DELAY: 1440,
-  appLock: reactive({ state: null, note: "" }), appLockSheet: reactive({ mode: "" }),
+  appLock: reactive({ state: null, note: "" }), appLocked: ref(false), appLockSheet: reactive({ mode: "" }),
   telemetry: reactive({ state: null, saving: false, error: "" }),
   lockDelayLabel: (n: number) => String(n), lockNow: vi.fn(), manageLockPassword: vi.fn(),
   setAppLockDelay: vi.fn(), setAppLockEnabled: vi.fn(), setAppLockMethod: vi.fn(),
@@ -23,8 +23,8 @@ vi.mock("../store", () => ({
 }));
 
 let app: App | undefined;
-beforeEach(() => {
-  applyLanguage("en", "en");
+beforeEach(async () => {
+  await applyLanguage("en", "en");
   vi.clearAllMocks();
 });
 afterEach(() => {

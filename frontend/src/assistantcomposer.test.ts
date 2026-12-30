@@ -4,7 +4,7 @@ import type { Account, DriveStatus, Entry } from "../bindings/github.com/tonyflu
 import { DriveService } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import AssistantComposer from "./components/AssistantComposer.vue";
 import RelocateSheet from "./components/RelocateSheet.vue";
-import { i18n } from "./i18n";
+import { applyLanguage } from "./i18n";
 import { accounts, assistant, closeRelocate, drive, relocate, ui } from "./store";
 
 let app: App | undefined;
@@ -37,7 +37,7 @@ afterEach(() => {
   host?.remove();
   document.querySelectorAll('.scope-menu').forEach((menu) => menu.remove());
   assistant.prompt = "";
-  i18n.locale = "zh-Hans";
+  void applyLanguage("zh-Hans", "zh-Hans");
   assistant.scope = {};
   drive.status = null;
   drive.trail = [];
@@ -99,7 +99,7 @@ describe("Assistant slash commands", () => {
 
   it("matches translated text and unified English commands without case sensitivity", async () => {
     const input = mount();
-    i18n.locale = "en";
+    await applyLanguage("en", "en");
     await type(input, "/EMOJI");
     let rows = host.querySelectorAll('[aria-label="Slash commands"] [role="option"]');
     expect(rows).toHaveLength(1);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ago, bytes, clock, day, kindLabel, maskLogin, stamp } from "./format";
+import { applyLanguage } from "./i18n";
 
 describe("bytes", () => {
   it("picks the unit and keeps two decimals under 10", () => {
@@ -32,6 +33,18 @@ describe("day / ago", () => {
 });
 
 describe("stamp", () => {
+  it("updates both date formats when switching languages without a reload", async () => {
+    const value = new Date(2026, 8, 14, 10, 15).toISOString();
+    expect(day(value)).toBe("2026/09/14");
+    expect(stamp(value, "", now)).toBe("9月14日 10:15");
+    try {
+      await applyLanguage("en", "en");
+      expect(day(value)).toBe("09/14/2026");
+      expect(stamp(value, "", now)).toBe("Sep 14 10:15");
+    } finally {
+      await applyLanguage("zh-Hans", "zh-Hans");
+    }
+  });
   // Built in local time, so the calendar-day boundaries hold in any zone.
   const now = new Date(2026, 9, 12, 0, 30);
   const at = (...p: [number, number, number, number, number]) => new Date(...p).toISOString();

@@ -29,7 +29,7 @@ import {
 import { presentSearchGroups } from "./assistantresults";
 import { bytes } from "./format";
 import { N_, t } from "./i18n";
-import catalog from "./locales";
+import indexStatus from "./locales/index-status";
 import type { FileClass } from "./media";
 import { nameError, PLAN_LIMIT } from "./organizer";
 import { emptyQuery, localDay, type AIAggregate, type AIQuery, type Played } from "./searchquery";
@@ -384,7 +384,7 @@ export interface Turn {
 }
 
 const INDEX_NOT_READY = N_("本地索引还在建立，完成后才能查找");
-const INDEX_NOT_READY_DETAILS = new Set([INDEX_NOT_READY, ...Object.values(catalog[INDEX_NOT_READY])]);
+const INDEX_NOT_READY_DETAILS = new Set([INDEX_NOT_READY, ...Object.values(indexStatus[INDEX_NOT_READY])]);
 
 /** A saved failed tool trace keeps its original language, even after the UI switches. */
 export function indexBlocked(turn: Pick<Turn, "traces">): boolean {

@@ -38,9 +38,11 @@ import medialibrary from "./medialibrary";
 import lan from "./lan";
 import shareimport from "./shareimport";
 import crashfeedback from "./crashfeedback";
+import indexStatus from "./index-status";
 
-const areas: Messages[] = [core, shell, accounts, store, settings, ai, assistant, assistantextensions, extensions, skillcatalog, skillsettings, mcpsettings, search, files, filetasks, history, player, transfers, panels, cleanup, shares, sync, updates, readerCore, readerBook, readerComic, readerTable, readerOffice, readerPdf, readerTimed, savedsearches, medialibrary, lan, shareimport, crashfeedback];
+const areas: Messages[] = [core, shell, accounts, store, settings, ai, assistant, indexStatus, assistantextensions, extensions, skillcatalog, skillsettings, mcpsettings, search, files, filetasks, history, player, transfers, panels, cleanup, shares, sync, updates, readerCore, readerBook, readerComic, readerTable, readerOffice, readerPdf, readerTimed, savedsearches, medialibrary, lan, shareimport, crashfeedback];
 
-const catalog: Messages = Object.assign({}, ...areas);
+// A missing key like "constructor" must fall back to the source, not call a built-in.
+const catalog: Messages = Object.assign(Object.create(null), ...areas);
 
 export default catalog;

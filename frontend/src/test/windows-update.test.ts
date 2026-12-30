@@ -21,7 +21,7 @@ afterEach(() => {
 
 describe("Windows updates", () => {
   it("offers restart, explains authorization, and identifies unsupported locations", async () => {
-    applyLanguage("en", "en");
+    await applyLanguage("en", "en");
     updates.state = {
       current: "1.0.1", supported: true, automatic: true, phase: "ready", error: "", lastChecked: "", received: 1024, notice: false,
       info: { version: "1.0.2", publishedAt: "2026-11-21T00:00:00Z", size: 1024, minOS: "10", compatible: true, notes: "" },
@@ -46,7 +46,7 @@ describe("Windows updates", () => {
   });
 
   it("offers the installer wizard for a legacy protocol", async () => {
-    applyLanguage("en", "en");
+    await applyLanguage("en", "en");
     updates.state = {
       current: "1.0.1", supported: true, automatic: true, phase: "ready", error: "", lastChecked: "", received: 1024, notice: false,
       info: Object.assign({ version: "1.0.2", publishedAt: "2026-11-21T00:00:00Z", size: 1024, minOS: "10", compatible: true, notes: "" }, { manualInstall: true }),

@@ -141,7 +141,7 @@ describe("AI extension settings navigation", () => {
   it("opens the appropriate panel and supports keyboard tab navigation", async () => {
     backend.answers.set("AIInspectSkills", () => ({ path: "", skills: [], problems: [] }));
     backend.answers.set("AIMCPServers", () => []);
-    applyLanguage("en", "en");
+    await applyLanguage("en", "en");
     await mount(false);
     button(host, t("AI 扩展")).click();
     await settle();
@@ -288,7 +288,7 @@ describe("account PKP license in Settings", () => {
   });
 
   it.each<Locale>(["zh-Hans", "zh-Hant", "en", "ja", "ko"])("renders localized license controls in %s", async (locale) => {
-    applyLanguage(locale, locale);
+    await applyLanguage(locale, locale);
     backend.check.mockResolvedValueOnce(license("a", false));
     await mount();
 

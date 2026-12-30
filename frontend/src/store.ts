@@ -6,7 +6,8 @@
  */
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { Browser, Clipboard, Dialogs, Events, Window } from "@wailsio/runtime";
-import { applyLanguage, i18n, isLocale, N_, t, type LanguagePref } from "./i18n";
+import { applyLanguageState, i18n, N_, t, type LanguagePref } from "./i18n";
+import { mainPage, windowRole } from "./windowRole";
 import { preferences } from "./preferences";
 import { pickLocalDirectory } from "./folderdialog";
 import { enqueueFileTask, fileTasks, settleFileTask, stopFileTask, taskCounts, taskFinished, type FileTask, type FileTaskItemState } from "./filetasks";
@@ -68,7 +69,6 @@ import type {
   PlayerSession,
   PlayerTrack,
   PlayerState,
-  LanguageState,
   SubtitleStyle,
   ProxyInput,
   ProxySettings,
@@ -229,18 +229,10 @@ const AppLockStateEvent = "applock:state";
  * the main window, which owns it; anything that changes the session is sent
  * back there to be done.
  */
-export const inPlayerWindow = new URLSearchParams(location.search).get("window") === "player";
-
-/** inMenuBarWindow is true in the menu bar panel's page (MenuBarWindow), which reads Go only. */
-export const inMenuBarWindow = new URLSearchParams(location.search).get("window") === "menubar";
-
-/** inEdgeDockWindow is true in the desktop right-edge floating dock window. */
-export const inEdgeDockWindow = new URLSearchParams(location.search).get("window") === "edgedock";
-
-export const inViewerWindow = new URLSearchParams(location.search).get("window") === "viewer";
-
-// Stamped by the desktop host. A replaced document cannot claim its successor's queue.
-export const mainPage = inPlayerWindow ? 0 : Number(document.documentElement.dataset.pkpPage || 0);
+const inPlayerWindow = windowRole === "player";
+const inMenuBarWindow = windowRole === "menubar";
+const inEdgeDockWindow = windowRole === "edgedock";
+export const inViewerWindow = windowRole === "viewer";
 // Standalone browser pages have no native placement handshake.
 export const workspaceActive = ref(!mainPage);
 
@@ -660,35 +652,11 @@ export function setSkin(skin: Skin) {
 
 // ---------- Interface Language ----------
 
-const LanguageStateEvent = "language:state";
-let languageListening = false;
-
-function applyLanguageState(s: LanguageState) {
-  if (isLocale(s.locale) && (s.preference === "system" || isLocale(s.preference))) applyLanguage(s.preference, s.locale);
-}
-
-/**
- * watchLanguage follows Interface Language as Go keeps it (settings.json), so every
- * window — main, player, menu bar panel — switches together; main.ts calls
- * it before mounting. Until Go answers, i18n.ts's last-known choice stands.
- */
-export async function watchLanguage(): Promise<void> {
-  if (!languageListening) {
-    languageListening = true;
-    Events.On(LanguageStateEvent, (event: { data: LanguageState }) => applyLanguageState(event.data));
-  }
-  try {
-    applyLanguageState(await DriveService.Language());
-  } catch (err) {
-    console.warn("language: unread", err);
-  }
-}
-
 /** setLanguage saves Interface Language for this computer; Go's text and every window follow. */
 export async function setLanguage(pref: LanguagePref) {
   if (pref === i18n.pref) return;
   const state = await run(t("保存界面语言"), () => DriveService.SetLanguage(pref));
-  if (state) applyLanguageState(state);
+  if (state) await applyLanguageState(state);
 }
 
 /** A custom wallpaper URL, or an empty string for the default background. */

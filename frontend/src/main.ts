@@ -1,7 +1,9 @@
 import { createApp } from "vue";
-import { System } from "@wailsio/runtime";
+import { Events, System } from "@wailsio/runtime";
 import { DriveService } from "../bindings/github.com/tonyflux/pkp/internal/services";
-import * as store from "./store";
+import { applyLanguageState, prepareLanguage } from "./i18n";
+import type * as store from "./store";
+import { mainPage, windowRole as role } from "./windowRole";
 import "./style.css";
 
 declare global {
@@ -12,10 +14,17 @@ declare global {
   }
 }
 
-if (import.meta.env.DEV) window.pkp = store;
-
-// UI language, in every window; the last choice draws the first frame.
-void store.watchLanguage();
+// The host can be locked. Never wait for its Language RPC before mounting
+// the lock screen, and never let a late reply undo a more recent event.
+const languageReady = prepareLanguage();
+let languageChanged = false;
+Events.On("language:state", ({ data }) => {
+  languageChanged = true;
+  void applyLanguageState(data);
+});
+void DriveService.Language().then(state => {
+  if (!languageChanged) return applyLanguageState(state);
+}).catch(err => console.warn("language: unread", err));
 
 // Keep imports in separate functions: Vite can merge ternary imports into
 // one preload list, loading the workspace CSS instead of the window's own.
@@ -26,11 +35,11 @@ const roots = {
   edgedock: () => import("./EdgeDockWindow.vue"),
   main: () => import("./MainWindow.vue"),
 };
-const role = store.inViewerWindow ? "viewer" : store.inEdgeDockWindow ? "edgedock"
-  : store.inMenuBarWindow ? "menubar" : store.inPlayerWindow ? "player" : "main";
-void roots[role]().then(({ default: component }) => {
+void Promise.all([roots[role](), languageReady]).then(async ([{ default: component }]) => {
+  // The dev harness must not pull the workspace into either utility window.
+  if (import.meta.env.DEV && role !== "menubar" && role !== "edgedock") window.pkp = await import("./store");
   createApp(component).mount("#app");
-  if (store.mainPage) System.invoke(`pkp:mounted:${store.mainPage}`);
+  if (mainPage) System.invoke(`pkp:mounted:${mainPage}`);
 }).catch(error => {
   if (role !== "viewer" && role !== "player") throw error;
   // A missing entry chunk fails before the component can report its mount.

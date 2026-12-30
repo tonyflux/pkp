@@ -1,6 +1,8 @@
 // Shared number formatting. Each surface says something different for a
 // missing value ("—" in a list, "Not provided" in the inspector, "" on a badge), so
 // the label is a parameter rather than a fifth copy of the loop.
+import { computed } from "vue";
+import type { Account } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import { intlTag, t } from "./i18n";
 
 /**
@@ -50,6 +52,12 @@ export function maskLogin(login: string): string {
   return chars.length <= 4 ? `${chars[0]}••` : `${chars.slice(0, 2).join("")}••${chars.slice(-2).join("")}`;
 }
 
+/** Local note, nickname or masked login. The menu panel needs no account store. */
+export function accountLabel(a: Pick<Account, "label" | "nickname" | "login"> & Partial<Pick<Account, "id">> | null | undefined): string {
+  if (!a) return "";
+  return a.label || a.nickname || maskLogin(a.login) || (a.id ? `PikPak · ${a.id.slice(0, 3)}…${a.id.slice(-3)}` : "PikPak");
+}
+
 /**
  * share says what part of a whole `ratio` is, in whole percent. It never
  * rounds a sliver down to 0% or a nearly full disk up to 100%: both would
@@ -72,11 +80,14 @@ export function clock(seconds: number, empty = "0:00"): string {
   return (h > 0 ? `${h}:` : "") + `${mm}:${String(s).padStart(2, "0")}`;
 }
 
+const fullDate = computed(() => new Intl.DateTimeFormat(intlTag(), { year: "numeric", month: "2-digit", day: "2-digit" }));
+const shortDate = computed(() => new Intl.DateTimeFormat(intlTag(), { month: "short", day: "numeric" }));
+
 /** day renders a timestamp as 2026/10/08 (the locale's numeric date); an unparsable one is `empty`. */
 export function day(ts: string | null | undefined, empty = "—"): string {
   const d = ts ? new Date(ts) : null;
   if (!d || Number.isNaN(d.getTime())) return empty;
-  return new Intl.DateTimeFormat(intlTag(), { year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+  return fullDate.value.format(d);
 }
 
 /** kindLabel names an entry's type the way the inspector and dock show it: "MP4 Video", "Folder", "File". */
@@ -115,7 +126,7 @@ export function stamp(ts: string | null | undefined, empty = "—", now = new Da
   if (at >= today && at < tomorrow) return t("今天 {time}", { time: hm });
   if (at >= yesterday && at < today) return t("昨天 {time}", { time: hm });
   if (d.getFullYear() === now.getFullYear()) {
-    return `${new Intl.DateTimeFormat(intlTag(), { month: "short", day: "numeric" }).format(d)} ${hm}`;
+    return `${shortDate.value.format(d)} ${hm}`;
   }
   return day(ts, empty);
 }

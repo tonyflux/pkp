@@ -3,7 +3,8 @@ import { DriveService, type Entry, type ShortcutProgress, type ShortcutReport } 
 import { onWindows } from "./dom";
 import { pickLocalDirectory } from "./folderdialog";
 import { t } from "./i18n";
-import { accountKey, accounts, appLocked, entryAccount, mainPage, notify, ui } from "./store";
+import { accountKey, accounts, appLocked, entryAccount, notify, ui } from "./store";
+import { mainPage } from "./windowRole";
 
 let serial = 0;
 

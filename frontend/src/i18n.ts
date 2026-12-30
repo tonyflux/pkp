@@ -13,11 +13,11 @@
 //
 // Go owns the choice (settings.json `language`, DriveService.SetLanguage) so
 // its notifications and errors match; every window follows `language:state`
-// (store.ts watchLanguage). localStorage keeps the last one for first paint.
+// (main.ts). localStorage keeps the last one for first paint.
 import { reactive } from "vue";
 import { preferences } from "./preferences";
-import catalog from "./locales";
 import type { Entry, Params, Text } from "./locales/types";
+import type { LanguageState } from "../bindings/github.com/tonyflux/pkp/internal/services";
 
 export type { Params } from "./locales/types";
 
@@ -34,6 +34,13 @@ export const LOCALES: readonly { value: Locale; label: string }[] = [
 ];
 
 const FIELD: Record<Exclude<Locale, "zh-Hans">, keyof Entry> = { "zh-Hant": "tw", en: "en", ja: "ja", ko: "ko" };
+// Static imports would preload every translation in every window, including zh-Hans.
+const catalogs = {
+  tw: () => import("./locales/index.ts?lang=tw"),
+  en: () => import("./locales/index.ts?lang=en"),
+  ja: () => import("./locales/index.ts?lang=ja"),
+  ko: () => import("./locales/index.ts?lang=ko"),
+};
 
 /** The tag Intl and <html lang> get for each locale. */
 const TAG: Record<Locale, string> = { "zh-Hans": "zh-CN", "zh-Hant": "zh-TW", en: "en-US", ja: "ja-JP", ko: "ko-KR" };
@@ -77,16 +84,44 @@ function initial(): { pref: LanguagePref; locale: Locale } {
   return { pref, locale: isLocale(last) ? last : resolveLocale(navigator.languages ?? [navigator.language]) };
 }
 
-export const i18n = reactive(initial());
+const saved = initial();
+// Source strings need no catalog. Load translations before publishing a
+// non-source locale, including to synchronous watchers in dom.ts.
+export const i18n = reactive({ pref: saved.pref, locale: "zh-Hans" as Locale });
 document.documentElement.lang = TAG[i18n.locale];
+let catalog: LocaleCatalog | undefined;
+let languageRequest = 0;
 
-/** applyLanguage puts a choice in force (Go's answer or event) and keeps it for the next first paint. */
-export function applyLanguage(pref: LanguagePref, locale: Locale) {
+export function prepareLanguage() {
+  return applyLanguage(saved.pref, saved.locale, false);
+}
+
+export function applyLanguageState(s: LanguageState) {
+  if (isLocale(s.locale) && (s.preference === "system" || isLocale(s.preference))) return applyLanguage(s.preference, s.locale);
+}
+
+/** Switch atomically even if a later choice overtakes a pending catalog read. */
+export async function applyLanguage(pref: LanguagePref, locale: Locale, persist = true) {
+  const request = ++languageRequest;
+  let next = catalog;
+  if (locale !== "zh-Hans" && locale !== i18n.locale) {
+    try {
+      next = (await catalogs[FIELD[locale]]()).default;
+    } catch (error) {
+      // A failed translation chunk must not strand a locked window. Keep
+      // the last usable language and don't overwrite the saved preference.
+      if (request === languageRequest) console.error("language: catalog unavailable", error);
+      return;
+    }
+  }
+  if (request !== languageRequest) return;
   i18n.pref = pref;
+  catalog = locale === "zh-Hans" ? undefined : next;
   i18n.locale = locale;
+  document.documentElement.lang = TAG[locale];
+  if (!persist) return;
   preferences.setItem(PREF_KEY, pref);
   preferences.setItem(LOCALE_KEY, locale);
-  document.documentElement.lang = TAG[locale];
 }
 
 /** intlTag is the locale's tag for Intl formatters. */
@@ -109,7 +144,8 @@ export function t(key: string, params?: Params): string {
   const locale = i18n.locale;
   let text: Text | undefined;
   if (locale !== "zh-Hans") {
-    text = catalog[key]?.[FIELD[locale]];
+    const entry = catalog?.[key];
+    text = typeof entry === "object" ? entry[FIELD[locale]] : entry;
     if (text === undefined && import.meta.env.DEV && !warned.has(key)) {
       warned.add(key);
       console.warn(`i18n: no ${locale} text for`, key);
