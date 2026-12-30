@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -552,7 +553,7 @@ func TestQRExistingAccountPersistenceFailureKeepsSession(t *testing.T) {
 					t.Fatal(err)
 				}
 				state := pollQR(t, svc, qr.ID, "error")
-				if state.Result != nil || svc.Status().AccountID != other.Account.ID || s.record() != beforeRecord || s.tokens != beforeTokens || s.client != beforeClient || s.uploads != beforeUploads || s.downloads != beforeDownloads || s.needsPassword != beforeParked {
+				if state.Result != nil || svc.Status().AccountID != other.Account.ID || !reflect.DeepEqual(s.record(), beforeRecord) || s.tokens != beforeTokens || s.client != beforeClient || s.uploads != beforeUploads || s.downloads != beforeDownloads || s.needsPassword != beforeParked {
 					t.Fatal("failed QR commit changed live account, current selection or queues")
 				}
 				if token, err := s.tokens.Current(); err != nil || token != beforeToken {

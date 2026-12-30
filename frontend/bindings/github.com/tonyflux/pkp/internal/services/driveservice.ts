@@ -1017,6 +1017,21 @@ export function RecentUnread(account: string): $CancellablePromise<$models.Recen
 }
 
 /**
+ * RecordPersonalChanges journals edits before the debounced network job.
+ * Merely switching to a different account never dirties its preferences.
+ */
+export function RecordPersonalChanges(account: string, changes: { [_ in string]?: string } | null, epoch: string, versions: { [_ in string]?: number } | null): $CancellablePromise<void> {
+    return $Call.ByID(1878194445, account, changes, epoch, versions);
+}
+
+/**
+ * RecoverPersonal gives an explicit Sync Now enough time to verify a backlog.
+ */
+export function RecoverPersonal(account: string, web: { [_ in string]?: string } | null): $CancellablePromise<$models.PersonalSyncResult> {
+    return $Call.ByID(2127622411, account, web);
+}
+
+/**
  * RegenerateAccessToken replaces the token of a personal-token session with a
  * new one; everything still using the old token stops working. A zero
  * lifetime keeps the old token's.
@@ -1486,6 +1501,14 @@ export function SetPersonalLogin(account: string, enabled: boolean): $Cancellabl
 }
 
 /**
+ * SetPersonalRoaming is separate from sign-in: an older approval never
+ * authorized automatic uploads, and turning sync off must work offline.
+ */
+export function SetPersonalRoaming(account: string, on: boolean): $CancellablePromise<$models.PersonalStatus> {
+    return $Call.ByID(1253802394, account, on);
+}
+
+/**
  * SetPlaybackQuality saves the rendition preference — "auto", "origin" or a
  * tier such as "720" — and applies it to the video playing now, from the
  * same position: volume, speed, the chosen audio and subtitle tracks and the
@@ -1701,6 +1724,22 @@ export function SyncPairs(): $CancellablePromise<foldersync$0.Pair[] | null> {
 
 export function SyncPause(id: string, paused: boolean): $CancellablePromise<void> {
     return $Call.ByID(37519804, id, paused);
+}
+
+/**
+ * SyncPersonal snapshots only PKP's own history. Official drive events and
+ * live URLs never enter the roaming document or the identity service.
+ */
+export function SyncPersonal(account: string, web: { [_ in string]?: string } | null): $CancellablePromise<$models.PersonalSyncResult> {
+    return $Call.ByID(417083178, account, web);
+}
+
+/**
+ * SyncPlaybackHistory neither imports nor seeds global preferences for a
+ * background account. It never enables sign-in or creates a login credential.
+ */
+export function SyncPlaybackHistory(account: string): $CancellablePromise<$models.PlaybackSyncResult> {
+    return $Call.ByID(1643195521, account);
 }
 
 /**

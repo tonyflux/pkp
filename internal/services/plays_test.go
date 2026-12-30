@@ -857,6 +857,84 @@ func TestPlaybackPositionNoRecordClearAndLive(t *testing.T) {
 	}
 }
 
+func TestLocalPlaybackPositionAfterCloudFailure(t *testing.T) {
+	var requests atomic.Int32
+	d := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if !authAndTokenRoutes(w, r) {
+			requests.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"error":"permission_denied","error_code":10}`)
+		}
+	})
+	s, _ := d.active()
+	l := s.playLog()
+	if err := l.opened(playRecord{FileID: "same", Name: "same.mp4", Position: 5, Duration: 100, PlayedAt: "2020-01-01T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	d.player = &PlayerService{track: playTrack{account: s.key, fileID: "same", record: l.active}}
+	d.player.track.observe("same", PlayerState{Position: 10, Duration: 100, Paused: true})
+	remote := roamingHistory{Plays: []roamingPlay{{"same", "same.mp4", 60, 100, time.Now().Add(time.Hour).UnixNano(), 0, 0}}}
+	if _, err := l.applyRoaming(remote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PlaybackPosition(s.key, "same"); err == nil {
+		t.Fatal("expected failed official lookup")
+	}
+	before := requests.Load()
+	check := func(want float64) {
+		t.Helper()
+		got, err := d.LocalPlaybackPosition(s.key, "same")
+		if err != nil || got == nil || !got.Local || !got.Available || got.Position != want {
+			t.Fatalf("local resume = %+v, %v; want %v", got, err, want)
+		}
+	}
+	check(60)
+	d.player.track.observe("same", PlayerState{Position: 11, Duration: 100})
+	check(11)
+	if err := l.forget("same"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.LocalPlaybackPosition(s.key, "same"); err != nil || got != nil {
+		t.Fatalf("forgotten play restored from live state: %+v %v", got, err)
+	}
+	rec := l.beginOpen("same")
+	rec.Name, rec.Position, rec.Duration = "again.mp4", 20, 100
+	if err := l.activate(rec, false); err != nil {
+		t.Fatal(err)
+	}
+	l.releaseOpen(rec)
+	check(20) // The player still has the revoked handle.
+	pending := l.beginOpen("unseen")
+	pending.Name = "unseen.mp4"
+	if err := l.activate(pending, true); err != nil {
+		t.Fatal(err)
+	}
+	l.releaseOpen(pending)
+	d.player.track = playTrack{account: s.key, fileID: "unseen", record: pending, fallback: true}
+	d.player.track.observe("unseen", PlayerState{Position: 7, Duration: 100})
+	if got, err := d.LocalPlaybackPosition(s.key, "unseen"); err != nil || got != nil {
+		t.Fatalf("provisional play published before confirmation: %+v %v", got, err)
+	}
+	d.player.track.observe("unseen", PlayerState{Position: 18, Duration: 100})
+	if got, err := d.LocalPlaybackPosition(s.key, "unseen"); err != nil || got == nil || got.Position != 18 || got.Duration != 100 {
+		t.Fatalf("confirmed progress missing before first write: %+v %v", got, err)
+	}
+	if err := l.clear(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.LocalPlaybackPosition(s.key, "unseen"); err != nil || got != nil {
+		t.Fatalf("revoked provisional handle restored after clear: %+v %v", got, err)
+	}
+	for _, account := range []string{"", "missing"} {
+		if _, err := d.LocalPlaybackPosition(account, "same"); !errors.Is(err, errNoSuchAccount) {
+			t.Fatalf("invalid owner %q: %v", account, err)
+		}
+	}
+	if requests.Load() != before {
+		t.Fatal("local resume contacted the cloud")
+	}
+}
+
 func TestPlaybackPositionCloudFailureOnLaterPage(t *testing.T) {
 	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
 		if authAndTokenRoutes(w, r) {

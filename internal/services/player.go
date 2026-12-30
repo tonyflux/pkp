@@ -261,6 +261,8 @@ type PlayerService struct {
 	onPlayback func(playTrack)
 	// onAudioTrack restarts AI captions when the selected sound changes.
 	onAudioTrack func()
+	// Startup can reject a style queued before mpv was available.
+	onStyleFailure func(SubtitleStyle)
 	// Order explicit choices through the settings write without holding the
 	// playback locks across filesystem work or roaming notifications.
 	choiceMu      sync.Mutex
@@ -1223,7 +1225,14 @@ func (p *PlayerService) withContext(fn func(context.Context) error) error {
 // property observations, which do not survive a process restart.
 func (p *PlayerService) ensureRunning(ctx context.Context) error {
 	p.startMu.Lock()
-	defer p.startMu.Unlock()
+	var rejected SubtitleStyle
+	defer func() {
+		// Settings commits take native.mu before startMu, never the reverse.
+		p.startMu.Unlock()
+		if rejected != (SubtitleStyle{}) && p.onStyleFailure != nil {
+			p.onStyleFailure(rejected)
+		}
+	}()
 
 	if p.mpv.Running() {
 		return nil
@@ -1246,7 +1255,7 @@ func (p *PlayerService) ensureRunning(ctx context.Context) error {
 	// mpv's options outlive a file but not mpv. A style it refuses leaves
 	// subtitles as they come, not the player unusable.
 	if err := p.applySubtitleStyle(ctx, style); err != nil {
-		p.log.Warn("player: subtitle style not applied", "error", err)
+		rejected = style
 	}
 	return nil
 }

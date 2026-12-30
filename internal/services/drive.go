@@ -310,6 +310,7 @@ type DriveService struct {
 	idxMu sync.Mutex
 	// settingsMu serialises settings.json, accountsMu accounts.json.
 	settingsMu     sync.Mutex
+	native         nativeSettings
 	accountsMu     sync.Mutex
 	unsavedOptOuts map[string]bool // guarded by accountsMu, only allocated on write failure
 	// signIn is the sign-in in flight, which CancelSignIn can call off.
@@ -424,7 +425,9 @@ func NewDriveService(opts DriveOptions, player *PlayerService) *DriveService {
 		player.onPlayback = d.notePlayback
 		player.onTrackChoice = d.saveTrackLanguage
 		player.trackSettings = d.LocalSettings
-		_ = player.setSubtitleStyle(d.LocalSettings().SubtitleStyle)
+		d.native.setStyle = player.setSubtitleStyle
+		player.onStyleFailure = d.native.rejectStyle
+		_ = d.native.applyStyle(d.LocalSettings().SubtitleStyle)
 		if opts.SubsrelayURL != "" && pcm.Supported {
 			if client, err := subsrelay.New(opts.SubsrelayURL); err != nil {
 				log.Warn("drive: AI subtitles are unavailable", "error", err)
@@ -945,7 +948,8 @@ func (d *DriveService) indexedChildren(s *accountSession, folderID string) int {
 
 var (
 	// errConfigDir is a computer with no per-user config directory.
-	errConfigDir = i18n.New("找不到保存设置的文件夹，改动无法保存")
+	errConfigDir    = i18n.New("找不到保存设置的文件夹，改动无法保存")
+	errSettingsRead = i18n.New("无法读取本机设置，未更改设置或凭据。请检查 settings.json 及其访问权限。")
 	// errNoPlayer is a build without the player wired in.
 	errNoPlayer = i18n.New("播放器还没有准备好")
 	// errNoDownloadLink is a file the server offers no link for yet;

@@ -82,8 +82,10 @@ type Account struct {
 	// its uploads wait, and it needs sign-in again before anything of it works.
 	NeedsPassword bool `json:"needsPassword"`
 	// Only the public identity and its state cross the webview boundary.
-	PKPID    string `json:"pkpId,omitempty"`
-	PKPState string `json:"pkpState,omitempty"`
+	PKPID        string `json:"pkpId,omitempty"`
+	PKPState     string `json:"pkpState,omitempty"`
+	Roaming      bool   `json:"roaming,omitempty"`
+	RoamingEpoch string `json:"roamingEpoch,omitempty"`
 	// UsedAt is when the account was last on screen, RFC 3339.
 	UsedAt string `json:"usedAt"`
 	// AIConsent is the account's Before Sending to AI choice for L1 metadata
@@ -126,6 +128,12 @@ type accountRecord struct {
 	PersonalLogin string `json:"personalLogin,omitempty"`
 	// A legacy boolean or a different receiver cannot authorize this issuer.
 	IdentityIssuer string `json:"identityIssuer,omitempty"`
+	// Older sign-ins approved only manual backups. Edits are immutable once published.
+	Roaming bool `json:"roaming,omitempty"`
+	// Local consent generation, stable across restarts but not opt-out. Empty for legacy grants.
+	RoamingEpoch string                  `json:"roamingEpoch,omitempty"`
+	RoamingEdits map[string]roamingValue `json:"roamingEdits,omitempty"`
+	RoamingSeen  map[string]int64        `json:"roamingSeen,omitempty"`
 }
 
 type accountsFile struct {
@@ -184,6 +192,8 @@ type accountSession struct {
 	cloudGeneration uint64
 	personal        personalSession
 	personalCancel  context.CancelFunc
+	personalDone    chan struct{}
+	roamingRead     *roamingReadCache
 }
 
 func (s *accountSession) record() accountRecord {
@@ -292,7 +302,13 @@ func (d *DriveService) Accounts() []Account {
 	d.mu.RUnlock()
 	out := make([]Account, 0, len(list))
 	for _, s := range list {
-		out = append(out, s.view(s == current))
+		account := s.view(s == current)
+		rec := s.record()
+		account.Roaming = rec.Roaming && !account.NeedsPassword && d.loginChoice(rec) == "on"
+		if account.Roaming {
+			account.RoamingEpoch = rec.RoamingEpoch
+		}
+		out = append(out, account)
 	}
 	return out
 }
@@ -382,6 +398,13 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	if d.byKey(id) != s {
 		return d.Status(), errNoSuchAccount
 	}
+	settings := d.LocalSettings()
+	if settings.settingsUnreadable {
+		return d.Status(), errSettingsRead
+	}
+	if err := settings.roamingJournalError(); err != nil {
+		return d.Status(), err
+	}
 	// Resolve accepted sync writes while this account's queues and credentials
 	// are still available. Removing a relation never deletes completed files.
 	manager, err := d.syncManager()
@@ -434,6 +457,7 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 		}
 	}
 	if err := d.updateSettings(func(ls *LocalSettings) {
+		delete(ls.nativePending, id)
 		if ls.SignInAccount == rec.Login {
 			ls.SignInAccount = ""
 		}

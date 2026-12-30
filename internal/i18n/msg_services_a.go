@@ -4,6 +4,8 @@ package i18n
 
 func init() {
 	add(map[string]Msg{
+		// settings.go, applock.go
+		"本机同步记录损坏，已暂停同步。请修复 settings.json 中的 nativePending 后重试。": {Hant: "本機同步記錄損毀，已暫停同步。請修復 settings.json 中的 nativePending 後重試。", En: "Sync paused because the local sync log is damaged. Repair nativePending in settings.json and try again.", Ja: "ローカルの同期記録が破損したため、同期を一時停止しました。settings.json の nativePending を修復してから再試行してください。", Ko: "이 기기의 동기화 기록이 손상되어 동기화를 일시 중지했습니다. settings.json의 nativePending을 복구한 후 다시 시도하세요."},
 		// accounts.go, signin.go
 		"本机未保存此账号":                         {Hant: "本機未儲存此帳號", En: "This account isn't on this computer", Ja: "このコンピュータにこのアカウントはありません", Ko: "이 컴퓨터에 해당 계정이 없습니다"},
 		"请填写账号备注":                          {Hant: "請填寫帳號備註", En: "Enter a local nickname for the account", Ja: "アカウントのローカルメモを入力してください", Ko: "계정 로컬 메모를 입력하세요"},
@@ -65,6 +67,8 @@ func init() {
 		"无法保存播放记录：%w":       {Hant: "無法儲存播放記錄：%w", En: "Couldn't save the playback history: %w", Ja: "再生履歴を保存できません：%w", Ko: "재생 기록을 저장할 수 없습니다: %w"},
 
 		// drive.go
+		"无法读取本机设置，未更改设置或凭据。请检查 settings.json 及其访问权限。": {Hant: "無法讀取本機設定，未變更設定或憑證。請檢查 settings.json 及其存取權限。", En: "Can't read local settings. Settings and credentials are unchanged. Check settings.json and its permissions.", Ja: "ローカル設定を読み取れません。設定と認証情報は変更されていません。settings.json とアクセス権を確認してください。", Ko: "로컬 설정을 읽을 수 없어 설정과 인증 정보를 변경하지 않았습니다. settings.json 파일과 접근 권한을 확인하세요."},
+
 		"本地索引暂时不可用":                  {Hant: "本機索引暫時無法使用", En: "The local index is temporarily unavailable", Ja: "ローカルインデックスは一時的に利用できません", Ko: "로컬 인덱스를 일시적으로 사용할 수 없습니다"},
 		"不支持的视图「%s」":                 {Hant: "不支援的檢視「%s」", En: "Unsupported view \"%s\"", Ja: "未対応のビュー「%s」", Ko: "지원하지 않는 보기 ‘%s’"},
 		"找不到保存设置的文件夹，改动无法保存":         {Hant: "找不到儲存設定的資料夾，變更無法儲存", En: "The settings folder can't be found, so changes can't be saved", Ja: "設定を保存するフォルダが見つからないため、変更を保存できません", Ko: "설정을 저장할 폴더를 찾을 수 없어 변경 사항을 저장할 수 없습니다"},

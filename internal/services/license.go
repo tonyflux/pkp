@@ -115,6 +115,8 @@ type cloudOp struct {
 	user       string
 	generation uint64
 	stage      pendingStage
+	stageHash  string // only from the GetFile whose bytes matched the upload
+	docLimit   int    // larger only while reading or verifying a roaming snapshot
 }
 
 func (op *cloudOp) live(ctx context.Context) error {
@@ -165,6 +167,19 @@ type cloudEntry struct {
 }
 
 func (op *cloudOp) lookup(ctx context.Context, parent string, names map[string]*cloudEntry) error {
+	return op.walkCloud(ctx, parent, func(file *drive.File) error {
+		if entry := names[file.Name]; entry != nil {
+			if entry.file != nil {
+				entry.err = errLicenseConflict
+			} else {
+				entry.file, entry.err = file, op.validate(file, parent, file.Name)
+			}
+		}
+		return nil
+	})
+}
+
+func (op *cloudOp) walkCloud(ctx context.Context, parent string, visit func(*drive.File) error) error {
 	params := drive.ListFilesParams{ParentID: parent, Filters: drive.OnlyLive()}
 	// Restrict large root listings. Some gateways ignore unknown filters;
 	// still check each exact name and every page for conflicts. Never create
@@ -189,15 +204,8 @@ func (op *cloudOp) lookup(ctx context.Context, parent string, names map[string]*
 			return err
 		}
 		for i := range page.Files {
-			file := &page.Files[i]
-			entry := names[file.Name]
-			if entry == nil {
-				continue
-			}
-			if entry.file != nil {
-				entry.err = errLicenseConflict
-			} else {
-				entry.file, entry.err = file, op.validate(file, parent, file.Name)
+			if err := visit(&page.Files[i]); err != nil {
+				return err
 			}
 		}
 		if page.NextPageToken == "" {
@@ -265,11 +273,12 @@ func (op *cloudOp) download(ctx context.Context, file *drive.File) ([]byte, erro
 	if resp.StatusCode != http.StatusOK {
 		return nil, errLicenseUnconfirmed
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, cloudDocLimit+1))
+	limit := max(cloudDocLimit, op.docLimit)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return nil, errors.Join(errLicenseUnconfirmed, err)
 	}
-	if len(data) > cloudDocLimit {
+	if len(data) > limit {
 		return nil, errLicenseInvalid
 	}
 	return data, nil
@@ -403,6 +412,7 @@ func (op *cloudOp) uploadStaged(ctx context.Context, folder, prefix string, data
 			if !bytes.Equal(stored, data) {
 				return "", errLicenseUnconfirmed
 			}
+			op.stageHash = file.Hash
 			return file.ID, nil
 		}
 		if file.Phase == drive.PhaseError {

@@ -600,6 +600,8 @@ export interface Account {
      */
     "pkpId"?: string;
     "pkpState"?: string;
+    "roaming"?: boolean;
+    "roamingEpoch"?: string;
 
     /**
      * UsedAt is when the account was last on screen, RFC 3339.
@@ -2498,6 +2500,16 @@ export interface PersonalStatus {
     "expiresAt"?: number;
     "backedUpAt": string;
     "disableWarning"?: string;
+    "roaming"?: boolean;
+    "roamingEpoch"?: string;
+}
+
+export interface PersonalSyncResult {
+    "status": PersonalStatus;
+    "preferences": { [_ in string]?: string } | null;
+    "historyChanged": boolean;
+    "clearedAt"?: string;
+    "forgotten"?: string[] | null;
 }
 
 /**
@@ -2538,6 +2550,12 @@ export interface PlaybackResumePrompt {
     "name": string;
     "position": number;
     "error": boolean;
+}
+
+export interface PlaybackSyncResult {
+    "historyChanged": boolean;
+    "clearedAt"?: string;
+    "forgotten"?: string[] | null;
 }
 
 /**

@@ -25,7 +25,7 @@ type personalCredential struct {
 // The secret is random. Binding its use to the local PikPak subject prevents
 // an accidental cross-drive copy from logging a different user into this PKP
 // identity. The raw subject isn't stored in the file or sent to the Worker.
-func (p *personalOp) loadIdentity(ctx context.Context, initialize bool) error {
+func (p *personalOp) loadIdentity(ctx context.Context, initialize, roaming bool) error {
 	dir, err := p.find(ctx, "", ".pkp")
 	if err != nil {
 		return err
@@ -36,7 +36,11 @@ func (p *personalOp) loadIdentity(ctx context.Context, initialize bool) error {
 			return errPersonalDrive
 		}
 		p.folder = dir.ID
-		file, err = p.find(ctx, p.folder, personalLoginFile)
+		if roaming {
+			file, err = p.listRoaming(ctx)
+		} else {
+			file, err = p.find(ctx, p.folder, personalLoginFile)
+		}
 		if err != nil {
 			return err
 		}
@@ -85,54 +89,68 @@ func (p *personalOp) saveIdentity(ctx context.Context) error {
 		}
 		p.folder = folder
 	}
-	err := p.publish(ctx, personalLoginFile, p.credential)
+	_, err := p.publish(ctx, personalLoginFile, p.credential)
 	if errors.Is(err, errPersonalExists) {
 		// A concurrent first device won. Only sign with its validated key.
-		return p.loadIdentity(ctx, false)
+		return p.loadIdentity(ctx, false, false)
 	}
 	return err
 }
 
 // Never replace a user file. The uploaded bytes are checked before the
 // rename, and only the same staged file can win publication under this name.
-func (p *personalOp) publish(ctx context.Context, name string, data []byte) error {
-	p.s.cloudMu.Lock()
+func (p *personalOp) publish(ctx context.Context, name string, data []byte) (*drive.File, error) {
+	if p.exiting {
+		if !p.s.cloudMu.TryLock() {
+			return nil, errLicenseRateLimited
+		}
+	} else {
+		p.s.cloudMu.Lock()
+	}
 	defer p.s.cloudMu.Unlock()
 	if err := p.cleanStage(ctx); err != nil {
-		return err
+		return nil, err
 	}
-	defer p.finishStage(ctx)
+	if !p.exiting {
+		defer p.finishStage(ctx)
+	}
 	id, err := p.uploadStaged(ctx, p.folder, ".pkp-", data)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	existing, err := p.find(ctx, p.folder, name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if existing != nil {
-		return errPersonalExists
+		return nil, errPersonalExists
 	}
 	if err := p.checkFolder(ctx, p.folder); err != nil {
-		return err
+		return nil, err
 	}
 	_, renameErr := p.client.Rename(ctx, id, name)
 	if sessionEnded(renameErr) {
-		return renameErr
+		return nil, renameErr
 	}
 	requestSync(p.s)
 	published, err := p.find(ctx, p.folder, name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if published == nil || published.Kind != drive.KindFile || published.Phase != drive.PhaseComplete {
-		return errPersonalDrive
+		return nil, errPersonalDrive
 	}
 	if published.ID != id {
-		return errPersonalExists
+		return nil, errPersonalExists
 	}
 	p.forgetStage()
-	return p.live(ctx)
+	if published.DeleteTime != "" || p.stageHash != "" && published.Hash != "" && p.stageHash != published.Hash {
+		return nil, errPersonalDrive
+	}
+	// A hash appearing for the first time after rename is not proof of
+	// the uploaded content. Roaming verifies the exact bytes in that case.
+	published.Hash = p.stageHash
+	return published, p.live(ctx)
 }
 
 type personalBackup struct {
@@ -154,7 +172,7 @@ func (p *personalOp) backup(ctx context.Context, prefs PersonalPreferences) erro
 	if err != nil {
 		return err
 	}
-	if err := p.publish(ctx, preferenceFilename(id), raw); err != nil {
+	if _, err := p.publish(ctx, preferenceFilename(id), raw); err != nil {
 		return err
 	}
 	return p.pointer(ctx, id)
