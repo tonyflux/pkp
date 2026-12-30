@@ -1,4 +1,4 @@
-// Messages of the macOS menu bar's menus (main, appmenu.go); see i18n.go.
+// Native startup dialogs and macOS menus; see i18n.go.
 // Words follow each language's macOS menus; the nav's names match the page's.
 
 package i18n
@@ -7,7 +7,17 @@ func init() {
 	add(map[string]Msg{
 		"PKP 主窗口加载失败": {Hant: "PKP 主視窗載入失敗", En: "PKP couldn’t load the main window", Ja: "PKP のメインウィンドウを読み込めませんでした", Ko: "PKP 메인 창을 불러오지 못했습니다"},
 		"重新加载后主窗口仍未就绪。请退出 PKP 后重新打开。": {Hant: "重新載入後主視窗仍未就緒。請結束 PKP 後重新開啟。", En: "The main window didn’t respond after reloading. Quit PKP and open it again.", Ja: "再読み込み後もメインウィンドウが応答しません。PKP を終了してから開き直してください。", Ko: "다시 불러와도 메인 창이 응답하지 않습니다. PKP를 종료한 후 다시 열어 주세요."},
-		"主窗口未确认接收，查看窗口已保留，请重试。":       {Hant: "主視窗未確認接收，已保留檢視視窗，請重試。", En: "The main window didn’t confirm the transfer. The viewer is still open. Try again.", Ja: "メインウィンドウから応答がないため、表示ウィンドウは開いたままです。もう一度お試しください。", Ko: "메인 창에서 수신을 확인하지 않아 보기 창을 열어 두었습니다. 다시 시도하세요."},
+		"重新加载页面":     {Hant: "重新載入頁面", En: "Reload page", Ja: "ページを再読み込み", Ko: "페이지 새로 고침"},
+		"重启 PKP":     {Hant: "重新啟動 PKP", En: "Restart PKP", Ja: "PKP を再起動", Ko: "PKP 다시 시작"},
+		"查看诊断信息":     {Hant: "檢視診斷資訊", En: "View diagnostics", Ja: "診断情報を表示", Ko: "진단 정보 보기"},
+		"PKP 启动诊断信息": {Hant: "PKP 啟動診斷資訊", En: "PKP startup diagnostics", Ja: "PKP の起動診断情報", Ko: "PKP 시작 진단 정보"},
+		"返回":         {Hant: "返回", En: "Back", Ja: "戻る", Ko: "뒤로"},
+		"WebView2 无法恢复主窗口。建议重启 PKP。": {Hant: "WebView2 無法復原主視窗。建議重新啟動 PKP。", En: "WebView2 couldn’t restore the main window. We recommend restarting PKP.", Ja: "WebView2 でメインウィンドウを復元できませんでした。PKP の再起動をおすすめします。", Ko: "WebView2가 메인 창을 복구하지 못했습니다. PKP를 다시 시작하는 것이 좋습니다."},
+		"关闭提示":                  {Hant: "關閉提示", En: "Dismiss", Ja: "閉じる", Ko: "닫기"},
+		"重新加载页面或重启 PKP":         {Hant: "重新載入頁面或重新啟動 PKP", En: "Reload the page or restart PKP", Ja: "ページを再読み込みまたは PKP を再起動", Ko: "페이지 새로 고침 또는 PKP 다시 시작"},
+		"查看诊断信息或退出 PKP":         {Hant: "檢視診斷資訊或結束 PKP", En: "View diagnostics or quit PKP", Ja: "診断情報を表示または PKP を終了", Ko: "진단 정보 보기 또는 PKP 종료"},
+		"是：%s\n否：%s\n取消：%s":     {Hant: "是：%s\n否：%s\n取消：%s", En: "Yes: %s\nNo: %s\nCancel: %s", Ja: "はい：%s\nいいえ：%s\nキャンセル：%s", Ko: "예: %s\n아니요: %s\n취소: %s"},
+		"主窗口未确认接收，查看窗口已保留，请重试。": {Hant: "主視窗未確認接收，已保留檢視視窗，請重試。", En: "The main window didn’t confirm the transfer. The viewer is still open. Try again.", Ja: "メインウィンドウから応答がないため、表示ウィンドウは開いたままです。もう一度お試しください。", Ko: "메인 창에서 수신을 확인하지 않아 보기 창을 열어 두었습니다. 다시 시도하세요."},
 		"关于 PKP":  {Hant: "關於 PKP", En: "About PKP", Ja: "PKP について", Ko: "PKP에 관하여"},
 		"设置…":     {Hant: "設定…", En: "Settings…", Ja: "設定…", Ko: "설정…"},
 		"服务":      {Hant: "服務", En: "Services", Ja: "サービス", Ko: "서비스"},
