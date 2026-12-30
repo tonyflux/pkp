@@ -182,6 +182,7 @@ func acquireUpdateInstallLock(hold func() (func(), error), notify func(), record
 }
 
 func main() {
+	waitForRestartParent()
 	if crashlog.RunMonitor() {
 		return
 	}
@@ -310,6 +311,11 @@ func main() {
 			Middleware: services.LockGate(lock),
 		},
 		ShouldQuit: menu.ShouldQuit,
+		PostShutdown: func() {
+			if menu.RestartRequested() {
+				restartPKP()
+			}
+		},
 		// Opening PKP again while it runs brings the running one's window
 		// back instead of a second process over the same journals. One per
 		// config dir: PKP_CONFIG_DIR keeps a test profile apart.

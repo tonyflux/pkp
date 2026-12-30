@@ -171,6 +171,9 @@ func TestMenuBarQuitKeepsLocalPositionOnTimeout(t *testing.T) {
 		if !requested.Load() || canceled.Load() {
 			t.Fatal("quit blocked the UI or skipped the final exchange")
 		}
+		if m.BeginRecovery(func() { t.Error("resumed recovery after approval") }) || m.shouldQuit(false) || m.queueQuit(&quitIntent{restart: true}) {
+			t.Fatal("a recovery, restart or second quit interrupted the playback flush")
+		}
 		if got := openPlayLog(s.playLog().path, quiet()).list(); len(got) != 1 || got[0].Position != 23 {
 			t.Fatalf("position was not durable before the stalled request: %+v", got)
 		}

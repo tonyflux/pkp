@@ -159,7 +159,9 @@ type MenuBarService struct {
 	tray  interface {
 		PositionWindow(application.Window, int) error
 	}
-	dispatch func(func())
+	dispatch   func(func())
+	mainWake   func(uint)
+	pageUsable func(uint) bool
 
 	dirty chan struct{}
 
@@ -176,7 +178,7 @@ type MenuBarService struct {
 	// the final playback write has finished or used its network budget.
 	quitting atomic.Bool
 	flushing atomic.Bool
-	asking   atomic.Bool
+	restart  atomic.Bool
 
 	mu sync.Mutex
 	// Requested panel geometry and visibility, including requests before Attach.
@@ -190,9 +192,14 @@ type MenuBarService struct {
 	// unsaved is what the main window's page has typed and not submitted,
 	// in its words; "" for nothing.
 	unsaved string
-	// Only an explicit update request may attach work to a confirmed quit.
-	updateQuit *updateQuit
-	cloud      cloudRead
+	// A pending update or recovery choice belongs to one quit decision only.
+	asking      bool
+	pendingQuit *quitIntent
+	// A modal owns the UI until its native callback has unwound. Keep at
+	// most one suspended recovery, separate from a dismissed one.
+	recovering       bool
+	onStay, onReopen func()
+	cloud            cloudRead
 	// inbox is every account's new arrivals as last read; inboxRead
 	// serialises the reads so an older one never lands last.
 	inbox     []Arrival
@@ -520,10 +527,39 @@ func (m *MenuBarService) MainPageLoading(page uint) {
 	if page <= m.page {
 		return
 	}
-	m.page, m.mainReady, m.unsaved = page, false, ""
+	// A reserved navigation can fail before the next document exists.
+	// Keep the last quit warning until its replacement reports SetUnsaved.
+	m.page, m.mainReady = page, false
 	m.drive.CancelSignIn(uint64(page) << 32)
 	if len(m.pendingOpen) > 0 {
 		m.pendingOpen[0].ID = 0
+	}
+}
+
+// MainHidden reports the requested visibility, including before placement.
+//
+//wails:ignore
+func (m *MenuBarService) MainHidden() bool { return m.hidden.Load() }
+
+// SetMainWake registers the UI-thread startup watch before app.Run.
+//
+//wails:ignore
+func (m *MenuBarService) SetMainWake(fn func(uint)) { m.mainWake = fn }
+
+// SetPageUsable registers a lock-free document check before app.Run.
+//
+//wails:ignore
+func (m *MenuBarService) SetPageUsable(check func(uint) bool) { m.pageUsable = check }
+
+// ResumeMainOpens wakes a document that pulled before it was usable.
+//
+//wails:ignore
+func (m *MenuBarService) ResumeMainOpens(page uint) {
+	m.mu.Lock()
+	wake := m.page == page && m.mainReady && len(m.pendingOpen) > 0 && !m.hidden.Load()
+	m.mu.Unlock()
+	if wake {
+		m.syncWindows()
 	}
 }
 
@@ -590,7 +626,7 @@ func (m *MenuBarService) applyWindows() {
 	if panelReady {
 		m.panelHeight = 0
 	}
-	ready, hidden, focus := m.mainReady, m.hidden.Load(), m.focusMain
+	page, ready, hidden, focus := m.page, m.mainReady, m.hidden.Load(), m.focusMain
 	wake := len(m.pendingOpen) != 0
 	if ready {
 		m.focusMain = false
@@ -621,6 +657,9 @@ func (m *MenuBarService) applyWindows() {
 			m.main.UnFullscreen()
 		}
 		return
+	}
+	if m.mainWake != nil {
+		m.mainWake(page)
 	}
 	if m.visibility != mainShown || focus {
 		m.visibility = mainShown
@@ -790,6 +829,13 @@ func (m *MenuBarService) shortcutOpened(intent uint) {
 // to organize).
 func (m *MenuBarService) Open(target, source, key string) {
 	if m.enqueue(&menuRequest{MenuBarOpen: MenuBarOpen{Target: target, Source: source, Key: key}}) {
+		m.mu.Lock()
+		reopen := m.onReopen
+		m.onReopen = nil
+		m.mu.Unlock()
+		if reopen != nil {
+			reopen()
+		}
 		m.syncWindows()
 		m.mark()
 	}
@@ -824,7 +870,7 @@ func (m *MenuBarService) NextOpen(ctx context.Context, page uint) *MenuBarOpen {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.mainReady || page != m.page || m.hidden.Load() || len(m.pendingOpen) == 0 {
+	if !m.mainReady || page != m.page || m.hidden.Load() || len(m.pendingOpen) == 0 || (m.pageUsable != nil && !m.pageUsable(page)) {
 		return nil
 	}
 	req := m.pendingOpen[0]
@@ -936,7 +982,7 @@ func (m *MenuBarService) withdraw(id uint) {
 // Quit is the panel's Quit PKP: the same quit as ⌘Q, question included.
 func (m *MenuBarService) Quit() {
 	m.hidePanel(false)
-	if m.app != nil && !m.quitting.Load() && m.app.Context().Err() == nil {
+	if m.app != nil && m.app.Context().Err() == nil && m.queueQuit(&quitIntent{}) {
 		m.app.Quit()
 	}
 }
@@ -946,43 +992,133 @@ type updateQuit struct {
 	cancel func()
 }
 
-func (m *MenuBarService) requestUpdateInstall(start func() error, cancel func()) error {
+type quitIntent struct {
+	install func() error
+	cancel  func()
+	restart bool
+}
+
+func (m *MenuBarService) queueQuit(intent *quitIntent) bool {
 	m.mu.Lock()
-	if m.app == nil || m.quitting.Load() || m.asking.Load() || m.updateQuit != nil {
-		m.mu.Unlock()
+	defer m.mu.Unlock()
+	if m.quitting.Load() || m.recovering || m.asking || m.pendingQuit != nil {
+		return false
+	}
+	m.pendingQuit = intent
+	return true
+}
+
+func (m *MenuBarService) requestUpdateInstall(start func() error, cancel func()) error {
+	if m.app == nil || !m.queueQuit(&quitIntent{install: start, cancel: cancel}) {
 		return i18n.New("更新已在进行中")
 	}
-	m.updateQuit = &updateQuit{start: start, cancel: cancel}
-	m.mu.Unlock()
 	go m.app.Quit()
 	return nil
 }
 
-func (m *MenuBarService) cancelUpdateInstall() {
+// BeginRecovery reserves one native dialog on the UI thread. If a quit
+// decision came first, only its cancellation may post another attempt.
+//
+//wails:ignore
+func (m *MenuBarService) BeginRecovery(resume func()) bool {
 	m.mu.Lock()
-	pending := m.updateQuit
-	m.updateQuit = nil
+	defer m.mu.Unlock()
+	if m.quitting.Load() || m.flushing.Load() || m.recovering {
+		return false
+	}
+	m.onReopen = nil
+	if m.asking || m.pendingQuit != nil {
+		m.onStay = resume
+		return false
+	}
+	m.recovering = true
+	return true
+}
+
+// EndRecovery releases the modal. A dismissed or unavailable dialog can be
+// requested again by opening PKP, never by an automatic navigation.
+//
+//wails:ignore
+func (m *MenuBarService) EndRecovery(reopen func()) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.recovering || m.quitting.Load() {
+		return false
+	}
+	m.recovering, m.onReopen = false, reopen
+	return true
+}
+
+// QuitForRecovery transfers ownership directly to the ordinary quit path,
+// including its warnings and playback save, without a gap for an installer.
+//
+//wails:ignore
+func (m *MenuBarService) QuitForRecovery(restart bool, cancelled func()) {
+	m.mu.Lock()
+	if !m.recovering || m.quitting.Load() {
+		m.mu.Unlock()
+		return
+	}
+	m.recovering, m.onStay = false, cancelled
+	m.pendingQuit = &quitIntent{restart: restart}
 	m.mu.Unlock()
-	if pending != nil {
+	if m.app != nil {
+		go m.app.Quit()
+	}
+}
+
+// RestartRequested is read by PostShutdown, never by the webview.
+//
+//wails:ignore
+func (m *MenuBarService) RestartRequested() bool {
+	return m.restart.Load() && !m.flushing.Load() && (runtime.GOOS != "windows" || !menubar.QuitBySystem())
+}
+
+func (m *MenuBarService) cancelQuit(result quitAnswer) {
+	m.mu.Lock()
+	pending, resume := m.pendingQuit, m.onStay
+	m.pendingQuit, m.onStay, m.asking = nil, nil, false
+	if result == quitUnavailable && resume != nil && !m.quitting.Load() {
+		// Do not automatically reopen if native alerts themselves are failing.
+		m.onReopen, resume = resume, nil
+	}
+	m.mu.Unlock()
+	// A system quit must still abort a prepared update, but not reopen the UI.
+	if pending != nil && pending.cancel != nil {
 		pending.cancel()
+	}
+	if resume != nil && !m.quitting.Load() {
+		resume()
 	}
 }
 
 func (m *MenuBarService) approveQuit() bool {
 	m.mu.Lock()
-	pending := m.updateQuit
-	m.updateQuit = nil
-	m.mu.Unlock()
-	if pending != nil {
-		if err := pending.start(); err != nil {
-			return false
-		}
-	} else if m.app != nil && m.player != nil {
-		m.flushBeforeQuit(m.app.Context(), m.app.Quit)
+	if m.quitting.Load() { // system quit while the question was on screen
+		m.mu.Unlock()
 		return false
 	}
-	m.quitting.Store(true)
-	return true
+	pending := m.pendingQuit
+	m.pendingQuit, m.asking = nil, true
+	install := pending != nil && pending.install != nil
+	if install {
+		m.mu.Unlock() // installer handoff may itself run a native modal loop
+		if err := pending.install(); err != nil {
+			m.cancelQuit(quitDeclined)
+			return false
+		}
+		m.mu.Lock()
+	}
+	m.onStay, m.onReopen = nil, nil
+	m.restart.Store(!install && pending != nil && pending.restart)
+	flush := !install && m.app != nil && m.player != nil
+	if flush {
+		m.flushBeforeQuit(m.app.Context(), m.app.Quit)
+	} else {
+		m.quitting.Store(true)
+	}
+	m.mu.Unlock()
+	return !flush
 }
 
 // Wails cancels the app context before OnShutdown and runs shutdown hooks
@@ -1078,15 +1214,29 @@ func (m *MenuBarService) quiet() {
 //
 //wails:ignore
 func (m *MenuBarService) ShouldQuit() bool {
-	if m.quitting.Load() {
-		return !m.flushing.Load() || menubar.QuitBySystem()
-	}
-	if menubar.QuitBySystem() {
-		m.cancelUpdateInstall()
+	return m.shouldQuit(menubar.QuitBySystem())
+}
+
+func (m *MenuBarService) shouldQuit(system bool) bool {
+	m.mu.Lock()
+	if system {
 		m.quitting.Store(true)
+		m.restart.Store(false)
+		m.recovering, m.onReopen = false, nil
+		m.mu.Unlock()
+		m.cancelQuit(quitUnavailable)
 		return true
 	}
-	m.mu.Lock()
+	if m.quitting.Load() {
+		m.mu.Unlock()
+		return !m.flushing.Load()
+	}
+	if m.asking || m.recovering {
+		m.mu.Unlock()
+		return false
+	}
+	m.asking = true
+	restart := m.pendingQuit != nil && m.pendingQuit.restart
 	unsaved := m.unsaved
 	m.mu.Unlock()
 	question := quitQuestion(m.drive.Uploads(), m.drive.Downloads(), unsaved)
@@ -1095,36 +1245,45 @@ func (m *MenuBarService) ShouldQuit() bool {
 			question = i18n.F("仍有 %d 组文件夹正在同步。退出将暂停本地同步，下次启动时会在重新核对后继续。", n) + question
 		}
 	}
+	if m.quitting.Load() { // system shutdown during the transfer snapshot
+		return false
+	}
 	if question == "" || m.app == nil {
 		return m.approveQuit()
 	}
-	if m.asking.CompareAndSwap(false, true) {
-		m.ask(question)
-	}
+	m.ask(question, restart)
 	return false
 }
 
-func (m *MenuBarService) ask(question string) {
+type quitAnswer uint8
+
+const (
+	quitUnavailable quitAnswer = iota
+	quitDeclined
+	quitConfirmed
+)
+
+func (m *MenuBarService) ask(question string, restart bool) {
 	menubar.Activate()
-	dialog := m.app.Dialog.Question().SetTitle(i18n.T("退出 PKP？")).SetMessage(question + i18n.T("仍要退出 PKP 吗？"))
+	title, prompt := i18n.T("退出 PKP？"), i18n.T("仍要退出 PKP 吗？")
 	stayLabel, quitLabel := i18n.T("继续运行"), i18n.T("退出 PKP")
-	if runtime.GOOS == "windows" {
-		// Wails maps MessageBox's localized Yes/No result back to these keys.
-		stayLabel, quitLabel = "No", "Yes"
+	if restart {
+		title, prompt, quitLabel = i18n.T("重启 PKP？"), i18n.T("仍要重启 PKP 吗？"), i18n.T("重启 PKP")
 	}
-	stay := dialog.AddButton(stayLabel).OnClick(func() {
-		m.asking.Store(false)
-		m.cancelUpdateInstall()
+	showQuitDialog(m.app, title, question+prompt, stayLabel, quitLabel, func(result quitAnswer) {
+		// GTK delivers its response on a worker.
+		m.dispatch(func() { m.answerQuit(result) })
 	})
-	dialog.AddButton(quitLabel).OnClick(func() {
-		m.asking.Store(false)
+}
+
+func (m *MenuBarService) answerQuit(result quitAnswer) {
+	if result == quitConfirmed {
 		if m.approveQuit() {
 			go m.app.Quit()
 		}
-	})
-	dialog.SetDefaultButton(stay)
-	dialog.SetCancelButton(stay)
-	dialog.Show()
+		return
+	}
+	m.cancelQuit(result)
 }
 
 /* ---------------- the rules ---------------- */

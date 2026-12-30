@@ -261,19 +261,19 @@ func TestUpdateCancellationAndShutdownStopInFlightRequests(t *testing.T) {
 func TestQuitCancellationCannotInstallOnLaterQuit(t *testing.T) {
 	m := &MenuBarService{}
 	started, cancelled := false, false
-	m.updateQuit = &updateQuit{start: func() error { started = true; return nil }, cancel: func() { cancelled = true }}
-	m.cancelUpdateInstall()
+	m.pendingQuit = &quitIntent{install: func() error { started = true; return nil }, cancel: func() { cancelled = true }}
+	m.cancelQuit(quitDeclined)
 	if !m.approveQuit() || started || !cancelled {
 		t.Fatal("cancelled update leaked into a later quit")
 	}
 }
 
 func TestInstallerLaunchFailureKeepsApplicationRunning(t *testing.T) {
-	m := &MenuBarService{updateQuit: &updateQuit{start: func() error { return errors.New("UAC cancelled") }, cancel: func() {}}}
+	m := &MenuBarService{pendingQuit: &quitIntent{install: func() error { return errors.New("UAC cancelled") }, cancel: func() {}}}
 	if m.approveQuit() || m.quitting.Load() {
 		t.Fatal("installer launch failure forced quit")
 	}
-	if m.updateQuit != nil {
+	if m.pendingQuit != nil {
 		t.Fatal("failed handoff retained")
 	}
 }
