@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, watch } from "vue";
+import { gridStep, useFileSection } from "../fileWindows";
 import AggregateFiles from "./AggregateFiles.vue";
 import ConfirmInline from "./ConfirmInline.vue";
-import FilesSearch from "./FilesSearch.vue";
+import { lazyView } from "../lazyView";
 import SaveSearch from "./SaveSearch.vue";
-import VideoWorksView from "./VideoWorksView.vue";
 import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
 import SelectMenu from "./SelectMenu.vue";
@@ -28,6 +28,7 @@ import {
   downloadEntries,
   drive,
   emptyTrash,
+  entryIndex,
   filesPlace,
   folderCovers,
   freedText,
@@ -35,6 +36,7 @@ import {
   hasMore,
   indexReady,
   isPicked,
+  listedEntry,
   loadMore,
   localSearchShown,
   loadTrashSummary,
@@ -83,10 +85,14 @@ import {
   type FilesAnchor,
 } from "../store";
 import type { Entry } from "../../bindings/github.com/tonyflux/pkp/internal/services";
+
+// These replace the listing only when that search or layout is active.
+const FilesSearch = lazyView(() => import("./FilesSearch.vue"));
+const VideoWorksView = lazyView(() => import("./VideoWorksView.vue"));
 const multiAccount = computed(() => accounts.list.length > 1);
 const aggregate = computed(() => ui.view === "all" && ui.scope === "accounts");
 
-const selected = computed(() => drive.entries.find((e) => e.id === drive.selectedId) ?? null);
+const selected = computed(() => drive.selectedId ? listedEntry(drive.selectedId) : undefined);
 // Two or more picked: checkboxes stay up and the batch bar floats over the list.
 const multi = computed(() => pickedEntries.value.length > 1);
 const workspaceNarrow = useMedia(WORKSPACE_QUERY);
@@ -307,6 +313,7 @@ async function submitRename() {
 }
 
 function showMenu(entries: Entry[], x: number, top: number, bottom?: number) {
+  menuTop = scroller.value?.scrollTop ?? 0;
   renaming.value = false;
   menu.value = { entries, x, top, bottom: bottom ?? top, point: bottom === undefined, up: false, height: 0, confirming: false };
 }
@@ -329,7 +336,7 @@ function openCanvasMenu(ev: MouseEvent) {
   showMenu([], ev.clientX, ev.clientY);
 }
 
-function keyboardMenu(entries: Entry[], rename = false) {
+async function keyboardMenu(entries: Entry[], rename = false) {
   if (renameWorking.value) return;
   if (!entries.length) {
     const box = scroller.value?.getBoundingClientRect();
@@ -337,16 +344,17 @@ function keyboardMenu(entries: Entry[], rename = false) {
     return;
   }
   const entry = entries.find(e => e.id === drive.pickAnchor) ?? entries[0];
-  const card = cardOf(entry.id);
-  card?.scrollIntoView({ block: "nearest" });
-  const rect = card?.getBoundingClientRect();
+  const account = currentId.value;
+  const card = await revealEntry(entry.id);
+  if (account !== currentId.value || !card) return;
+  const rect = card.getBoundingClientRect();
   if (rename) {
-    const x = rect ? Math.min(rect.left + 340, rect.right) : window.innerWidth / 2 + 170;
-    const y = rect?.top ?? window.innerHeight / 3;
-    showMenu(entries, x, y, rect ? Math.min(rect.bottom, y + 48) : y);
+    const x = Math.min(rect.left + 340, rect.right);
+    const y = rect.top;
+    showMenu(entries, x, y, Math.min(rect.bottom, y + 48));
     void startRename();
   } else {
-    showMenu([...entries], rect ? Math.min(rect.left + 120, rect.right - 12) : 160, rect ? rect.top + Math.min(rect.height / 2, 32) : 160);
+    showMenu([...entries], Math.min(rect.left + 120, rect.right - 12), rect.top + Math.min(rect.height / 2, 32));
   }
 }
 
@@ -528,64 +536,37 @@ function confirmKeyDelete() {
 function eraseTargets(): Entry[] {
   if (pickedEntries.value.length) return pickedEntries.value;
   const id = document.activeElement instanceof HTMLElement ? document.activeElement.closest<HTMLElement>("[data-entry]")?.dataset.entry : "";
-  const focused = id ? drive.entries.find((e) => e.id === id) : null;
+  const focused = id ? listedEntry(id) : null;
   return focused ? [focused] : selected.value ? [selected.value] : [];
 }
 
 /* ---------- keyboard ---------- */
 
-function gridStep(entries: Entry[], index: number, down: boolean): number {
-  const curEl = cardOf(entries[index].id);
-  if (!curEl) return index + (down ? 1 : -1);
-  const curRect = curEl.getBoundingClientRect();
-  const curMidX = (curRect.left + curRect.right) / 2;
-  const curMidY = (curRect.top + curRect.bottom) / 2;
-  let best = -1;
-  let bestDy = Infinity;
-  let bestDx = Infinity;
-  const step = down ? 1 : -1;
-  for (let i = index + step; i >= 0 && i < entries.length; i += step) {
-    const el = cardOf(entries[i].id);
-    if (!el) continue;
-    const r = el.getBoundingClientRect();
-    const midY = (r.top + r.bottom) / 2;
-    const dy = down ? midY - curMidY : curMidY - midY;
-    if (dy <= 8) continue;
-    if (dy > bestDy + 16) break;
-    const dx = Math.abs((r.left + r.right) / 2 - curMidX);
-    if (dy < bestDy - 16 || dx < bestDx) {
-      best = i;
-      bestDy = dy;
-      bestDx = dx;
-    }
-  }
-  return best;
-}
+const folders = useFileSection(visibleFolders, () => ui.layout);
+const files = useFileSection(visibleFiles, () => ui.layout === "grid" && mediaGrid.value ? "media" : ui.layout);
+const { element: folderList, cells: folderCells } = folders;
+const { element: fileList, cells: fileCells } = files;
 
 function moveSelectionByKey(key: string, extend: boolean): boolean {
-  const all = [...visibleFolders.value, ...visibleFiles.value];
-  if (!all.length) return false;
-  const currentId = (extend ? drive.picked.at(-1) : drive.pickAnchor) || drive.picked[0] || "";
-  const idx = all.findIndex((e) => e.id === currentId);
-  let next = -1;
-  if (key === "Home") {
-    next = 0;
-  } else if (key === "End") {
-    next = all.length - 1;
-  } else if (idx < 0) {
-    next = key === "ArrowUp" || key === "ArrowLeft" ? all.length - 1 : 0;
-  } else if (ui.layout === "list" || key === "ArrowLeft" || key === "ArrowRight") {
-    const delta = key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1;
-    next = Math.max(0, Math.min(all.length - 1, idx + delta));
+  const count = visibleFolders.value.length;
+  const last = count + visibleFiles.value.length - 1;
+  if (last < 0) return false;
+  const current = (extend ? drive.picked.at(-1) : drive.pickAnchor) || drive.picked[0];
+  const idx = current ? entryIndex.value.get(current) : undefined;
+  const back = key === "ArrowUp" || key === "ArrowLeft";
+  let next: number;
+  if (key === "Home") next = 0;
+  else if (key === "End") next = last;
+  else if (idx === undefined) next = back ? last : 0;
+  else if (ui.layout === "list" || key === "ArrowLeft" || key === "ArrowRight") {
+    next = Math.max(0, Math.min(last, idx + (back ? -1 : 1)));
   } else {
-    const hit = gridStep(all, idx, key === "ArrowDown");
-    next = hit >= 0 ? hit : idx;
+    next = gridStep(idx, !back, count, visibleFiles.value.length, folders.columns(), files.columns());
   }
-  if (next < 0) return false;
-  const target = all[next];
+  const target = next < count ? visibleFolders.value[next] : visibleFiles.value[next - count];
   if (extend) pickRange(target);
   else select(target);
-  void nextTick(() => cardOf(target.id)?.scrollIntoView({ block: "nearest" }));
+  void revealEntry(target.id);
   return true;
 }
 
@@ -741,11 +722,22 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 // place. The browser's own scroll anchoring is off (`overflow-anchor`), so
 // this is the only correction.
 const scroller = ref<HTMLElement>();
-let anchor: { id: string; offset: number } | null = null;
+let anchor: FilesAnchor | null = null;
 let anchorWidth = 0;
 
+// Resolve only mounted entries. This map changes at window boundaries,
+// never on a scroll frame or a selection change.
+const mountedEntries = new Map<string, HTMLElement>();
+const vEntry = {
+  mounted(el: HTMLElement) { mountedEntries.set(el.dataset.entry!, el); },
+  unmounted(el: HTMLElement) {
+    const id = el.dataset.entry!;
+    if (mountedEntries.get(id) === el) mountedEntries.delete(id);
+  },
+};
+
 function cardOf(id: string): HTMLElement | null {
-  return scroller.value?.querySelector<HTMLElement>(`[data-entry="${CSS.escape(id)}"]`) ?? null;
+  return mountedEntries.get(id) ?? null;
 }
 
 function inView(root: HTMLElement, el: HTMLElement): boolean {
@@ -763,24 +755,66 @@ function anchorCard(): HTMLElement | null {
   const card = picked ? cardOf(picked) : null;
   if (card && inView(root, card)) return card;
   const top = root.getBoundingClientRect().top;
-  return Array.from(root.querySelectorAll<HTMLElement>("[data-entry]")).find((el) => el.getBoundingClientRect().bottom > top) ?? null;
+  return folders.first(top) ?? files.first(top);
 }
 
 function noteAnchor() {
+  // A spacer swap during reflow can itself emit a scroll before the
+  // ResizeObserver runs. Keep the pre-resize anchor until it consumes it.
   const root = scroller.value;
-  const card = anchorCard();
-  if (!root || !card) {
-    anchor = null;
-    return;
-  }
-  anchor = { id: card.dataset.entry ?? "", offset: card.getBoundingClientRect().top - root.getBoundingClientRect().top };
+  if (root && root.clientWidth === anchorWidth) anchor = savePlace();
 }
 
-let noteFrame = 0;
+let keepBottom = false;
+function draw() {
+  const root = scroller.value;
+  if (!root) return;
+  folders.draw(root);
+  files.draw(root);
+}
+
+function measure(held?: FilesAnchor | null) {
+  const root = scroller.value;
+  if (!root?.clientWidth) return;
+  const origin = root.getBoundingClientRect().top - root.scrollTop;
+  const card = held && cardOf(held.id);
+  const correction = folders.measure(root, origin, card, held?.offset) + files.measure(root, origin, card, held?.offset);
+  if (keepBottom) root.scrollTop = root.scrollHeight;
+  else if (correction) root.scrollTop += correction;
+  if (keepBottom || (correction && !card)) draw();
+}
+
+// WebKit can clamp scrollTop as Vue removes a tall spacer, before the
+// replacement rows/spacers are inserted. Restore only on the same list;
+// a new directory, hidden viewer or layout change has its own anchor.
+let patchTop = 0;
+onBeforeUpdate(() => { patchTop = scroller.value?.scrollTop ?? 0; });
+onMounted(() => measure());
+onUpdated(() => {
+  const root = scroller.value;
+  if (root && patchTop && root.scrollTop < patchTop) root.scrollTop = patchTop;
+  measure();
+});
+
+let menuTop = 0;
+let scrollFrame = 0;
 function onScroll() {
-  closeMenu();
-  cancelAnimationFrame(noteFrame);
-  noteFrame = requestAnimationFrame(noteAnchor);
+  if (menu.value && menuTop !== scroller.value?.scrollTop) closeMenu();
+  if (!scrollFrame) scrollFrame = requestAnimationFrame(updateWindow);
+}
+
+function updateWindow() {
+  scrollFrame = 0;
+  const root = scroller.value;
+  if (!root) return;
+  // A jump to the bottom must still land there if the last screen has
+  // more two-line names than the rows already measured.
+  keepBottom = root.scrollTop > 0 && root.scrollHeight - root.clientHeight - root.scrollTop < 1;
+  draw();
+  void nextTick(() => {
+    keepBottom = false;
+    noteAnchor();
+  });
 }
 
 // Set when the user shows or puts away the column: after that reflow the
@@ -791,24 +825,31 @@ let revealPick = false;
 
 // After a reflow, before paint: put the anchor back where it was.
 const resizes = new ResizeObserver(([change]) => {
-  const width = change.contentRect.width;
-  const moved = anchorWidth > 0 && width > 0 && width !== anchorWidth;
+  const width = (change.target as HTMLElement).clientWidth;
+  if (!width) return;
+  const held = anchorWidth && width !== anchorWidth ? anchor : null;
   const reveal = revealPick;
   revealPick = false;
   anchorWidth = width;
-  const root = scroller.value;
-  if (!moved || !root) return;
-  const card = anchor ? cardOf(anchor.id) : null;
-  if (anchor && card) root.scrollTop += card.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.offset;
+  folders.resize();
+  files.resize();
+  measure(held);
   const id = drive.pickAnchor || drive.picked[0];
-  if (reveal && id) cardOf(id)?.scrollIntoView({ block: "nearest" });
+  if (held) {
+    void restorePlace(held).then(() => {
+      if (reveal && id) void revealEntry(id);
+    });
+  } else if (reveal && id) void revealEntry(id);
+  else void nextTick(noteAnchor);
 });
 
 watch(scroller, (el, before) => {
+  patchTop = 0;
   if (before) resizes.unobserve(before);
   anchorWidth = 0;
+  anchor = null;
   if (el) resizes.observe(el);
-});
+}, { flush: "sync" });
 watch(
   () => drive.picked,
   () => void nextTick(noteAnchor),
@@ -822,9 +863,13 @@ watch(
   },
   { flush: "pre" },
 );
+watch(() => ui.layout, () => {
+  const place = savePlace();
+  if (place) void restorePlace(place);
+});
 onBeforeUnmount(() => {
   resizes.disconnect();
-  cancelAnimationFrame(noteFrame);
+  cancelAnimationFrame(scrollFrame);
 });
 
 // Switching accounts keeps each account's place in its list: the
@@ -838,19 +883,45 @@ function savePlace(): FilesAnchor | null {
   return { id, offset: card.getBoundingClientRect().top - root.getBoundingClientRect().top, top: root.scrollTop };
 }
 
+// Mount a distant target first, then align its actual box, not an estimate.
+async function mountEntry(root: HTMLElement, id: string) {
+  const card = cardOf(id);
+  if (card) return card;
+  const index = entryIndex.value.get(id);
+  if (index === undefined) return null;
+  const count = visibleFolders.value.length;
+  root.scrollTop = index < count ? folders.position(index) : files.position(index - count);
+  draw();
+  await nextTick();
+  return cardOf(id);
+}
+
 async function restorePlace(place: FilesAnchor | null) {
   await nextTick();
   const root = scroller.value;
   if (!root) return;
-  const card = place ? cardOf(place.id) : null;
-  if (place && card) root.scrollTop += card.getBoundingClientRect().top - root.getBoundingClientRect().top - place.offset;
-  else root.scrollTop = place ? place.top : 0;
+  const card = place ? await mountEntry(root, place.id) : null;
+  if (place && card) {
+    const bounds = card.getBoundingClientRect();
+    // A partly visible tall card can turn into a much shorter table row.
+    // Keep it readable rather than restoring the whole row above the fold.
+    const offset = place.offset <= -bounds.height ? 0 : place.offset;
+    root.scrollTop += bounds.top - root.getBoundingClientRect().top - offset;
+  } else root.scrollTop = place?.top ?? 0;
+  draw();
+  void nextTick(noteAnchor);
 }
 
-// Show in containing folder picks an entry that may sit far down its folder.
 async function revealEntry(id: string) {
   await nextTick();
-  cardOf(id)?.scrollIntoView({ block: "nearest" });
+  const root = scroller.value;
+  if (!root) return null;
+  const card = await mountEntry(root, id);
+  card?.scrollIntoView({ block: "nearest" });
+  draw();
+  await nextTick();
+  noteAnchor();
+  return card;
 }
 
 watch(aggregate, (combined) => {
@@ -879,6 +950,7 @@ watch(
     }
     await nextTick();
     if (scroller.value) scroller.value.scrollTop = parkedTop;
+    measure();
   },
   { flush: "pre" },
 );
@@ -1070,14 +1142,17 @@ watch(
         </div>
       </div>
 
-      <div v-else ref="scroller" class="scroll" :class="{ stale: refreshing, selecting: multi }" @scroll.passive="onScroll" @contextmenu.prevent="openCanvasMenu">
+      <div v-else ref="scroller" class="scroll" :class="{ stale: refreshing, selecting: multi }" @scroll.passive="onScroll" @focusin="draw" @contextmenu.prevent="openCanvasMenu">
         <template v-if="visibleFolders.length && !(recent && !indexReady)">
           <h2>{{ t("section|文件夹") }} <span class="count">({{ visibleFolders.length }})</span></h2>
-          <div v-if="ui.layout === 'grid'" class="folders">
+          <div v-if="ui.layout === 'grid'" ref="folderList" class="folders">
+            <template v-for="{ item: folder, space, index, spacerKey } in folderCells" :key="folder?.id ?? spacerKey">
+            <div v-if="!folder" aria-hidden="true" :style="{ height: `${space}px`, gridColumn: '1 / -1' }" />
             <button
-              v-for="folder in visibleFolders"
-              :key="folder.id"
+              v-else
+              v-entry
               v-cover
+              :data-index="index"
               :data-entry="folder.id"
               class="folder"
               :class="{ picked: isPicked(folder), starred: folder.starred }"
@@ -1111,16 +1186,21 @@ watch(
                 </span>
               </span>
             </button>
+            </template>
           </div>
 
-          <table v-else class="rows" :class="{ located, bin: inBin }">
+          <table v-else class="rows" :class="{ located, bin: inBin }" :aria-rowcount="visibleFolders.length + 1">
             <thead>
               <tr><th>{{ t("名称") }}</th><th class="num">{{ t("大小") }}</th><th class="dim">{{ inBin ? t("预计清理时间") : located ? t("column|位置") : t("修改时间") }}</th><th class="actions"></th></tr>
             </thead>
-            <tbody>
+            <tbody ref="folderList">
+              <template v-for="{ item: folder, space, index, spacerKey } in folderCells" :key="folder?.id ?? spacerKey">
+              <tr v-if="!folder" aria-hidden="true" :style="{ height: `${space}px` }"><td /></tr>
               <tr
-                v-for="folder in visibleFolders"
-                :key="folder.id"
+                v-else
+                v-entry
+                :data-index="index"
+                :aria-rowindex="index + 2"
                 :data-entry="folder.id"
                 :class="{ picked: isPicked(folder) }"
                 :aria-selected="isPicked(folder)"
@@ -1156,6 +1236,7 @@ watch(
                   </div>
                 </td>
               </tr>
+              </template>
             </tbody>
           </table>
         </template>
@@ -1163,10 +1244,13 @@ watch(
         <template v-if="visibleFiles.length && !(recent && !indexReady)">
           <h2>{{ t("section|文件") }} <span class="count">({{ visibleFiles.length }})</span></h2>
 
-          <div v-if="ui.layout === 'grid'" class="grid" :class="{ 'media-grid': mediaGrid }">
+          <div v-if="ui.layout === 'grid'" ref="fileList" class="grid" :class="{ 'media-grid': mediaGrid }">
+            <template v-for="{ item: file, space, index, spacerKey } in fileCells" :key="file?.id ?? spacerKey">
+            <div v-if="!file" aria-hidden="true" :style="{ height: `${space}px`, gridColumn: '1 / -1' }" />
             <article
-              v-for="file in visibleFiles"
-              :key="file.id"
+              v-else
+              v-entry
+              :data-index="index"
               :data-entry="file.id"
               class="card"
               :class="{ picked: isPicked(file) }"
@@ -1224,16 +1308,21 @@ watch(
                 <Icon name="more" :size="18" filled />
               </button>
             </article>
+            </template>
           </div>
 
-          <table v-else class="rows" :class="{ located, bin: inBin }">
+          <table v-else class="rows" :class="{ located, bin: inBin }" :aria-rowcount="visibleFiles.length + 1">
             <thead>
               <tr><th>{{ t("名称") }}</th><th class="num">{{ t("大小") }}</th><th class="dim">{{ recent ? t("保存时间") : inBin ? t("预计清理时间") : located ? t("column|位置") : t("修改时间") }}</th><th class="actions"></th></tr>
             </thead>
-            <tbody>
+            <tbody ref="fileList">
+              <template v-for="{ item: file, space, index, spacerKey } in fileCells" :key="file?.id ?? spacerKey">
+              <tr v-if="!file" aria-hidden="true" :style="{ height: `${space}px` }"><td /></tr>
               <tr
-                v-for="file in visibleFiles"
-                :key="file.id"
+                v-else
+                v-entry
+                :data-index="index"
+                :aria-rowindex="index + 2"
                 :data-entry="file.id"
                 :class="{ picked: isPicked(file) }"
                 :aria-selected="isPicked(file)"
@@ -1294,6 +1383,7 @@ watch(
                   </div>
                 </td>
               </tr>
+              </template>
             </tbody>
           </table>
         </template>
@@ -2306,6 +2396,8 @@ h2 + .folders + h2,
 }
 
 .thumb {
+  /* Only the thumbnail has an exact size; card heights include wrapped text. */
+  content-visibility: auto;
   position: relative;
   flex: none;
   width: 52px;
@@ -2545,6 +2637,15 @@ h2 + .folders + h2,
 
 .rows tbody tr:hover {
   background: color-mix(in srgb, var(--fg) 4%, transparent);
+}
+
+.rows tbody tr[aria-hidden] {
+  pointer-events: none;
+}
+
+.rows tbody tr[aria-hidden] td {
+  padding: 0;
+  border-color: transparent;
 }
 
 .rows tbody tr.picked {

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
 import type * as Services from "../bindings/github.com/tonyflux/pkp/internal/services";
 import type { Entry, FileDetail } from "../bindings/github.com/tonyflux/pkp/internal/services";
-import { clearSelection, drive, pickAll, select, togglePick, ui } from "./store";
+import { clearSelection, drive, listedEntry, pickAll, pickedEntries, pickRange, select, togglePick, ui } from "./store";
 
 // FileDetail answers when the test says so, to stage a slow answer for one
 // entry arriving after a fast one for the next. (vi.mock is hoisted above the
@@ -82,6 +82,47 @@ describe("the context column follows the selection", () => {
     await nextTick();
     expect(drive.picked).toEqual(["c"]);
     expect(ui.panelTab).toBe("overview");
+  });
+
+  it("draws sparse picks in folder-first order and rebinds them after a refresh", async () => {
+    drive.live = false;
+    const folder = { ...entry("folder"), folder: true };
+    drive.entries.push(folder);
+    select(drive.entries[2]);
+    togglePick(drive.entries[0]);
+    togglePick(folder);
+    expect(pickedEntries.value.map(e => e.id)).toEqual(["folder", "a", "c"]);
+    drive.entries = [{ ...entry("c"), name: "new" }, entry("a"), folder];
+    await nextTick();
+    expect(pickedEntries.value.map(e => e.name)).toEqual(["folder", "new", "a"]);
+    expect(listedEntry("c")).toBe(drive.entries[0]);
+    clearSelection();
+    select(folder);
+    pickRange(drive.entries[0]);
+    expect(drive.picked).toEqual(["folder", "c"]);
+  });
+
+  it("keeps overlapping page rows and cannot act on a filtered-out pick", async () => {
+    drive.entries.push({ ...entry("a"), name: "another" });
+    select(drive.entries[0]);
+    expect(pickedEntries.value.map(e => e.name)).toEqual(["a", "another"]);
+    ui.category = "document";
+    expect(pickedEntries.value).toEqual([]);
+    expect(listedEntry("a")).toBe(drive.entries[0]);
+    await nextTick();
+    expect(drive.picked).toEqual([]);
+  });
+
+  it("keeps unrelated picks when extending a range through later pages", async () => {
+    drive.live = false;
+    select(drive.entries[0]);
+    togglePick(drive.entries[2]);
+    drive.entries.push(entry("d"), entry("e"));
+    await nextTick();
+    pickRange(drive.entries[4]);
+    pickRange(drive.entries[3]);
+    expect(drive.picked).toEqual(["a", "e", "c", "d"]);
+    expect(drive.pickAnchor).toBe("c");
   });
 
   it("selects only loaded matching rows and never silently expands to later results", async () => {

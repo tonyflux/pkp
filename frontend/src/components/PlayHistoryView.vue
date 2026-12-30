@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
+import { useWindowedSection } from "../fileWindows";
 import ConfirmInline from "./ConfirmInline.vue";
 import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
@@ -21,7 +22,6 @@ const filter = ref<Filter>("all");
 const layout = ref<"grid" | "list">(preferences.getItem("pkp.historyLayout") === "list" ? "list" : "grid");
 watch(layout, (value) => preferences.setItem("pkp.historyLayout", value));
 const confirming = ref(false);
-const scroll = ref<HTMLElement | null>(null);
 let scrollTop = 0;
 const historyCurrent = computed(() => playHistory.account === currentId.value);
 const records = computed(() => historyCurrent.value ? playHistory.list : []);
@@ -30,11 +30,13 @@ const pendingLabel = computed(() => historyCurrent.value && !playHistory.localLo
 
 const rows = computed(() => {
   const needle = ui.playQuery.trim().toLowerCase();
-  return records.value
-    .map((record) => ({ record, finished: playFinished(record.position, record.duration), progress: playHasProgress(record.position, record.duration) }))
-    .filter(({ record, finished }) => (!needle || record.name.toLowerCase().includes(needle))
-      && (filter.value === "all" || (filter.value === "finished" ? finished : !finished)));
+  const status = filter.value;
+  if (!needle && status === "all") return records.value;
+  return records.value.filter(record => (!needle || record.name.toLowerCase().includes(needle))
+    && (status === "all" || (status === "finished") === playFinished(record.position, record.duration)));
 });
+const { scroller: scroll, section, scheduleDraw } = useWindowedSection(rows, () => layout.value);
+const { element: list, cells } = section;
 
 function resetFilters() {
   filter.value = "all";
@@ -59,7 +61,10 @@ watch([currentId, () => ui.route], async ([id, route], previous) => {
   if (route !== "history") return;
   void loadPlayHistory(false);
   await nextTick();
-  if (scroll.value) scroll.value.scrollTop = scrollTop;
+  if (scroll.value) {
+    scroll.value.scrollTop = scrollTop;
+    section.draw(scroll.value);
+  }
 }, { immediate: true, flush: "pre" });
 </script>
 
@@ -121,7 +126,7 @@ watch([currentId, () => ui.route], async ([id, route], previous) => {
       {{ t("正在同步云端播放记录，已读取的记录可先播放。") }}
     </p>
 
-    <div ref="scroll" class="scroll" @scroll="scrollTop = scroll?.scrollTop ?? 0">
+    <div ref="scroll" class="scroll" @scroll.passive="scheduleDraw" @focusin="scheduleDraw">
       <div v-if="!records.length && (!historyCurrent || playHistory.localLoading || playHistory.loading)" class="empty" role="status">
         <Orbit :size="28" :label="pendingLabel" />
         <p>{{ pendingLabel }}</p>
@@ -133,8 +138,10 @@ watch([currentId, () => ui.route], async ([id, route], previous) => {
           <p>{{ playHistory.loading ? t("记录仍在读取，稍后可能会有更多结果。") : t("请尝试其他名称，或切换为「全部」观看状态。") }}</p>
           <button @click="resetFilters">{{ t("查看全部") }}</button>
         </div>
-        <ul v-else class="records" :class="layout">
-          <li v-for="{ record, finished, progress } in rows" :key="record.fileId" class="record" :class="{ unavailable: !record.available }">
+        <ul v-else ref="list" class="records" :class="layout">
+          <template v-for="{ item: record, index, space, spacerKey } in cells" :key="record?.fileId ?? spacerKey">
+          <li v-if="!record" aria-hidden="true" :style="{ height: `${space}px`, gridColumn: '1 / -1' }" />
+          <li v-else :data-index="index" :aria-posinset="index + 1" :aria-setsize="rows.length" class="record" :class="{ unavailable: !record.available }">
             <div class="thumbnail">
               <Thumb :src="record.thumbnail" :alt="record.name" lazy><Icon name="video" :size="30" /></Thumb>
               <span v-if="record.duration > 0" class="runtime tnum">{{ clock(record.duration) }}</span>
@@ -143,12 +150,12 @@ watch([currentId, () => ui.route], async ([id, route], previous) => {
               <h2 :title="record.name">{{ record.name }}</h2>
               <p class="when">{{ t("上次播放 · {when}", { when: stamp(record.playedAt) }) }}</p>
               <div class="watch-state">
-                <span v-if="finished" class="finished"><Icon name="check" :size="14" />{{ t("已看完") }}</span>
-                <span v-else-if="progress" class="tnum">{{ t("已播放 {time}", { time: clock(record.position) }) }}</span>
+                <span v-if="playFinished(record.position, record.duration)" class="finished"><Icon name="check" :size="14" />{{ t("已看完") }}</span>
+                <span v-else-if="playHasProgress(record.position, record.duration)" class="tnum">{{ t("已播放 {time}", { time: clock(record.position) }) }}</span>
                 <span v-else>{{ t("未看完") }}</span>
                 <span v-if="record.duration > 0 && layout === 'list'" class="duration tnum">{{ clock(record.duration) }}</span>
               </div>
-              <progress v-if="progress" :value="Math.min(record.position, record.duration)" :max="record.duration" :aria-label="t('观看进度')" />
+              <progress v-if="playHasProgress(record.position, record.duration)" :value="Math.min(record.position, record.duration)" :max="record.duration" :aria-label="t('观看进度')" />
               <p v-if="!record.available" class="reason">{{ t("文件已删除或无权访问") }}</p>
             </div>
             <div class="record-actions">
@@ -160,13 +167,14 @@ watch([currentId, () => ui.route], async ([id, route], previous) => {
                 @click="resumePlay(record)"
               >
                 <Icon name="play" :size="15" filled />
-                {{ finished ? t("从头播放") : t("继续播放") }}
+                {{ playFinished(record.position, record.duration) ? t("从头播放") : t("继续播放") }}
               </button>
               <button v-if="!record.available && record.local" class="quiet forget" :disabled="playHistory.clearing" :title="t('仅移除本地记录，云端记录可能再次出现。')" @click="forgetPlay(record)">
                 {{ t("移除记录") }}
               </button>
             </div>
           </li>
+          </template>
         </ul>
       </template>
       <div v-else-if="historyCurrent && playHistory.loaded && !playHistory.loading && !playHistory.error" class="empty" role="status">

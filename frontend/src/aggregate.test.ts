@@ -83,6 +83,33 @@ describe("all-accounts files", () => {
     expect(drive.status?.accountId).toBe("a");
   });
 
+  it("keeps identical names and file IDs distinct after paging and switching layouts", async () => {
+    accounts.list = ["a", "b"].map(id => ({ ...account(id), label: "Family" }));
+    const first = { account: "a", entry: a };
+    const last = { account: "b", entry: b };
+    const page = Array.from({ length: 120 }, (_, i) => ({ account: "a", entry: { ...a, id: `extra${i}`, name: `extra${i}` } }));
+    backend.list.mockResolvedValueOnce({ entries: [first, ...page], total: 122, next: "p2" })
+      .mockResolvedValueOnce({ entries: [last], total: 122, next: "" });
+    host = document.createElement("div"); document.body.append(host); app = createApp(AggregateFiles); app.mount(host);
+    await vi.advanceTimersByTimeAsync(180); await settle();
+    host.querySelector<HTMLButtonElement>(".more button")!.click();
+    await settle();
+    expect(host.querySelector(".card:first-child .path")?.textContent).toContain("Family (a••@example.com)");
+    const tail = host.querySelector<HTMLElement>(".card:last-child")!;
+    expect(tail.textContent).toContain("Family (b••@example.com)");
+    tail.click();
+    ui.layout = "list";
+    await settle();
+    const selected = host.querySelectorAll("tr.selected");
+    expect(selected).toHaveLength(1);
+    expect(selected[0].textContent).toContain("beta.mp4");
+    expect(selected[0].getAttribute("aria-rowindex")).toBe("123");
+    accounts.list[1].label = "Office";
+    await nextTick();
+    expect(selected[0].textContent).toContain("Office ·");
+    expect(host.querySelector("tbody tr:first-child")?.textContent).toContain("Family ·");
+  });
+
   it("keeps the previous queue owner when switching tracks fails", async () => {
     expect(await play(a, [a, b])).toBe("opened");
     backend.play.mockRejectedValueOnce(new Error("offline"));

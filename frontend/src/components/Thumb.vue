@@ -34,6 +34,7 @@ onMounted(() => {
       :src="src"
       :alt="alt"
       :loading="lazy ? 'lazy' : undefined"
+      :decoding="lazy ? 'async' : undefined"
       @load="loaded = true"
       @error="failed = true"
     />

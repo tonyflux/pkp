@@ -19,6 +19,7 @@ import {
   freedText,
   drive,
   openCreateShare,
+  listedEntry,
   locateEntry,
   openExtract,
   openFolder,
@@ -62,8 +63,8 @@ function placeOf(entry: { path: string }): string {
 const viewing = computed(() => (ui.route === "viewer" ? viewer.entry : null));
 const entry = computed(() => {
   const v = viewing.value;
-  if (v) return drive.entries.find((e) => e.id === v.id) ?? v;
-  return drive.picked.length === 1 ? (drive.entries.find((e) => e.id === drive.selectedId) ?? null) : null;
+  if (v) return listedEntry(v.id) ?? v;
+  return drive.picked.length === 1 ? (listedEntry(drive.selectedId) ?? null) : null;
 });
 const detail = computed(() => {
   const id = viewing.value?.id ?? drive.selectedId;

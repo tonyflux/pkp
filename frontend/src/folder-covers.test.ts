@@ -2,9 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, nextTick, type App } from "vue";
 import { compileStyle, parse } from "vue/compiler-sfc";
 import type { DriveStatus, Entry, IndexProgress } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import type * as Services from "../bindings/github.com/tonyflux/pkp/internal/services";
 import FilesView from "./components/FilesView.vue";
 import filesViewSource from "./components/FilesView.vue?raw";
-import { drive, folderCovers, player, select, ui } from "./store";
+import { drive, folderCovers, player, select, showCover, ui, useBackgroundCleanup } from "./store";
+const readCovers = vi.hoisted(() => vi.fn());
+vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", async (original) => {
+  const real = await original<typeof Services>();
+  return { ...real, DriveService: { ...real.DriveService, FolderCovers: readCovers } };
+});
 
 let app: App;
 let host: HTMLElement;
@@ -40,6 +46,66 @@ afterEach(() => {
 });
 
 describe("folder cover thumbnails", () => {
+  it("keeps visible covers and refetches evicted ones after long scrolling", async () => {
+    vi.useFakeTimers();
+    readCovers.mockImplementation(async (_account, ids: string[]) => ids.map(id => ({ id, children: 1, items: [] })));
+    try {
+      showCover("pinned", true);
+      for (let i = 0; i < 4; i++) {
+        const ids = Array.from({ length: 100 }, (_, n) => `f${100 * i + n}`);
+        for (const id of ids) showCover(id, true);
+        await vi.runOnlyPendingTimersAsync();
+        for (const id of ids) showCover(id, false);
+      }
+      expect(folderCovers.has("pinned")).toBe(true);
+      expect(folderCovers.has("f0")).toBe(false);
+      expect(folderCovers.has("f399")).toBe(true);
+      showCover("f0", true);
+      showCover("f399", true);
+      await vi.runOnlyPendingTimersAsync();
+      expect(readCovers).toHaveBeenLastCalledWith("cover-test", ["f0"]);
+      expect(folderCovers.get("f0")?.children).toBe(1);
+    } finally {
+      for (const id of ["pinned", "f0", "f399"]) showCover(id, false);
+      readCovers.mockReset();
+      vi.useRealTimers();
+    }
+  });
+  it("drops spare covers on a long hide, ignores their late results and keeps visible covers", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const owner = createApp({ setup: useBackgroundCleanup, render: () => null });
+    owner.mount(document.createElement("div"));
+    // @ts-expect-error TypeScript 4.9 lacks ES2024 Promise declarations; tests run on Node 24.
+    const late = Promise.withResolvers<unknown>();
+    readCovers.mockImplementationOnce(() => late.promise).mockImplementation(async (_account, ids: string[]) => ids.map(id => ({ id, children: 2 })));
+    try {
+      showCover("late", true);
+      await vi.advanceTimersByTimeAsync(0);
+      showCover("late", false);
+      showCover("pinned", true);
+      showCover("spare", true);
+      await vi.advanceTimersByTimeAsync(0);
+      showCover("spare", false);
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(61_000);
+      late.resolve([{ id: "late", children: 1 }]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect([...folderCovers.keys()]).toEqual(["pinned"]);
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      showCover("late", true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(folderCovers.get("late")?.children).toBe(2);
+    } finally {
+      owner.unmount();
+      for (const id of ["pinned", "spare", "late"]) showCover(id, false);
+      visibility.mockRestore();
+      readCovers.mockReset();
+      vi.useRealTimers();
+    }
+  });
   it("replaces child-folder mosaics with a single placeholder while preserving metadata", async () => {
     const coverBeforeLoading = host.querySelector(".folder-cover")!;
     expect(coverBeforeLoading.querySelector(".folder-placeholder")).not.toBeNull();

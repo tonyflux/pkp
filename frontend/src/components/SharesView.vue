@@ -379,7 +379,7 @@ onBeforeUnmount(() => {
                     <Icon name="check" :size="12" />
                   </button>
                   <span class="tile">
-                    <Thumb v-if="share.thumbnail" :src="share.thumbnail" :alt="share.title" />
+                    <Thumb v-if="share.thumbnail" :src="share.thumbnail" :alt="share.title" lazy />
                     <Icon v-else :name="share.folder ? 'folder' : 'file'" :size="22" :filled="share.folder" />
                   </span>
                   <span class="name-text">

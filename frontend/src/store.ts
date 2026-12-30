@@ -3069,7 +3069,7 @@ export function loadMore(): Promise<void> {
       const page = await run(t("加载列表"), () => DriveService.List(listRequest(drive.offset, drive.nextPageToken)));
       if (serial !== listSerial || context !== listContextVersion || !page) return;
       const rows = page.entries ?? [];
-      drive.entries = [...drive.entries, ...rows];
+      drive.entries.push(...rows);
       drive.total = page.total;
       drive.offset = page.offset + rows.length;
       drive.nextPageToken = page.nextPageToken;
@@ -3803,6 +3803,10 @@ export type Cover = Omit<FolderCover, "items"> & { items: Entry[] };
  */
 export const folderCovers = reactive(new Map<string, Cover>());
 const coversShown = new Set<string>();
+// Only off-screen covers compete for space. Keep a few screens warm for
+// reverse scrolling, even when navigating through thousands of folders.
+const spareCovers = new Set<string>();
+const maxSpareCovers = 200;
 // The stamp each cover was last asked at, set when the request goes out so
 // a card scrolling out and back in meanwhile does not ask twice.
 const coverAsked = new Map<string, string>();
@@ -3816,11 +3820,28 @@ const coverStamp = computed(() => (indexReady.value ? `${currentId.value} ${driv
 /** showCover tells the store a folder card came on screen (or left it). */
 export function showCover(id: string, shown: boolean) {
   if (!shown) {
-    coversShown.delete(id);
+    if (!coversShown.delete(id)) return;
+    coverQueue.delete(id);
+    if (coverAsked.has(id) || folderCovers.has(id)) spareCovers.add(id);
+    if (spareCovers.size > maxSpareCovers) forgetSpareCover(spareCovers.values().next().value);
     return;
   }
+  spareCovers.delete(id);
   coversShown.add(id);
   askCover(id);
+}
+
+function forgetSpareCover(id: string) {
+  spareCovers.delete(id);
+  folderCovers.delete(id);
+  coverAsked.delete(id);
+}
+
+function clearFolderCovers() {
+  folderCovers.clear();
+  coverAsked.clear();
+  spareCovers.clear();
+  coverQueue.clear();
 }
 
 function askCover(id: string) {
@@ -3846,19 +3867,22 @@ async function flushCovers() {
   try {
     covers = (await DriveService.FolderCovers(account, ids)) ?? [];
   } catch {
+    if (at !== epoch || account !== currentId.value) return;
     // Asked again at the next stamp (the index readying or a pass ending).
     for (const id of ids) if (coverAsked.get(id) === stamp) coverAsked.delete(id);
     return;
   }
   if (at !== epoch || account !== currentId.value) return;
-  for (const c of covers) folderCovers.set(c.id, { ...c, items: c.items ?? [] });
+  for (const c of covers) {
+    // A later index pass or eviction can overtake the request.
+    if (coverAsked.get(c.id) === stamp) folderCovers.set(c.id, { ...c, items: c.items ?? [] });
+  }
 }
 
 watch(coverStamp, () => {
   if (coversAccount !== currentId.value) {
     coversAccount = currentId.value;
-    folderCovers.clear();
-    coverAsked.clear();
+    clearFolderCovers();
   }
   for (const id of coversShown) askCover(id);
 });
@@ -3887,19 +3911,20 @@ export function matchesCategory(entry: Entry, category: CategoryFilter): boolean
   return entry.category === category;
 }
 
+let fileNames: Intl.Collator | undefined;
+
 /** sortEntries returns a sorted copy; `rows` is left as it came. */
-export function sortEntries(rows: Entry[], key: SortKey, asc: boolean): Entry[] {
+export function sortEntries(rows: Iterable<Entry>, key: SortKey, asc: boolean): Entry[] {
   const dir = asc ? 1 : -1;
-  return [...rows].sort((a, b) => {
-    switch (key) {
-      case "name":
-        return a.name.localeCompare(b.name, "zh") * dir;
-      case "size":
-        return (a.size - b.size) * dir;
-      default:
-        return (Date.parse(a.modifiedTime) - Date.parse(b.modifiedTime) || 0) * dir;
-    }
-  });
+  if (key === "name") {
+    const { compare } = fileNames ??= new Intl.Collator("zh");
+    return [...rows].sort((a, b) => compare(a.name, b.name) * dir);
+  }
+  if (key === "size") return [...rows].sort((a, b) => (a.size - b.size) * dir);
+  // Parse once per row, not twice per comparison. Invalid dates remain ties.
+  return Array.from(rows, entry => ({ entry, time: Date.parse(entry.modifiedTime) }))
+    .sort((a, b) => (a.time - b.time || 0) * dir)
+    .map(row => row.entry);
 }
 
 /**
@@ -3910,18 +3935,42 @@ export function sortEntries(rows: Entry[], key: SortKey, asc: boolean): Entry[] 
 const visible = computed(() => {
   if (!drive.live) return drive.entries;
   const needle = listQuery.value.toLowerCase();
-  const rows = drive.entries.filter(
+  const rows = !needle && ui.category === "all" ? drive.entries : drive.entries.filter(
     (e) => matchesCategory(e, ui.category) && (!needle || e.name.toLowerCase().includes(needle)),
   );
   return sortEntries(rows, ui.sortKey, ui.sortAsc);
 });
 
-export const visibleFolders = computed(() => visible.value.filter((e) => e.folder));
-export const visibleFiles = computed(() => visible.value.filter((e) => !e.folder));
+// Partition in one pass. A single section already has the drawing order.
+const sections = computed(() => {
+  const folders: Entry[] = [], files: Entry[] = [];
+  for (const entry of visible.value) (entry.folder ? folders : files).push(entry);
+  return { folders, files };
+});
+export const visibleFolders = computed(() => sections.value.folders);
+export const visibleFiles = computed(() => sections.value.files);
 /** Every visible row in the order the page draws them: folders, then files. */
-const visibleOrder = computed(() => [...visibleFolders.value, ...visibleFiles.value]);
+const visibleOrder = computed(() => {
+  const { folders, files } = sections.value;
+  return !folders.length ? files : !files.length ? folders : folders.concat(files);
+});
 
 /* ---------------- selection & the context column ---------------- */
+
+// One lazy index in display order for navigation, picks and the inspector.
+// A live filter can hide a listed file without removing it from drive.entries.
+export const entryIndex = computed(() => {
+  const positions = new Map<string, number>();
+  const rows = visibleOrder.value;
+  for (let i = rows.length - 1; i >= 0; i--) positions.set(rows[i].id, i);
+  return positions;
+});
+
+export function listedEntry(id: string): Entry | undefined {
+  const index = entryIndex.value.get(id);
+  if (index !== undefined) return visibleOrder.value[index];
+  if (drive.live) return drive.entries.find(entry => entry.id === id);
+}
 
 const pickedSet = computed(() => new Set(drive.picked));
 
@@ -3934,7 +3983,21 @@ export function isPicked(entry: Entry): boolean {
  * sort change can hide picked rows; batch actions only ever touch what the
  * user can see.
  */
-export const pickedEntries = computed(() => visibleOrder.value.filter((e) => pickedSet.value.has(e.id)));
+export const pickedEntries = computed(() => {
+  if (!drive.picked.length) return [];
+  const rows = visibleOrder.value;
+  const picked = pickedSet.value;
+  // Scan dense selections and overlapping pages in display order. For
+  // sparse selections only sort the picked positions, not the whole list.
+  if (picked.size > 64 || entryIndex.value.size !== rows.length) return rows.filter(entry => picked.has(entry.id));
+  const index = entryIndex.value;
+  const positions: number[] = [];
+  for (const id of picked) {
+    const at = index.get(id);
+    if (at !== undefined) positions.push(at);
+  }
+  return positions.sort((a, b) => a - b).map(at => rows[at]);
+});
 
 /**
  * setPicked replaces the selection. A different set brings
@@ -3964,14 +4027,16 @@ export function togglePick(entry: Entry) {
 /** pickRange extends the selection from the anchor to this entry (⇧-click), in drawing order. */
 export function pickRange(entry: Entry) {
   const rows = visibleOrder.value;
-  const from = rows.findIndex((e) => e.id === drive.pickAnchor);
-  const to = rows.findIndex((e) => e.id === entry.id);
-  if (from < 0 || to < 0) {
+  const index = entryIndex.value;
+  const from = index.get(drive.pickAnchor);
+  const to = index.get(entry.id);
+  if (from === undefined || to === undefined) {
     select(entry);
     return;
   }
   const range = rows.slice(Math.min(from, to), Math.max(from, to) + 1).map((e) => e.id);
-  const kept = drive.picked.filter((id) => !range.includes(id));
+  const included = new Set(range);
+  const kept = drive.picked.filter((id) => !included.has(id));
   setPicked([...kept, ...range], drive.pickAnchor);
 }
 
@@ -3992,9 +4057,9 @@ watch([() => ui.category, () => ui.query.trim()], () => {
   ui.panelTab = "overview";
 });
 
-watch(visibleOrder, (rows) => {
+watch(sections, () => {
   if (!drive.picked.length) return;
-  const shown = new Set(rows.map((e) => e.id));
+  const shown = entryIndex.value;
   const kept = drive.picked.filter((id) => shown.has(id));
   if (kept.length === drive.picked.length) return;
   drive.picked = kept;
@@ -4009,7 +4074,7 @@ watch(visibleOrder, (rows) => {
  * may not be in the list (a search hit, a transfer's file).
  */
 function syncDetail() {
-  const only = drive.picked.length === 1 ? drive.entries.find((e) => e.id === drive.picked[0]) : undefined;
+  const only = drive.picked.length === 1 ? listedEntry(drive.picked[0]) : undefined;
   const viewed = ui.route === "viewer" && drive.picked.every((id) => id === viewer.entry?.id) ? viewer.entry : null;
   const target = only ?? viewed;
   if (target) inspect(target);
@@ -4058,7 +4123,7 @@ async function loadDetail(entry: Entry) {
 
 /** retryDetail asks FileDetail again for the entry Details shows. */
 export function retryDetail() {
-  const entry = drive.entries.find((e) => e.id === drive.selectedId) ?? (viewer.entry?.id === drive.selectedId ? viewer.entry : undefined);
+  const entry = listedEntry(drive.selectedId) ?? (viewer.entry?.id === drive.selectedId ? viewer.entry : undefined);
   if (entry) void loadDetail(entry);
 }
 

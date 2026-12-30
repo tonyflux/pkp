@@ -31,22 +31,25 @@ function place(track: HTMLElement, animate: boolean) {
   const on = track.querySelector<HTMLElement>(SELECTED);
   // offset* is the layout box: a pressed button's scale(0.97), or a sheet
   // scaling in around the control, never leaks into the lens.
-  const at = on?.offsetWidth
-    ? `${on.offsetLeft} ${on.offsetTop} ${on.offsetWidth} ${on.offsetHeight} ${getComputedStyle(on).borderRadius}`
-    : "";
+  const w = on?.offsetWidth;
+  if (!on || !w) {
+    if (s.at) track.style.setProperty("--slide-o", "0");
+    s.at = "";
+    return;
+  }
+  // Finish all layout reads before changing inherited CSS properties.
+  const { offsetLeft: x, offsetTop: y, offsetHeight: h } = on;
+  const radius = getComputedStyle(on).borderRadius;
+  const at = `${x} ${y} ${w} ${h} ${radius}`;
   if (at === s.at) return;
   const jump = !animate || !s.at;
   s.at = at;
-  if (!on || !at) {
-    track.style.setProperty("--slide-o", "0");
-    return;
-  }
   if (jump) track.dataset.slide = "still";
-  track.style.setProperty("--slide-x", `${on.offsetLeft}px`);
-  track.style.setProperty("--slide-y", `${on.offsetTop}px`);
-  track.style.setProperty("--slide-w", `${on.offsetWidth}px`);
-  track.style.setProperty("--slide-h", `${on.offsetHeight}px`);
-  track.style.setProperty("--slide-r", getComputedStyle(on).borderRadius);
+  track.style.setProperty("--slide-x", `${x}px`);
+  track.style.setProperty("--slide-y", `${y}px`);
+  track.style.setProperty("--slide-w", `${w}px`);
+  track.style.setProperty("--slide-h", `${h}px`);
+  track.style.setProperty("--slide-r", radius);
   track.style.setProperty("--slide-o", "1");
   if (jump) {
     // Commit the new place while transitions are off, so turning them back

@@ -11,7 +11,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", async (importOr
 });
 
 import FilesView from "./components/FilesView.vue";
-import { accounts, drive, loadIndexProgress, loadMore, openView, ui, visibleFiles } from "./store";
+import { accounts, drive, filesPlace, loadIndexProgress, loadMore, openView, ui, visibleFiles } from "./store";
 
 let app: App;
 let host: HTMLElement;
@@ -97,6 +97,42 @@ describe("file menu", () => {
     menu.querySelector<HTMLButtonElement>("button.danger")!.click();
     await nextTick();
     expect(menu.querySelector(".confirm-go.irreversible")?.textContent).toContain("确认删除");
+  });
+});
+
+describe("large directories", () => {
+  it("reveals an unmounted file, keeps the focused control and selects across both sections", async () => {
+    const root = host.querySelector<HTMLElement>(".scroll")!;
+    Object.defineProperties(root, { clientWidth: { value: 900 }, clientHeight: { value: 400 } });
+    // jsdom has no table layout. Give each tbody its natural origin and rows.
+    const boxes = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === root) return new DOMRect(0, 0, 900, 400);
+      const index = Number(this.dataset.index ?? 0);
+      const files = this.closest("table") === root.querySelector("table:last-of-type");
+      return new DOMRect(0, (files ? 4600 : 50) + index * 45 - root.scrollTop, 900, 45);
+    });
+    try {
+      drive.entries = Array.from({ length: 300 }, (_, i) => ({ ...drive.entries[0], id: `item${i}`, folder: i < 100 }));
+      await nextTick();
+      expect(host.querySelector('[data-entry="item210"]')).toBeNull();
+      const focused = host.querySelector<HTMLButtonElement>('[data-entry="item4"] button')!;
+      focused.focus();
+      filesPlace.restore({ id: "item210", offset: -12, top: 0 });
+      await vi.waitFor(() => expect(root.scrollTop).toBe(4600 + 110 * 45 + 12));
+      expect(filesPlace.save()?.id).toBe("item210");
+      expect(document.activeElement).toBe(focused);
+      focused.blur();
+      host.querySelector<HTMLElement>('[data-entry="item210"]')!.click();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", shiftKey: true }));
+      await nextTick();
+      expect(drive.picked).toEqual(drive.entries.slice(0, 211).map(entry => entry.id));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
+      await nextTick();
+      expect(drive.picked).toEqual(["item299"]);
+      expect(host.querySelectorAll("[data-entry]").length).toBeLessThan(60);
+    } finally {
+      boxes.mockRestore();
+    }
   });
 });
 

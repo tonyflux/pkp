@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { useWindowedSection } from "../fileWindows";
 import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
 import SelectMenu from "./SelectMenu.vue";
 import Thumb from "./Thumb.vue";
 import { DriveService } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import type { AggregateAccount, AggregateEntry, ListRequest } from "../../bindings/github.com/tonyflux/pkp/internal/services";
-import { bytes, clock, maskLogin, shownPath } from "../format";
+import { accountLabel, bytes, clock, maskLogin, shownPath } from "../format";
 import { t } from "../i18n";
 import { vSlide } from "../slide";
 import { removeChip } from "../searchquery";
@@ -24,7 +25,8 @@ const chips: { key: CategoryFilter; label: string }[] = [
   { key: "document", get label() { return t("chip|文档"); } },
   { key: "other", get label() { return t("其他"); } },
 ];
-const rows = ref<OwnedEntry[]>([]);
+// These are immutable page snapshots. Each append publishes a new array.
+const rows = shallowRef<OwnedEntry[]>([]);
 const states = ref<AggregateAccount[]>([]);
 const next = ref("");
 const total = ref(0);
@@ -32,7 +34,6 @@ const loading = ref(false);
 const more = ref(false);
 const error = ref("");
 const selected = ref("");
-const scroller = ref<HTMLElement>();
 let serial = 0;
 let timer: number | undefined;
 let alive = true;
@@ -93,14 +94,24 @@ watch([() => ui.query, () => ui.category, () => ui.sortKey, () => ui.sortAsc, ag
   timer = window.setTimeout(() => void load(), 180);
 }, { immediate: true });
 
-function isPlaying(entry: OwnedEntry) {
-  return player.presentation !== "off" && !!nowPlaying.value && entryKey(nowPlaying.value) === entryKey(entry);
-}
+const playingKey = computed(() => player.presentation !== "off" && nowPlaying.value ? entryKey(nowPlaying.value) : "");
+const owners = computed(() => {
+  const labels = new Map<string, string>();
+  const counts = new Map<string, number>();
+  for (const account of accounts.list) {
+    const name = accountLabel(account);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+    labels.set(account.id, name);
+  }
+  for (const account of accounts.list) {
+    const name = labels.get(account.id)!;
+    if (counts.get(name)! > 1) labels.set(account.id, `${name} (${maskLogin(account.login)})`);
+  }
+  return labels;
+});
 function source(entry: OwnedEntry) {
-  const account = accounts.list.find((value) => value.id === entry.account);
-  const name = accountName(entry.account || "");
-  const duplicate = accounts.list.filter((value) => accountName(value.id) === name).length > 1;
-  return `${name}${duplicate && account ? ` (${maskLogin(account.login)})` : ""} · ${shownPath(entry.path)}`;
+  const owner = entry.account || "";
+  return `${owners.value.get(owner) ?? accountName(owner)} · ${shownPath(entry.path)}`;
 }
 async function manage(entry: OwnedEntry) {
   if (!entry.account) return;
@@ -127,6 +138,10 @@ function download(entry: OwnedEntry) {
   if (entry.account) void downloadEntries([entry], entry.account);
   else notify(t("发生了意外错误"), "error");
 }
+
+const { scroller, section, scheduleDraw } = useWindowedSection(rows, () => ui.layout);
+const { element: list, cells } = section;
+
 function savePlace(): FilesAnchor | null {
   const root = scroller.value;
   return root ? { id: selected.value, offset: 0, top: root.scrollTop } : null;
@@ -137,7 +152,11 @@ async function restorePlace(place: FilesAnchor | null) {
 }
 filesPlace.save = savePlace;
 filesPlace.restore = (place) => void restorePlace(place);
-onBeforeUnmount(() => { alive = false; serial++; clearTimeout(timer); });
+onBeforeUnmount(() => {
+  alive = false;
+  serial++;
+  clearTimeout(timer);
+});
 </script>
 
 <template>
@@ -161,15 +180,17 @@ onBeforeUnmount(() => { alive = false; serial++; clearTimeout(timer); });
   <p v-if="warning" class="notice" role="status">{{ t("结果可能不完整：{accounts}", { accounts: warning }) }}</p>
   <p v-if="blocked" class="notice" role="alert">{{ t("跨账号统计暂不可用，请移除统计条件。") }}</p>
   <p v-if="error" class="notice" role="alert">{{ t("加载列表") }}：{{ t("发生了意外错误") }} <button class="quiet" @click="load()">{{ t("重试") }}</button></p>
-  <div ref="scroller" class="scroll" :aria-busy="loading || more">
+  <div ref="scroller" class="scroll" :aria-busy="loading || more" @scroll.passive="scheduleDraw" @focusin="scheduleDraw">
     <div v-if="loading" class="empty" role="status"><Orbit :size="26" /> {{ t("正在加载…") }}</div>
     <div v-else-if="!rows.length && !error && !blocked" class="empty">{{ t("聚合范围内未找到文件") }}</div>
-    <div v-else-if="ui.layout === 'grid'" class="grid">
-      <article v-for="entry in rows" :key="entryKey(entry)" class="card" :class="{ selected: selected === entryKey(entry) }" tabindex="0" @click="selected = entryKey(entry)" @dblclick="activate(entry)" @keydown.enter="onRowEnter($event, entry)">
+    <div v-else-if="ui.layout === 'grid'" ref="list" class="grid">
+      <template v-for="{ item: entry, space, index, spacerKey } in cells" :key="entry ? entryKey(entry) : spacerKey">
+      <div v-if="!entry" aria-hidden="true" :style="{ height: `${space}px`, gridColumn: '1 / -1' }" />
+      <article v-else :data-entry="entryKey(entry)" :data-index="index" class="card" :class="{ selected: selected === entryKey(entry) }" tabindex="0" @click="selected = entryKey(entry)" @dblclick="activate(entry)" @keydown.enter="onRowEnter($event, entry)">
         <div class="thumb">
           <Thumb :src="entry.thumbnail" :alt="entry.name" lazy><Icon :name="entry.folder ? 'folder' : entry.category" :size="28" /></Thumb>
           <span v-if="entry.duration" class="duration">{{ clock(entry.duration) }}</span>
-          <span v-if="isPlaying(entry)" class="playing"><Icon name="play" :size="13" filled /></span>
+          <span v-if="playingKey === entryKey(entry)" class="playing"><Icon name="play" :size="13" filled /></span>
           <button v-if="entry.playable || entry.preview" class="play" :title="entry.playable ? t('播放') : t('预览')" @click.stop="activate(entry)"><Icon :name="entry.playable ? 'play' : 'eye'" :size="16" :filled="entry.playable" /></button>
         </div>
         <div class="meta">
@@ -182,14 +203,20 @@ onBeforeUnmount(() => { alive = false; serial++; clearTimeout(timer); });
           </div>
         </div>
       </article>
+      </template>
     </div>
-    <table v-else class="rows">
+    <table v-else class="rows" :aria-rowcount="rows.length + 1">
       <thead><tr><th>{{ t("名称") }}</th><th>{{ t("大小") }}</th><th>{{ t("column|位置") }}</th><th></th></tr></thead>
-      <tbody><tr v-for="entry in rows" :key="entryKey(entry)" :class="{ selected: selected === entryKey(entry) }" tabindex="0" @click="selected = entryKey(entry)" @dblclick="activate(entry)" @keydown.enter="onRowEnter($event, entry)">
+      <tbody ref="list">
+      <template v-for="{ item: entry, space, index, spacerKey } in cells" :key="entry ? entryKey(entry) : spacerKey">
+      <tr v-if="!entry" aria-hidden="true" :style="{ height: `${space}px` }"><td /></tr>
+      <tr v-else :data-entry="entryKey(entry)" :data-index="index" :aria-rowindex="index + 2" :class="{ selected: selected === entryKey(entry) }" tabindex="0" @click="selected = entryKey(entry)" @dblclick="activate(entry)" @keydown.enter="onRowEnter($event, entry)">
         <td><Icon :name="entry.folder ? 'folder' : entry.category" :size="18" /> <span :title="entry.name">{{ entry.name }}</span></td>
         <td>{{ bytes(entry.size) }}</td><td :title="source(entry)">{{ source(entry) }}</td>
         <td class="actions"><button v-if="entry.playable || entry.preview" class="quiet icon" :title="entry.playable ? t('播放') : t('预览')" @click.stop="activate(entry)"><Icon :name="entry.playable ? 'play' : 'eye'" :size="16" /></button><button class="quiet icon" :title="t('下载到电脑')" @click.stop="download(entry)"><Icon name="download" :size="16" /></button><button class="quiet icon" :title="t('进入所属账号管理')" @click.stop="manage(entry)"><Icon name="folder" :size="16" /></button></td>
-      </tr></tbody>
+      </tr>
+      </template>
+      </tbody>
     </table>
     <div v-if="next" class="more"><button :disabled="more" @click="load(next)"><Orbit v-if="more" :size="15" /> {{ more ? t("正在加载…") : t("加载更多") }}</button></div>
   </div>
