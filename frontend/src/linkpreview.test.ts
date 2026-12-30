@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApp, nextTick, type App } from "vue";
+import { createApp, nextTick, reactive, ref, type App } from "vue";
 
 const mocked = vi.hoisted(() => ({
   previewLink: vi.fn(),
@@ -22,8 +22,10 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", async (original
 });
 
 vi.mock("./store", () => ({
+  accountKey: () => screenKey.value,
   openCloudAddLink: mocked.openCloudAddLink,
   linkCloudStatus: mocked.linkCloudStatus,
+  useTaskHistory: vi.fn(),
   openTransfers: mocked.openTransfers,
   viewFile: mocked.viewFile,
 }));
@@ -33,6 +35,7 @@ import AssistantLinkPreviews from "./components/AssistantLinkPreviews.vue";
 import {
   clearLinkPreviewCache,
   extractPreviewLinks,
+  fetchLinkImage,
   fetchLinkPreview,
   formatShotTime,
   linkCanonicalKey,
@@ -41,6 +44,11 @@ import {
   shortLinkHash,
   type LinkCloudStatus,
 } from "./linkpreview";
+
+const screenKey = ref("a");
+const defer = (Promise as PromiseConstructor & {
+  withResolvers(): { promise: Promise<unknown>; resolve: (value: unknown) => void };
+}).withResolvers.bind(Promise);
 
 let app: App | undefined;
 let host: HTMLElement | undefined;
@@ -56,6 +64,7 @@ function mount(links: string[]) {
 const flush = () => new Promise((r) => setTimeout(r, 0)).then(() => nextTick());
 
 beforeEach(() => {
+  screenKey.value = "a";
   clearLinkPreviewCache();
   mocked.previewLink.mockReset();
   mocked.previewLinkImage.mockReset();
@@ -156,6 +165,38 @@ describe("linkpreview helpers", () => {
     expect(mocked.previewLink).toHaveBeenCalledTimes(2);
     resolveRetry({ url: target, type: "FILE", fileType: "video", name: "fresh", size: 1, count: 1, screenshots: [] });
     await expect(Promise.all([second, reused])).resolves.toHaveLength(2);
+  });
+
+  it("shares queued and active images but keeps no data URL or failure after delivery", async () => {
+    const pending = defer();
+    mocked.previewLinkImage.mockReturnValueOnce(pending.promise).mockResolvedValue("fresh");
+    const urls = Array.from({ length: 42 }, (_, i) => `https://whatslink.link/image/${i}`);
+    const requests = urls.map((url) => fetchLinkImage(url));
+    const same = fetchLinkImage(urls[0]);
+    const queued = fetchLinkImage(urls[41]);
+    expect(mocked.previewLinkImage).toHaveBeenCalledTimes(3);
+    pending.resolve("original");
+    await expect(same).resolves.toBe("original");
+    await Promise.all([...requests, queued]);
+    expect(mocked.previewLinkImage).toHaveBeenCalledTimes(urls.length);
+    mocked.previewLinkImage.mockRejectedValueOnce(new Error("offline"));
+    await expect(fetchLinkImage(urls[41])).rejects.toThrow("offline");
+    await expect(fetchLinkImage(urls[41])).resolves.toBe("fresh");
+  });
+
+  it("delivers outstanding screenshots across a cache clear without disturbing newer readers", async () => {
+    const old = defer();
+    const current = defer();
+    mocked.previewLinkImage.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+    const prior = fetchLinkImage("frame");
+    clearLinkPreviewCache();
+    const next = fetchLinkImage("frame");
+    old.resolve("first");
+    await expect(prior).resolves.toBe("first");
+    const joined = fetchLinkImage("frame");
+    current.resolve("second");
+    await expect(Promise.all([next, joined])).resolves.toEqual(["second", "second"]);
+    expect(mocked.previewLinkImage).toHaveBeenCalledTimes(2);
   });
 
   it("resolves live cloud task status by taskId or hash and respects grace window", () => {
@@ -259,6 +300,14 @@ describe("AssistantLinkPreviews", () => {
     el.querySelector<HTMLButtonElement>(".hero-btn")!.click();
     await nextTick();
     expect(document.querySelector(".link-lightbox")?.textContent).toContain("Sample Movie 1080p");
+    clearLinkPreviewCache();
+    await flush();
+    expect(document.querySelector(".lb-stage img")?.getAttribute("src")).toContain("shot2");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    await nextTick();
+    expect(document.querySelector(".lb-stage img")?.getAttribute("src")).toContain("shot1");
+    expect(heroImg()?.getAttribute("src")).toContain("shot1");
+    expect(mocked.previewLinkImage).toHaveBeenCalledTimes(2);
     document.querySelector<HTMLButtonElement>(".lb-close")!.click();
     await nextTick();
     expect(document.querySelector(".link-lightbox")).toBeNull();
@@ -266,6 +315,78 @@ describe("AssistantLinkPreviews", () => {
     // Offline download action.
     el.querySelector<HTMLButtonElement>(".act-btn.pri")!.click();
     expect(mocked.openCloudAddLink).toHaveBeenCalledWith(url);
+  });
+
+  it("drops removed links and their lightbox without accepting late metadata or images after re-adding", async () => {
+    const url = "magnet:?xt=urn:btih:1111";
+    const links = reactive([url]);
+    const oldMetadata = defer();
+    const oldImage = defer();
+    const screenshots = [{ screenshot: "shot1" }, { screenshot: "shot2" }];
+    mocked.previewLink.mockReturnValueOnce(oldMetadata.promise).mockResolvedValue({ name: "current", screenshots });
+    mocked.previewLinkImage.mockResolvedValueOnce("hero").mockReturnValueOnce(oldImage.promise).mockResolvedValue("new");
+    const el = mount(links);
+    links.pop();
+    await nextTick();
+    links.push(url);
+    await flush();
+    oldMetadata.resolve({ name: "old", screenshots: [{ screenshot: "unwanted" }] });
+    await flush();
+    expect(el.textContent).toContain("current");
+    expect(mocked.previewLinkImage).not.toHaveBeenCalledWith("unwanted");
+    el.querySelector<HTMLButtonElement>(".hero-btn")!.click();
+    await nextTick();
+    expect(document.querySelector(".link-lightbox")).not.toBeNull();
+    links.pop();
+    await nextTick();
+    expect(document.querySelector(".link-lightbox")).toBeNull();
+    links.push(url);
+    await flush();
+    oldImage.resolve("old");
+    await flush();
+    expect(document.querySelector(".link-lightbox")).toBeNull();
+    const thumbs = el.querySelectorAll<HTMLButtonElement>(".thumb-btn");
+    thumbs[1].dispatchEvent(new MouseEvent("mouseenter"));
+    await nextTick();
+    expect(el.querySelector(".hero-btn img")?.getAttribute("src")).toBe("new");
+  });
+
+  it("keeps shared queued shots for a remaining card, drops orphan shots, and isolates account switches", async () => {
+    const links = reactive(["magnet:?xt=urn:btih:1111", "magnet:?xt=urn:btih:2222"]);
+    const delayed = defer();
+    const shared = defer();
+    mocked.previewLink.mockImplementation(async (url: string) => ({
+      name: screenKey.value,
+      screenshots: (url.endsWith("1111") ? ["1", "2", "3", "removed", "shared"] : ["shared"]).map(screenshot => ({ screenshot })),
+    }));
+    mocked.previewLinkImage.mockImplementation((shot: string) => shot === "shared" ? shared.promise : delayed.promise);
+    const el = mount(links);
+    await flush();
+    links.shift();
+    await nextTick();
+    delayed.resolve("first");
+    await flush();
+    expect(mocked.previewLinkImage.mock.calls.flat()).toEqual(["1", "2", "3", "shared"]);
+    clearLinkPreviewCache();
+    mocked.previewLinkImage.mockResolvedValue("new account");
+    screenKey.value = "b";
+    await flush();
+    shared.resolve("old account");
+    await flush();
+    expect(el.querySelector(".link-title")?.textContent).toBe("b");
+    expect(el.querySelector(".hero-btn img")?.getAttribute("src")).toBe("new account");
+  });
+
+  it("does not start queued metadata or follow late replies with image requests after unmount", async () => {
+    const delayed = defer();
+    mocked.previewLink.mockReturnValue(delayed.promise);
+    mount([1, 2, 3].map(i => `magnet:?xt=urn:btih:${i}`));
+    app!.unmount();
+    app = undefined;
+    delayed.resolve({ screenshots: [{ screenshot: "old" }] });
+    await flush();
+    expect(mocked.previewLink).toHaveBeenCalledTimes(2);
+    expect(mocked.previewLinkImage).not.toHaveBeenCalled();
   });
 
   it("shows error state and retries on demand", async () => {

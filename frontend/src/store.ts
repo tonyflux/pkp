@@ -199,7 +199,7 @@ import { AI_PRESETS, CUSTOM_PRESET_ID, presetOf } from "./aipresets";
 import { renameChanges, type RenameRule } from "./renamerules";
 import { namingFor, type Naming } from "./templates";
 import { failureOf, picksOf, taskFailure, type Failure } from "./extract";
-import { mergeMoving, pollDelay, retryLabel, taskMoving, uploadKey, type TransferFilter, type TransferItem } from "./transfers";
+import { mergeMoving, pollDelay, retryLabel, taskMoving, transferKey, type TransferFilter, type TransferItem } from "./transfers";
 import { emptyQuery, parseSearch, searchText, sentenceSearch, type AIQuery, type ParsedSearch } from "./searchquery";
 import { viewerError, viewerKind, type ViewerKind } from "./viewer";
 import type { FolderCover, FolderStats } from "../bindings/github.com/tonyflux/pkp/internal/services";
@@ -464,8 +464,8 @@ export const drive = reactive({
   // so the empty state is never shown for "not asked yet".
   plays: [] as RecentPlay[],
   playsLoaded: false,
-  // Every account's local uploads, each account's oldest first; fed by
-  // UploadStateEvent. An upload names its account (UploadTask.account).
+  // Local queues span accounts, oldest first per account. Completed
+  // history is fetched only for a visited Transfer Center tab.
   uploads: [] as UploadTask[],
   // Every account's downloads to this computer, each account's oldest
   // first; fed by DownloadStateEvent. A download names its account.
@@ -533,9 +533,12 @@ export const accounts = reactive({
   dialog: null as AccountDialog | null,
 });
 
-/** One account's cloud-add tasks as the transfer list last read them. */
+/** The overview tracks unfinished work and failures even before history is opened. */
 export interface CloudTasks {
   tasks: TaskSummary[];
+  incomplete: TaskSummary[];
+  historyLoaded: boolean;
+  readers: number;
   loading: boolean;
   // Tasks read so far by the walk in progress, for the page's progress.
   loaded: number;
@@ -1406,6 +1409,10 @@ export async function loadAccounts() {
   if (!list || !status || seen !== epoch) return;
   const before = accounts.list;
   accounts.list = list;
+  for (const id of Object.keys(transfers.cloud)) {
+    const account = accountById(id);
+    if (!account || account.needsPassword) stopCloudReads(id, !account);
+  }
   for (const id of Object.keys(accountLicenses)) {
     if (!list.some((a) => a.id === id && !a.needsPassword)) delete accountLicenses[id];
   }
@@ -1585,7 +1592,7 @@ async function loadAccountData() {
   const screen = epoch;
   const anchor = pendingAnchor;
   pendingAnchor = null;
-  void loadTasks();
+  void loadIncompleteTasks();
   void loadPlays();
   await Promise.all([reload(true), loadQuota(), loadIndexProgress()]);
   if (screen !== epoch || accounts.switching) return;
@@ -2206,7 +2213,7 @@ async function applySignInResult(res: SignInResult): Promise<SignInResult> {
     const login = accounts.dialog?.kind === "signin" ? accounts.dialog : null;
     if (login) accounts.dialog = null;
     if (login?.shortcut || (res.account.id && res.account.id !== res.status.accountId)) {
-      void loadUploads();
+      refreshLocalQueues();
       try {
         if (login?.account === from && res.status.accountId === from) {
           if (!drive.status?.configured && ui.route === "files" && places.has(from)) restorePlace(from, false);
@@ -2223,7 +2230,7 @@ async function applySignInResult(res: SignInResult): Promise<SignInResult> {
     // Re-login installs a different queue. Reconcile parked records even when
     // their successful cleanup won't emit another visible state.
     removedAccounts.delete(id);
-    void loadUploads();
+    refreshLocalQueues();
     const paused = id !== from ? await settlePlayback(id) : "";
     const name = accountLabel(res.account);
     if (id === from) {
@@ -2283,7 +2290,6 @@ export async function removeAccount(id: string): Promise<boolean> {
       return false;
     }
     removedAccounts.add(id);
-    uploadRead = undefined;
     let cleanupError = "";
     try {
       dropAccountSavedSearches(id);
@@ -2305,7 +2311,7 @@ export async function removeAccount(id: string): Promise<boolean> {
     places.delete(id);
     fileTrails.delete(id);
     accountPhases.delete(id);
-    delete transfers.cloud[id];
+    stopCloudReads(id, true);
     delete memberships[id];
     delete accountLicenses[id];
     drive.uploads = drive.uploads.filter((t) => t.account !== id);
@@ -6809,13 +6815,11 @@ async function executeOperationCard(account: string, card: OperationCard, scope:
       if (reply.results?.length !== 1) throw new Error(t("服务未返回操作结果，请重新查询实际状态"));
       card.results.push(reply.results[0]);
       if (!reply.results[0].error) {
-        if (card.action === "remove_download") drive.downloads = drive.downloads.filter((task) => !isTransfer(task, { account, id }));
+        if (card.action === "remove_download") forgetDownloads([{ account, id }]);
         else if (removal) forgetUploads([removal]);
         else if (card.action === "remove_cloud_task") {
-          const list = transfers.cloud[account];
-          if (list) list.tasks = list.tasks.filter((task) => task.id !== id);
-          void loadTasks(true, account);
-        } else if (card.action === "retry_cloud_task") void loadTasks(true, account);
+          forgetCloudTasks(account, [id]);
+        } else if (card.action === "retry_cloud_task") void refreshChangedTasks(account);
         else if (account === currentId.value) {
           if (card.action === "star" || card.action === "unstar") applyStarred([id], card.action === "star");
           else if (card.action === "cancel_share") removeCanceledShares(new Set([id]));
@@ -6901,7 +6905,7 @@ export async function runCard(turnId: string, cardId: string) {
       card.state = failed ? "failed" : "done";
       const note = t("已提交 {n} 项，{failed} 项失败", { n: ok, failed });
       card.note = missed ? t("{text}，{n} 个任务无法重新添加", { text: note, n: missed }) : note;
-      void loadTasks(true, account);
+      void refreshChangedTasks(account);
     } else if (card.kind === "download" || card.kind === "share") {
       const entries = await checkedCardEntries(card.rows, scope, false);
       check();
@@ -8534,7 +8538,7 @@ export async function loadAssistantInsights(account = currentId.value) {
   try {
     const [statsRes, tasksRes, quotaRes] = await Promise.allSettled([
       DriveService.FolderStats(account, ""),
-      DriveService.Tasks(account, ""),
+      loadIncompleteTasks(account),
       DriveService.Quota(),
     ]);
     if (serial !== insightsSerial || account !== currentId.value) return;
@@ -8547,8 +8551,8 @@ export async function loadAssistantInsights(account = currentId.value) {
       assistantInsights.topFolder = top?.name ?? "";
       assistantInsights.topFolderBytes = top?.size ?? 0;
     }
-    if (tasksRes.status === "fulfilled" && tasksRes.value) {
-      assistantInsights.failedCloudTasks = (tasksRes.value.tasks ?? []).filter((tk) => tk.phase === "PHASE_TYPE_ERROR").length;
+    if (tasksRes.status === "fulfilled") {
+      assistantInsights.failedCloudTasks = cloudOf(account).incomplete.reduce((n, task) => n + Number(task.phase === "PHASE_TYPE_ERROR"), 0);
     }
     if (quotaRes.status === "fulfilled" && quotaRes.value) {
       assistantInsights.usedBytes = quotaRes.value.usage;
@@ -10283,7 +10287,7 @@ export async function setResumableUploads(on: boolean) {
     return;
   }
   notify(on ? t("已开启断点续传（仅本机生效）") : t("已关闭断点续传（仅本机生效）"), "success");
-  void loadUploads();
+  void loadUploads(uploadHistory);
 }
 
 /** The choices for Concurrent Uploads; the Go side enforces the same 1–5 range. */
@@ -10624,164 +10628,245 @@ async function openFromMenuBar(open: MenuBarOpen): Promise<boolean | undefined> 
 
 /** One account's cloud tasks, or an empty list never read. */
 export function cloudOf(account: string): CloudTasks {
-  return transfers.cloud[account] ?? { tasks: [], loading: false, loaded: 0, updatedAt: "" };
+  return transfers.cloud[account] ?? { tasks: [], incomplete: [], historyLoaded: false, readers: 0, loading: false, loaded: 0, updatedAt: "" };
 }
 
 function cloudEntry(account: string): CloudTasks {
-  transfers.cloud[account] ??= { tasks: [], loading: false, loaded: 0, updatedAt: "" };
+  transfers.cloud[account] ??= cloudOf(account);
   return transfers.cloud[account];
 }
 
 /** The cloud tasks of the account on screen. */
 export const currentTasks = computed(() => cloudOf(currentId.value).tasks);
+export const currentIncompleteTasks = computed(() => cloudOf(currentId.value).incomplete);
 /** The local uploads of the account on screen. */
 export const currentUploads = computed(() => drive.uploads.filter((t) => t.account === currentId.value));
 /** The downloads to this computer of the account on screen. */
 export const currentDownloads = computed(() => drive.downloads.filter((t) => t.account === currentId.value));
 
-// The walk in progress per account. A walk carries on while another account
-// is on screen: its list is that account's, kept for when it is shown.
-// `stale` marks a pass whose pages were read before the list moved, so its
-// idea of the list must not be published: a removed task would come back.
-const walks = new Map<string, { again: boolean; stale: boolean; done: Promise<void> }>();
-// The next poll per account, while one of its tasks is pending or running.
+// Transfer Center and link cards need completed rows. Share their walk and
+// refresh history on changes only for as long as somebody is reading it.
+export function useTaskHistory(scope: () => "current" | "all" | "") {
+  const held = new Map<string, CloudTasks>();
+  watch([scope, currentId, () => accounts.list], ([target, current, owners]) => {
+    // Keep unchanged subscriptions across account metadata and scope changes.
+    for (const [id, list] of held) {
+      if (target && (target === "all" || id === current) && transfers.cloud[id] === list && !accountById(id)?.needsPassword) continue;
+      list.readers--;
+      held.delete(id);
+    }
+    if (!target || !current) return;
+    for (const { id, needsPassword } of owners) {
+      if (needsPassword || (target === "current" && id !== current) || held.has(id) || removedAccounts.has(id)) continue;
+      const list = cloudEntry(id);
+      held.set(id, list);
+      if (list.readers++ === 0 || !list.historyLoaded) void loadTasks(false, id);
+    }
+  }, { immediate: true });
+  onBeforeUnmount(() => { for (const list of held.values()) list.readers--; });
+}
+
+// A full walk can overtake an overview request. Key the read by the actual
+// list, not the account ID: removing and re-adding an account gets a new list.
+interface TaskRead { history: boolean; stale: boolean; done: Promise<void> }
+const taskReads = new WeakMap<CloudTasks, TaskRead>();
 const polls = new Map<string, number>();
 
-/**
- * loadTasks reads every page of an account's cloud tasks (the account on
- * screen by default); an account keeps thousands, a few seconds' walk. A
- * call while a walk of the account is under way joins it instead of
- * restarting it, unless `changed` says the list moved since that walk began
- * (tasks added or removed); then that pass keeps what it read to itself and
- * another walk follows it. A list left with a task still moving is polled
- * until none is (pollTasks).
- */
+function stopCloudReads(account: string, remove: boolean) {
+  window.clearTimeout(polls.get(account));
+  polls.delete(account);
+  const list = transfers.cloud[account];
+  if (!list) return;
+  taskReads.delete(list);
+  if (remove) delete transfers.cloud[account];
+  else list.loading = false;
+}
+
+export function loadIncompleteTasks(account = currentId.value): Promise<void> {
+  return readTasks(account, false, false);
+}
+
+/** An explicit history read, including completed rows. */
 export function loadTasks(changed = false, account = currentId.value): Promise<void> {
-  if (!account) return Promise.resolve();
-  const running = walks.get(account);
-  if (running) {
-    running.again ||= changed;
+  return readTasks(account, true, changed);
+}
+
+function refreshChangedTasks(account: string) {
+  return readTasks(account, !!transfers.cloud[account]?.readers, true);
+}
+
+function readTasks(account: string, history: boolean, changed: boolean): Promise<void> {
+  if (!account || removedAccounts.has(account) || accountById(account)?.needsPassword) return Promise.resolve();
+  const list = cloudEntry(account);
+  const running = taskReads.get(list);
+  if (running && (running.history || !history)) {
+    // A mutation invalidates every page of the pass in progress.
     running.stale ||= changed;
     return running.done;
   }
-  const walk = { again: false, stale: false, done: Promise.resolve() };
-  walk.done = (async () => {
+  const read = { history, stale: false, done: Promise.resolve() };
+  taskReads.set(list, read);
+  window.clearTimeout(polls.get(account));
+  polls.delete(account);
+  read.done = (async () => {
     let expiresIn = 0;
+    const before = list.incomplete;
     try {
       do {
-        walk.again = false;
-        walk.stale = false;
-        expiresIn = await walkTasks(account, walk);
-      } while (walk.again && accountById(account));
+        read.stale = false;
+        if (history) {
+          expiresIn = await walkTasks(account, list, read);
+        } else {
+          const page = await readCloudPage(account, list, read);
+          if (taskReads.get(list) !== read || transfers.cloud[account] !== list) return;
+          if (page && !read.stale) {
+            const incomplete = page.tasks ?? [];
+            // An overview refreshed while the history is visible must not hide
+            // a just-completed row. Only the history can supply its final data.
+            if (list.readers && list.incomplete.some(taskMoving)) {
+              const ids = new Set(incomplete.map(task => task.id));
+              if (list.incomplete.some(task => taskMoving(task) && !ids.has(task.id))) return loadTasks(false, account);
+            }
+            publishIncomplete(list, incomplete);
+            expiresIn = page.expiresIn;
+          }
+        }
+      } while (read.stale && taskReads.get(list) === read && transfers.cloud[account] === list);
     } finally {
-      walks.delete(account);
+      if (taskReads.get(list) === read && transfers.cloud[account] === list) {
+        taskReads.delete(list);
+        // A foreground read can replace a pending poll just as a task finishes.
+        if (!changed && before !== list.incomplete && before.some(taskMoving)) {
+          const moving = new Set<string>();
+          for (const task of list.incomplete) if (taskMoving(task)) moving.add(task.id);
+          if (before.some(task => taskMoving(task) && !moving.has(task.id))) void DriveService.RequestSync(account).catch(() => undefined);
+        }
+        schedulePoll(account, expiresIn);
+      }
     }
-    schedulePoll(account, expiresIn);
   })();
-  walks.set(account, walk);
-  return walk.done;
+  return read.done;
 }
 
-/**
- * walkTasks is one pass over every page of an account's tasks. The first
- * load shows the first page immediately and reports progress on every page.
- * A refresh keeps the rows on screen and
- * swaps in the new list once it is whole, so the list never shrinks to one
- * page and grows back. A page that fails keeps what was there; only the
- * account on screen says so in a toast. Returns the server's expires_in, 0
- * when the pass did not finish. A pass marked stale publishes nothing: the
- * rows already on screen were corrected by the removal itself, and this
- * pass's pages predate it.
- */
-async function walkTasks(account: string, walk: { stale: boolean }): Promise<number> {
-  const list = cloudEntry(account);
-  let published = list.tasks;
-  const progressive = !published.length;
-  const all: TaskSummary[] = [];
+function readCloudPage(account: string, list: CloudTasks, read: TaskRead, token?: string) {
+  const request = token === undefined ? DriveService.IncompleteTasks(account) : DriveService.Tasks(account, token);
+  if (account !== currentId.value) return request.catch(() => undefined);
+  const screen = accountKey();
+  return run(t("传输列表"), () => request.catch((error: unknown) => {
+    // A superseded request must not put its error on a different screen.
+    if (screen === accountKey() && taskReads.get(list) === read && !read.stale) throw error;
+    return undefined;
+  }));
+}
+
+// Keep cached completed rows on account reactivation, except any the server
+// now reports as incomplete (e.g. a saved file was deleted).
+function publishIncomplete(list: CloudTasks, incomplete: TaskSummary[]) {
+  let rows = incomplete;
+  if (list.tasks.length > list.incomplete.length) {
+    const ids = new Set(incomplete.map((task) => task.id));
+    rows = incomplete.slice();
+    for (const task of list.tasks) if (task.phase === "PHASE_TYPE_COMPLETE" && !ids.has(task.id)) rows.push(task);
+  }
+  list.incomplete = markRaw(incomplete);
+  list.tasks = markRaw(rows);
+  list.updatedAt = new Date().toISOString();
+}
+
+function publishTasks(list: CloudTasks, rows: TaskSummary[]) {
+  list.tasks = markRaw(rows);
+  list.incomplete = markRaw(rows.filter((task) => task.phase !== "PHASE_TYPE_COMPLETE"));
+}
+
+/** First history walk shows pages progressively; refreshes swap in a whole list. */
+async function walkTasks(account: string, list: CloudTasks, read: TaskRead): Promise<number> {
+  const progressive = !list.historyLoaded;
+  // Changes on the server can shift an item across a page boundary.
+  const all = new Map<string, TaskSummary>();
+  const previous = list.incomplete;
+  let published = 0;
+  // Preserve overview rows, including a selected failure from a later page.
+  function publishPartial() {
+    const rows = [...all.values()];
+    for (const task of previous) if (!all.has(task.id)) rows.push(task);
+    publishTasks(list, rows);
+    published = all.size;
+  }
   list.loading = true;
   list.loaded = 0;
   try {
     let token = "";
     let expiresIn = 0;
     do {
-      const from = token;
-      const page =
-        account === currentId.value
-          ? await run(t("传输列表"), () => DriveService.Tasks(account, from))
-          : await DriveService.Tasks(account, from).catch(() => undefined);
-      // Removed meanwhile: its list is gone with it.
-      if (walk.stale || transfers.cloud[account] !== list) return 0;
-      if (list.tasks !== published) {
-        void loadTasks(true, account);
-        return 0;
-      }
+      const page = await readCloudPage(account, list, read, token);
+      if (read.stale || taskReads.get(list) !== read || transfers.cloud[account] !== list) return 0;
       if (!page) {
-        if (progressive && all.length > published.length) list.tasks = markRaw(all);
+        if (progressive && all.size > published) publishPartial();
         return 0;
       }
-      all.push(...(page.tasks ?? []));
-      list.loaded = all.length;
+      const rows = page.tasks ?? [];
       expiresIn = page.expiresIn;
+      if (!token && !page.nextPageToken) {
+        list.loaded = rows.length;
+        publishTasks(list, rows);
+        break;
+      }
+      for (const task of rows) all.set(task.id, task);
+      list.loaded = all.size;
       token = page.nextPageToken === token ? "" : page.nextPageToken;
       // Doubling bounds total copies and list redraw work to O(n).
-      if (progressive && token && all.length >= Math.max(1, published.length * 2)) {
-        list.tasks = published = markRaw(all.slice());
-      }
+      if (progressive && token && all.size >= Math.max(1, published * 2)) publishPartial();
+      if (!token) publishTasks(list, [...all.values()]);
     } while (token);
-    list.tasks = markRaw(all);
+    list.historyLoaded = true;
     list.updatedAt = new Date().toISOString();
     return expiresIn;
   } finally {
-    list.loading = false;
+    if (taskReads.get(list) === read) list.loading = false;
   }
 }
 
-/**
- * schedulePoll arms the account's next poll when its list holds a task
- * still pending or running, after as long as the server said its reading
- * stays fresh; otherwise the account is not polled. Signed-out and removed
- * accounts are not polled: their sessions cannot read.
- */
 function schedulePoll(account: string, expiresIn: number) {
   window.clearTimeout(polls.get(account));
   polls.delete(account);
   const a = accountById(account);
-  if (!a || a.needsPassword || !transfers.cloud[account]?.tasks.some(taskMoving)) return;
-  polls.set(
-    account,
-    window.setTimeout(() => void pollTasks(account), pollDelay(expiresIn)),
-  );
+  if (!a || a.needsPassword || !transfers.cloud[account]?.incomplete.some(taskMoving)) return;
+  polls.set(account, window.setTimeout(() => void pollTasks(account), pollDelay(expiresIn)));
 }
 
-/**
- * pollTasks reads only the account's moving tasks (the server filters by
- * phase: one short request, not the whole walk) and lays their progress
- * over the list. When one finished or failed, or one was added elsewhere,
- * the list is read again in full, which arms the next poll itself, and the
- * account's index is asked for a pass so the files a task just saved are
- * on the file page without waiting for the next scheduled one. A walk
- * under way already will; a failed poll tries again on the same pace,
- * quietly, as nobody asked for it.
- */
+/** Only poll moving rows. A changed set needs a new snapshot and file sync. */
 async function pollTasks(account: string) {
   polls.delete(account);
   const list = transfers.cloud[account];
-  if (!list || walks.has(account)) return;
+  const owner = accountById(account);
+  if (!list || !owner || owner.needsPassword || taskReads.has(list)) return;
+  const before = list.tasks;
   const page = await DriveService.ActiveTasks(account).catch(() => undefined);
-  if (transfers.cloud[account] !== list || walks.has(account) || polls.has(account)) return;
+  if (transfers.cloud[account] !== list || taskReads.has(list) || list.tasks !== before || polls.has(account) || accountById(account)?.needsPassword) return;
   if (!page) {
     schedulePoll(account, 0);
     return;
   }
-  const merged = mergeMoving(list.tasks, page.tasks ?? []);
+  const merged = mergeMoving(before, page.tasks ?? []);
   if (!merged) {
-    void loadTasks(true, account);
+    void refreshChangedTasks(account);
     void DriveService.RequestSync(account).catch(() => undefined);
     return;
   }
-  list.tasks = merged;
+  if (before === list.incomplete) list.tasks = list.incomplete = markRaw(merged);
+  else publishTasks(list, merged);
   list.updatedAt = new Date().toISOString();
   schedulePoll(account, page.expiresIn);
+}
+
+function forgetCloudTasks(account: string, ids: string[]) {
+  const list = transfers.cloud[account];
+  if (!list) return;
+  const gone = new Set(ids);
+  publishTasks(list, list.tasks.filter((task) => !gone.has(task.id)));
+  const read = taskReads.get(list);
+  if (read) read.stale = true;
+  else schedulePoll(account, 0);
 }
 
 /** loadAllTasks reads the cloud tasks of every signed-in account, for All Accounts. */
@@ -10836,7 +10921,7 @@ function saveOfflineLinkTasks() {
 }
 
 function recordOfflineLinkResults(account: string, results: readonly OfflineResult[]) {
-  if (!account || !results.length) return;
+  if (!account || removedAccounts.has(account) || !results.length) return;
   const now = Date.now();
   let changed = false;
   for (const r of results) {
@@ -10865,19 +10950,19 @@ export function linkCloudStatus(url: string): LinkCloudStatus | null {
 /** addOffline submits a cloud-add batch to the account on screen. */
 export async function addOffline(urls: string[], parentId: string) {
   const account = currentId.value;
+  const screen = accountKey();
   const results = await run(t("云添加"), () => DriveService.AddOfflineTasks(account, urls, parentId));
-  if (!results) return [];
-  drive.lastBatch = results ?? [];
-  recordOfflineLinkResults(account, drive.lastBatch);
+  if (!results || removedAccounts.has(account)) return [];
+  recordOfflineLinkResults(account, results);
+  void refreshChangedTasks(account);
+  if (screen !== accountKey()) return [];
+  drive.lastBatch = results;
   const ok = drive.lastBatch.filter((r) => r.ok).length;
   const failed = drive.lastBatch.length - ok;
   notify(
     failed === 0 ? t("已提交 {n} 项", { n: ok }) : t("提交 {n} 项，{failed} 项失败", { n: ok, failed }),
     failed === 0 ? "success" : "error",
   );
-  // Not awaited: the whole list takes seconds to walk, and the sheet that
-  // submitted is done once the server has the tasks.
-  void loadTasks(true, account);
   return drive.lastBatch;
 }
 
@@ -10944,17 +11029,18 @@ export async function addTorrent(parentId: string): Promise<boolean> {
   const torrent = cloudAdd.torrent;
   if (!torrent || !cloudAdd.picked.size) return false;
   const account = currentId.value;
+  const screen = accountKey();
   const files = [...cloudAdd.picked].sort((a, b) => a - b);
   const result = await run(t("云添加"), () => DriveService.AddTorrent(account, torrent.path, files, parentId));
-  if (!result) return false;
+  if (!result || removedAccounts.has(account)) return false;
+  if (result.ok) void refreshChangedTasks(account);
+  if (screen !== accountKey()) return false;
   if (!result.ok) {
     notify(t("云添加：{error}", { error: result.error }), "error");
     return false;
   }
   drive.lastBatch = [result];
   notify(t("已提交「{name}」", { name: result.name || torrent.name }), "success");
-  // Not awaited, as in addOffline: the sheet is done once the server has it.
-  void loadTasks(true, account);
   return true;
 }
 
@@ -10965,8 +11051,7 @@ export async function removeTask(item: TransferItem, deleteFiles: boolean) {
     return true;
   });
   if (!ok) return;
-  const list = transfers.cloud[item.account];
-  if (list) list.tasks = list.tasks.filter((t) => t.id !== item.id);
+  forgetCloudTasks(item.account, [item.id]);
 }
 
 export function uploadActive(t: UploadTask): boolean {
@@ -10977,62 +11062,103 @@ export function downloadActive(t: DownloadTask): boolean {
   return t.state === "queued" || t.state === "downloading";
 }
 
+const activeCloudCount = computed(() => currentIncompleteTasks.value.reduce((n, task) => n + Number(task.phase !== "PHASE_TYPE_ERROR"), 0));
+
 /** Cloud tasks still running plus local uploads and downloads still in the queue, of the account on screen. */
 export const activeTaskCount = computed(
   () =>
-    currentTasks.value.filter((t) => t.phase !== "PHASE_TYPE_COMPLETE" && t.phase !== "PHASE_TYPE_ERROR").length +
-    currentUploads.value.filter(uploadActive).length +
-    currentDownloads.value.filter(downloadActive).length,
+    activeCloudCount.value +
+    currentUploads.value.reduce((n, task) => n + Number(uploadActive(task)), 0) +
+    currentDownloads.value.reduce((n, task) => n + Number(downloadActive(task)), 0),
 );
+
+// A visit keeps history while switching tabs. Leaving the page releases
+// completed records, including those from an RPC still in flight.
+let uploadHistory = false;
+let downloadHistory = false;
+
+export function useLocalHistory(source: () => "upload" | "download" | "cloud") {
+  const loading = reactive({ upload: false, download: false });
+  watch(source, async kind => {
+    if (kind === "cloud" || (kind === "upload" ? uploadHistory : downloadHistory)) return;
+    loading[kind] = true;
+    try {
+      if (kind === "upload") await loadUploads();
+      else await loadDownloads();
+    } finally {
+      loading[kind] = false;
+    }
+  }, { immediate: true });
+  onBeforeUnmount(() => {
+    if (uploadHistory) drive.uploads = drive.uploads.filter(row => row.state !== "done");
+    if (downloadHistory) drive.downloads = drive.downloads.filter(row => row.state !== "done");
+    uploadHistory = downloadHistory = false;
+  });
+  return computed(() => {
+    const kind = source();
+    return kind !== "cloud" && loading[kind];
+  });
+}
+
+function refreshLocalQueues() {
+  void loadUploads(uploadHistory);
+  void loadDownloads(downloadHistory);
+}
+
+// The snapshots span accounts. Retain only concurrent changes and merge by
+// revision, never by timestamps (two transitions can share a second).
+function mergeLocalRows<T extends UploadTask | DownloadTask>(rows: T[], changes: Map<string, T | null>, floor: number, discardDone: boolean) {
+  if (!changes.size && !removedAccounts.size && !discardDone) return rows;
+  let n = 0;
+  for (const row of rows) {
+    if (removedAccounts.has(row.account)) continue;
+    const key = transferKey(row);
+    const event = changes.get(key);
+    changes.delete(key);
+    if (event === null) {
+      // A removed upload can reappear if its remote cleanup failed.
+      if (!("cleanupPending" in row && row.cleanupPending) || (row.revision ?? 0) <= removedUploads.get(key)!) continue;
+      removedUploads.delete(key);
+    }
+    const latest = event && (event.revision ?? 0) > (row.revision ?? 0) ? event : row;
+    if (!discardDone || latest.state !== "done") rows[n++] = latest;
+  }
+  rows.length = n;
+  for (const event of changes.values()) {
+    if (event && !removedAccounts.has(event.account) && (event.revision ?? 0) > floor && (!discardDone || event.state !== "done")) rows.push(event);
+  }
+  return rows;
+}
 
 /* ---------------- uploads ---------------- */
 
-// Only the latest read can publish. Retain just the changes that race it,
-// including removals, until a snapshot taken after those removals arrives.
 let uploadRead: Map<string, UploadTask | null> | undefined;
 let uploadFloor = 0;
 const removedUploads = new Map<string, number>();
 
-export async function loadUploads() {
+export async function loadUploads(history = true) {
+  uploadHistory = history;
   const changes = new Map<string, UploadTask | null>();
   uploadRead = changes;
-  const snapshot = await run(t("上传列表"), () => DriveService.UploadSnapshot());
+  const snapshot = await run(t("上传列表"), () => history ? DriveService.UploadSnapshot() : DriveService.IncompleteUploads());
   if (uploadRead !== changes) return;
   uploadRead = undefined;
-  if (!snapshot) return;
+  if (!snapshot) {
+    uploadHistory = false;
+    return;
+  }
   uploadFloor = snapshot.revision;
   for (const [key, revision] of removedUploads) {
     if (revision <= uploadFloor && changes.get(key) !== null) removedUploads.delete(key);
   }
-  const rows = snapshot.tasks ?? [];
-  if (changes.size || removedAccounts.size) {
-    let n = 0;
-    for (const row of rows) {
-      if (removedAccounts.has(row.account)) continue;
-      const key = uploadKey(row);
-      const event = changes.get(key);
-      if (event === null) {
-        // The read may have reached Go after removal and already contain
-        // the worker's failure. Its delayed event is below the new floor.
-        if (!row.cleanupPending || (row.revision ?? 0) <= removedUploads.get(key)!) continue;
-        removedUploads.delete(key);
-      }
-      rows[n++] = event && (event.revision ?? 0) > (row.revision ?? 0) ? event : row;
-      changes.delete(key);
-    }
-    rows.length = n;
-    for (const [key, event] of changes) {
-      if (event && !removedAccounts.has(event.account) && (event.revision ?? 0) > uploadFloor) rows.push(event);
-    }
-  }
-  drive.uploads = rows;
+  drive.uploads = mergeLocalRows(snapshot.tasks ?? [], changes, uploadFloor, history && !uploadHistory);
 }
 
 // A worker can report failed cleanup before the remove RPC resolves. Compare
 // against the row the user removed, never against a newer failure.
 type UploadRemoval = { key: string; revision: number };
 function uploadRemoval(item: TransferRef): UploadRemoval {
-  const key = uploadKey(item);
+  const key = transferKey(item);
   const index = positionsFor(drive.uploads).get(key);
   return { key, revision: index === undefined ? uploadFloor : drive.uploads[index].revision ?? uploadFloor };
 }
@@ -11048,7 +11174,7 @@ function forgetUploads(items: UploadRemoval[]) {
     removedUploads.set(key, revision);
     uploadRead?.set(key, null);
   }
-  drive.uploads = rows.filter((row) => !removedUploads.has(uploadKey(row)));
+  drive.uploads = rows.filter((row) => !removedUploads.has(transferKey(row)));
 }
 
 // Finder drops are queued by the backend and only show up here through
@@ -11061,21 +11187,29 @@ const removedAccounts = new Set<string>();
 
 // Bulk cancellation sends one event per row. Index the list once, rebuilding
 // only on replacement (refresh, account removal or record removal).
-const uploadPositions = new WeakMap<UploadTask[], Map<string, number>>();
-function positionsFor(rows: UploadTask[]) {
-  const saved = uploadPositions.get(rows);
+const transferPositions = new WeakMap<TransferRef[], Map<string, number>>();
+function positionsFor(rows: TransferRef[]) {
+  const saved = transferPositions.get(rows);
   if (saved) return saved;
   const index = new Map<string, number>();
-  rows.forEach((row, i) => index.set(uploadKey(row), i));
-  uploadPositions.set(rows, index);
+  rows.forEach((row, i) => index.set(transferKey(row), i));
+  transferPositions.set(rows, index);
   return index;
+}
+
+// Keep the row's identity on progress ticks. Account filters and badge
+// counts only depend on membership/state, not bytes, speed or revision.
+function updateTransfer<T extends UploadTask | DownloadTask>(rows: T[], i: number, task: T) {
+  const row = rows[i];
+  if (row.state !== task.state || ("cleanupPending" in row && !("cleanupPending" in task))) rows[i] = task;
+  else Object.assign(row, task);
 }
 
 function applyUpload(task: UploadTask, initial = false) {
   if (removedAccounts.has(task.account)) return;
   const rows = drive.uploads;
   const positions = positionsFor(rows);
-  const key = uploadKey(task);
+  const key = transferKey(task);
   const i = positions.get(key);
   // A removal may later report failed cleanup, but never an old progress tick.
   if (task.revision && task.revision <= Math.max(uploadFloor, i === undefined ? 0 : rows[i].revision ?? 0)) return;
@@ -11092,7 +11226,7 @@ function applyUpload(task: UploadTask, initial = false) {
     else void reload(false);
   }
   if (i !== undefined) {
-    rows[i] = task;
+    updateTransfer(rows, i, task);
     return;
   }
   positions.set(key, rows.length);
@@ -11161,10 +11295,6 @@ export async function createFolder(name: string) {
 /** The (account, id) pair that names one upload or download. */
 type TransferRef = Pick<TransferItem, "account" | "id">;
 
-function isTransfer(t: TransferRef, ref: TransferRef): boolean {
-  return t.account === ref.account && t.id === ref.id;
-}
-
 export async function cancelUpload(item: TransferRef) {
   await run(t("取消上传"), () => DriveService.CancelUpload(item.account, item.id));
 }
@@ -11184,8 +11314,34 @@ export async function removeUpload(item: TransferRef) {
 
 /* ---------------- downloads ---------------- */
 
-export async function loadDownloads() {
-  drive.downloads = (await run(t("下载列表"), async () => (await DriveService.Downloads()) ?? [])) ?? drive.downloads;
+let downloadRead: Map<string, DownloadTask | null> | undefined;
+let downloadFloor = 0;
+const removedDownloads = new Set<string>();
+
+export async function loadDownloads(history = true) {
+  downloadHistory = history;
+  const changes = new Map<string, DownloadTask | null>();
+  downloadRead = changes;
+  const snapshot = await run(t("下载列表"), () => history ? DriveService.DownloadSnapshot() : DriveService.IncompleteDownloads());
+  if (downloadRead !== changes) return;
+  downloadRead = undefined;
+  if (!snapshot) {
+    downloadHistory = false;
+    return;
+  }
+  downloadFloor = snapshot.revision;
+  for (const key of removedDownloads) if (changes.get(key) !== null) removedDownloads.delete(key);
+  drive.downloads = mergeLocalRows(snapshot.tasks ?? [], changes, downloadFloor, history && !downloadHistory);
+}
+
+function forgetDownloads(items: TransferRef[]) {
+  if (!items.length) return;
+  for (const item of items) {
+    const key = transferKey(item);
+    removedDownloads.add(key);
+    downloadRead?.set(key, null);
+  }
+  drive.downloads = drive.downloads.filter(row => !removedDownloads.has(transferKey(row)));
 }
 
 // Downloads arrive through events as well as DownloadFiles' answer, so the
@@ -11195,12 +11351,18 @@ let newDownloadsTimer = 0;
 
 function applyDownload(task: DownloadTask, announce = true) {
   if (removedAccounts.has(task.account)) return;
-  const i = drive.downloads.findIndex((t) => isTransfer(t, task));
-  if (i >= 0) {
-    drive.downloads[i] = task;
+  const rows = drive.downloads;
+  const positions = positionsFor(rows);
+  const key = transferKey(task);
+  const i = positions.get(key);
+  if (removedDownloads.has(key) || (task.revision && task.revision <= Math.max(downloadFloor, i === undefined ? 0 : rows[i].revision ?? 0))) return;
+  downloadRead?.set(key, task);
+  if (i !== undefined) {
+    updateTransfer(rows, i, task);
     return;
   }
-  drive.downloads.push(task);
+  positions.set(key, rows.length);
+  rows.push(task);
   if (!announce) return;
   newDownloads += 1;
   window.clearTimeout(newDownloadsTimer);
@@ -11284,7 +11446,7 @@ export async function removeDownload(item: TransferRef) {
     return true;
   });
   if (!ok) return;
-  drive.downloads = drive.downloads.filter((t) => !isTransfer(t, item));
+  forgetDownloads([item]);
 }
 
 /** pauseDownloads stops picked downloads; what they have on disk stays for Resume. */
@@ -11312,7 +11474,7 @@ export async function cancelDownloads(items: TransferItem[]) {
 /** removeDownloads drops picked records; finished files stay where they are. */
 export async function removeDownloads(items: TransferItem[]) {
   const gone = await eachTransfer(items, (n) => t("已移除 {n} 条记录", { n }), (item) => DriveService.RemoveDownload(item.account, item.id));
-  drive.downloads = drive.downloads.filter((t) => !gone.some((item) => isTransfer(t, item)));
+  forgetDownloads(gone);
 }
 
 /* ---------------- batch actions on the transfer list ---------------- */
@@ -11419,7 +11581,11 @@ export function removeUploads(items: TransferItem[]) {
 export async function removeTasks(items: TransferItem[], deleteFiles: boolean) {
   // One call per account: a task is removed through the account it belongs to.
   const byAccount = new Map<string, string[]>();
-  for (const item of items) byAccount.set(item.account, [...(byAccount.get(item.account) ?? []), item.id]);
+  for (const { account, id } of items) {
+    const group = byAccount.get(account);
+    if (group) group.push(id);
+    else byAccount.set(account, [id]);
+  }
   let removed = 0;
   for (const [account, ids] of byAccount) {
     const ok = await run(deleteFiles ? t("删除任务和文件") : t("移除记录"), async () => {
@@ -11427,12 +11593,10 @@ export async function removeTasks(items: TransferItem[], deleteFiles: boolean) {
       return true;
     });
     if (!ok) {
-      void loadTasks(true, account);
+      void refreshChangedTasks(account);
       return;
     }
-    const gone = new Set(ids);
-    const list = transfers.cloud[account];
-    if (list) list.tasks = list.tasks.filter((t) => !gone.has(t.id));
+    forgetCloudTasks(account, ids);
     removed += ids.length;
   }
   notify(deleteFiles ? t("已删除 {n} 个任务及本地文件", { n: removed }) : t("已移除 {n} 条记录 · 云盘文件不受影响", { n: removed }), "success");
@@ -12366,10 +12530,10 @@ async function startWorkspace() {
   Events.On(UploadStateEvent, (event: { data: UploadTask }) => applyUpload(event.data));
   Events.On(DownloadStateEvent, (event: { data: DownloadTask }) => applyDownload(event.data));
   Events.On(InboxChangedEvent, (event: { data: InboxChanged }) => void loadInbox(event.data.account));
-  void loadUploads();
-  void loadDownloads();
+  refreshLocalQueues();
   if (drive.status?.configured) {
-    await Promise.all([reload(), loadQuota(), loadTasks(), loadIndexProgress(), loadPlays()]);
+    void loadIncompleteTasks();
+    await Promise.all([reload(), loadQuota(), loadIndexProgress(), loadPlays()]);
   }
 }
 

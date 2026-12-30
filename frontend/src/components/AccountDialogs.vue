@@ -14,7 +14,7 @@ import {
   cloudOf,
   currentAccount,
   drive,
-  loadTasks,
+  loadIncompleteTasks,
   removeAccount,
   renameAccount,
   uploadActive,
@@ -101,9 +101,7 @@ const cloudNote = computed(() => {
   if (d?.kind !== "remove") return "";
   if (subject.value?.needsPassword) return t("暂无法获取云添加任务列表；移除账号不会取消云端任务。");
   if (removal.checking) return t("正在检查云添加任务…");
-  const running = cloudOf(d.account).tasks.filter(
-    (task) => task.phase !== "PHASE_TYPE_COMPLETE" && task.phase !== "PHASE_TYPE_ERROR",
-  ).length;
+  const running = cloudOf(d.account).incomplete.reduce((n, task) => n + Number(task.phase !== "PHASE_TYPE_ERROR"), 0);
   return running ? t("仍有 {n} 个云添加任务可能正在云端运行；移除账号仅停止本地追踪，不会取消云端任务。", { n: running }) : "";
 });
 
@@ -145,7 +143,7 @@ watch(dialog, async (d) => {
     Object.assign(removal, { removing: false, checking: false });
     if (!subject.value || subject.value.needsPassword) return;
     removal.checking = true;
-    await loadTasks(false, d.account).catch(() => undefined);
+    await loadIncompleteTasks(d.account);
     if (accounts.dialog === d) removal.checking = false;
   }
 }, { immediate: true });

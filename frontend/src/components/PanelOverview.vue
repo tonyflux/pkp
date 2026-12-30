@@ -8,7 +8,7 @@ import MembershipBadge from "./MembershipBadge.vue";
 import { ago, bytes, clock, share } from "../format";
 import {
   currentId,
-  currentTasks,
+  currentIncompleteTasks,
   currentDownloads,
   currentUploads,
   drive,
@@ -18,7 +18,7 @@ import {
   openTransfers,
   resumePlay,
 } from "../store";
-import { fromDownload, fromTask, fromUpload, groupOf, stateLabel, type TransferItem } from "../transfers";
+import { fromDownload, fromTask, fromUpload, groupOf, stateLabel, transferState, type TransferItem, type TransferState } from "../transfers";
 import type { RecentPlay } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 
 /* ---------- storage ---------- */
@@ -78,29 +78,38 @@ const noSplitReason = computed(() =>
 
 // The account on screen only. Cloud tasks are live too: the
 // store polls an account's list while one of its tasks is moving.
-const cloudItems = computed(() => currentTasks.value.map((task) => fromTask(task)));
-const uploadItems = computed(() => currentUploads.value.map((task) => fromUpload(task)));
-const downloadItems = computed(() => currentDownloads.value.map((task) => fromDownload(task)));
-const all = computed(() => [...uploadItems.value, ...downloadItems.value, ...cloudItems.value]);
-// Moving work first, then what waits; at most two rows here.
+// Only two rows need formatting. Membership depends on state, so progress
+// in one of those rows doesn't rebuild or rescan the history.
+function summarize<T>(tasks: T[], stateOf: (task: T) => TransferState, format: (task: T) => TransferItem) {
+  const running: TransferItem[] = [], waiting: TransferItem[] = [];
+  let active = 0, attention = 0;
+  for (const task of tasks) {
+    const state = stateOf(task);
+    const group = groupOf(state);
+    if (group === "attention") attention++;
+    if (group !== "active") continue;
+    active++;
+    const target = state === "running" ? running : waiting;
+    if (target.length < 2) target.push(format(task));
+  }
+  return { active, attention, running, waiting };
+}
+const cloud = computed(() => summarize(currentIncompleteTasks.value, task => transferState("cloud", task.phase), fromTask));
+const upload = computed(() => summarize(currentUploads.value, task => transferState("upload", task.state), fromUpload));
+const download = computed(() => summarize(currentDownloads.value, task => transferState("download", task.state), fromDownload));
 const active = computed(() => {
-  const rows = all.value.filter((item) => groupOf(item.state) === "active");
-  return [...rows.filter((item) => item.state === "running"), ...rows.filter((item) => item.state !== "running")];
+  const groups = [upload.value, download.value, cloud.value];
+  return [...groups.flatMap(g => g.running), ...groups.flatMap(g => g.waiting)].slice(0, 2);
 });
-const attention = computed(() => {
-  const cloud = cloudItems.value.filter((item) => groupOf(item.state) === "attention").length;
-  const upload = uploadItems.value.filter((item) => groupOf(item.state) === "attention").length;
-  const download = downloadItems.value.filter((item) => groupOf(item.state) === "attention").length;
-  return { cloud, upload, download, total: cloud + upload + download };
-});
+const activeCount = computed(() => upload.value.active + download.value.active + cloud.value.active);
+const attention = computed(() => cloud.value.attention + upload.value.attention + download.value.attention);
 
 function kindLabel(item: TransferItem): string {
   return item.kind === "upload" ? t("上传") : item.kind === "download" ? t("下载") : t("云添加");
 }
 
 function openAttention() {
-  const a = attention.value;
-  openTransfers(a.cloud ? "cloud" : a.upload ? "upload" : "download", "attention");
+  openTransfers(cloud.value.attention ? "cloud" : upload.value.attention ? "upload" : "download", "attention");
 }
 
 /* ---------- plays ---------- */
@@ -191,11 +200,11 @@ function progressOf(play: RecentPlay): number {
     <!-- ---------- In Progress ---------- -->
     <section class="block" aria-labelledby="ov-active">
       <div class="title">
-        <h2 id="ov-active">{{ t("正在进行") }} <span class="badge tnum">{{ active.length }}</span></h2>
+        <h2 id="ov-active">{{ t("正在进行") }} <span class="badge tnum">{{ activeCount }}</span></h2>
         <button class="link" @click="openTransfers()">{{ t("全部") }} <Icon name="chevronRight" :size="14" /></button>
       </div>
 
-      <div v-for="item in active.slice(0, 2)" :key="item.key" class="task">
+      <div v-for="item in active" :key="item.key" class="task">
         <div class="task-head">
           <Icon :name="item.kind === 'upload' ? 'upload' : item.kind === 'download' ? 'download' : 'cloudAdd'" :size="18" />
           <div class="task-text">
@@ -228,9 +237,9 @@ function progressOf(play: RecentPlay): number {
         <button class="link" @click="openTransfers()">{{ t("前往传输中心") }}</button>
       </p>
 
-      <button v-if="attention.total" class="attention" @click="openAttention">
+      <button v-if="attention" class="attention" @click="openAttention">
         <Icon name="alert" :size="16" />
-        <span>{{ t("{n} 项需要处理", { n: attention.total }) }}</span>
+        <span>{{ t("{n} 项需要处理", { n: attention }) }}</span>
         <Icon name="chevronRight" :size="14" />
       </button>
     </section>

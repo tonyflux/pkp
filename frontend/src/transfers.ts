@@ -184,30 +184,40 @@ export function mergeMoving(tasks: TaskSummary[], moving: TaskSummary[]): TaskSu
   return tasks.map((t) => fresh.get(t.id) ?? t);
 }
 
-export function uploadKey(task: Pick<UploadTask, "account" | "id">): string {
-  return `upload:${task.account}:${task.id}`;
+/** Account and queue-local id, for lookups within a single transfer kind. */
+export function transferKey(task: Pick<UploadTask, "account" | "id">): string {
+  return `${task.account}:${task.id}`;
+}
+
+// Only the row and open detail read live counters. Reading them while
+// constructing the list would re-sort every finished task on each tick.
+function runningItem(item: TransferItem, task: UploadTask | DownloadTask): TransferItem {
+  return {
+    ...item,
+    get progress() { return task.size > 0 ? Math.min(100, (task.done / task.size) * 100) : 100; },
+    get doneBytes() { return task.done; },
+    get speed() { return task.speed; },
+    get threads() { return "threads" in task ? task.threads : 0; },
+    get resumable() { return task.resumable && task.done > 0; },
+  };
 }
 
 export function fromUpload(task: UploadTask, blocked = false): TransferItem {
   const state = transferState("upload", task.state);
-  const running = state === "running";
-  // An empty file has nothing to send; it is not stuck at 0%.
-  const progress = running ? (task.size > 0 ? Math.min(100, (task.done / task.size) * 100) : 100) : null;
-  // Kept with nothing sent yet, continuing is starting over: say so.
-  const resumable = task.resumable && task.done > 0;
-  return {
-    key: uploadKey(task),
+  const resumable = state !== "running" && task.resumable && task.done > 0;
+  const item: TransferItem = {
+    key: `upload:${transferKey(task)}`,
     kind: "upload",
     account: task.account,
     id: task.id,
     name: task.name,
     state,
-    progress,
-    doneBytes: running || resumable ? task.done : 0,
+    progress: null,
+    doneBytes: resumable ? task.done : 0,
     totalBytes: task.size,
     resumable,
     cleanupPending: task.cleanupPending,
-    speed: running ? task.speed : 0,
+    speed: 0,
     savedTo: shownPath(task.savedTo),
     endedAt: state === "done" || groupOf(state) === "attention" ? task.updatedAt : "",
     ...(task.cleanupPending ? { reason: t("云端清理尚未完成，移除记录时会重新核对。"), rawError: "" }
@@ -220,27 +230,24 @@ export function fromUpload(task: UploadTask, blocked = false): TransferItem {
     threads: 0,
     blocked: blocked && state !== "done",
   };
+  return state === "running" ? runningItem(item, task) : item;
 }
 
 export function fromDownload(task: DownloadTask, blocked = false): TransferItem {
   const state = transferState("download", task.state);
-  const running = state === "running";
-  // An empty file has nothing to fetch; it is not stuck at 0%.
-  const progress = running ? (task.size > 0 ? Math.min(100, (task.done / task.size) * 100) : 100) : null;
-  // Nothing on disk yet: continuing is starting over.
-  const resumable = task.resumable && task.done > 0;
-  return {
-    key: `download:${task.account}:${task.id}`,
+  const resumable = state !== "running" && task.resumable && task.done > 0;
+  const item: TransferItem = {
+    key: `download:${transferKey(task)}`,
     kind: "download",
     account: task.account,
     id: task.id,
     name: task.name,
     state,
-    progress,
-    doneBytes: running || resumable ? task.done : 0,
+    progress: null,
+    doneBytes: resumable ? task.done : 0,
     totalBytes: task.size,
     resumable,
-    speed: running ? task.speed : 0,
+    speed: 0,
     savedTo: task.savedTo,
     endedAt: state === "done" || groupOf(state) === "attention" ? task.updatedAt : "",
     ...(state === "failed" ? failure(task.error, t("下载失败")) : NO_FAILURE),
@@ -249,9 +256,10 @@ export function fromDownload(task: DownloadTask, blocked = false): TransferItem 
     fileId: task.fileId,
     source: task.path,
     origin: task.origin,
-    threads: running ? task.threads : 0,
+    threads: 0,
     blocked: blocked && state !== "done",
   };
+  return state === "running" ? runningItem(item, task) : item;
 }
 
 export function groupOf(state: TransferState): TransferGroup {

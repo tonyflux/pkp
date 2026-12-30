@@ -5,7 +5,7 @@ import type { LinkPreview } from "../../bindings/github.com/tonyflux/pkp/interna
 import { bytes } from "../format";
 import { t } from "../i18n";
 import { fetchLinkImage, fetchLinkPreview, formatShotTime, shortLinkHash, type LinkCloudStatus } from "../linkpreview";
-import { linkCloudStatus, openCloudAddLink, openTransfers, viewFile } from "../store";
+import { accountKey, linkCloudStatus, openCloudAddLink, openTransfers, useTaskHistory, viewFile } from "../store";
 import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
 
@@ -17,75 +17,75 @@ const props = defineProps<{
 interface PreviewEntry {
   status: "loading" | "ready" | "error";
   data: LinkPreview | null;
-  error: string;
+  controller: AbortController;
   activeIdx: number;
   images: Record<string, string>;
   imageErrors: Record<string, boolean>;
 }
 
-const EMPTY_ENTRY: PreviewEntry = { status: "loading", data: null, error: "", activeIdx: 0, images: {}, imageErrors: {} };
 const entries = reactive<Record<string, PreviewEntry>>({});
-const linkTokens = new Map<string, number>();
-let unmounted = false;
 const copiedUrl = ref("");
 let copyTimer: number | null = null;
 const lightbox = ref<{ url: string; index: number } | null>(null);
 const lightboxEl = ref<HTMLElement>();
 
-function ensureEntry(url: string): PreviewEntry {
-  if (!entries[url]) {
-    entries[url] = { status: "loading", data: null, error: "", activeIdx: 0, images: {}, imageErrors: {} };
+function removeEntry(url: string) {
+  entries[url].controller.abort();
+  delete entries[url];
+  if (lightbox.value?.url === url) lightbox.value = null;
+  if (copiedUrl.value === url) {
+    copiedUrl.value = "";
+    if (copyTimer !== null) window.clearTimeout(copyTimer);
   }
-  return entries[url];
 }
 
-async function loadShot(url: string, shotUrl: string, token: number) {
-  const entry = ensureEntry(url);
-  if (!shotUrl || entry.images[shotUrl] || entry.imageErrors[shotUrl]) return;
+async function loadShot(url: string, shotUrl: string) {
+  if (!shotUrl || shotUrl in entries[url].images) return;
+  // Reserve this frame once, including while hovering/clicking during a load.
+  entries[url].images[shotUrl] = "";
+  const { signal } = entries[url].controller;
   try {
-    const img = await fetchLinkImage(shotUrl);
-    if (unmounted || linkTokens.get(url) !== token) return;
-    entry.images[shotUrl] = img;
+    const img = await fetchLinkImage(shotUrl, signal);
+    if (!signal.aborted) entries[url].images[shotUrl] = img;
   } catch {
-    if (unmounted || linkTokens.get(url) !== token) return;
-    entry.imageErrors[shotUrl] = true;
+    if (!signal.aborted) entries[url].imageErrors[shotUrl] = true;
   }
 }
 
 async function loadLink(url: string, force = false) {
-  const entry = ensureEntry(url);
-  const token = (linkTokens.get(url) ?? 0) + 1;
-  linkTokens.set(url, token);
-  entry.status = "loading";
-  entry.error = "";
-  if (force) entry.imageErrors = {};
+  if (force) removeEntry(url);
+  const controller = new AbortController();
+  entries[url] = { status: "loading", data: null, controller, activeIdx: 0, images: {}, imageErrors: {} };
   try {
-    const data = await fetchLinkPreview(url, force);
-    if (unmounted || linkTokens.get(url) !== token) return;
-    const shots = (data.screenshots ?? []).filter((s) => !!s.screenshot);
-    data.screenshots = shots;
-    entry.data = data;
-    entry.status = "ready";
-    entry.activeIdx = 0;
-    for (const s of shots) void loadShot(url, s.screenshot, token);
-  } catch (err) {
-    if (unmounted || linkTokens.get(url) !== token) return;
-    entry.status = "error";
-    entry.error = err instanceof Error ? err.message : String(err);
+    const data = await fetchLinkPreview(url, force, controller.signal);
+    if (controller.signal.aborted) return;
+    const shots = data.screenshots;
+    entries[url].data = shots?.some((s) => !s.screenshot)
+      ? { ...data, screenshots: shots.filter((s) => !!s.screenshot) }
+      : data;
+    entries[url].status = "ready";
+    if (shots) for (const s of shots) void loadShot(url, s.screenshot);
+  } catch {
+    if (!controller.signal.aborted) entries[url].status = "error";
   }
 }
+
+useTaskHistory(() => props.links.length ? "current" : "");
 
 const cardViews = computed(() =>
   props.links.map((url) => ({
     url,
-    entry: entries[url] ?? EMPTY_ENTRY,
+    entry: entries[url],
     cloudStatus: linkCloudStatus(url),
   })),
 );
 
 watch(
-  () => props.links.slice(),
-  (list) => {
+  [accountKey, () => props.links.slice()],
+  ([account, list], [previous]) => {
+    for (const url in entries) {
+      if (account !== previous || !list.includes(url)) removeEntry(url);
+    }
     for (const url of list) {
       if (!entries[url]) void loadLink(url);
     }
@@ -104,15 +104,14 @@ function typeLabel(entry: PreviewEntry): { text: string; icon: string } {
 }
 
 function selectShot(url: string, idx: number) {
-  const entry = ensureEntry(url);
-  entry.activeIdx = idx;
-  const shot = entry.data?.screenshots?.[idx];
-  if (shot) void loadShot(url, shot.screenshot, linkTokens.get(url) ?? 0);
+  entries[url].activeIdx = idx;
 }
 
 async function copyLink(url: string) {
+  const { signal } = entries[url].controller;
   try {
     await navigator.clipboard.writeText(url);
+    if (signal.aborted) return;
     copiedUrl.value = url;
     if (copyTimer !== null) window.clearTimeout(copyTimer);
     copyTimer = window.setTimeout(() => {
@@ -195,14 +194,13 @@ watch(
 );
 
 onBeforeUnmount(() => {
-  unmounted = true;
+  for (const url in entries) removeEntry(url);
   window.removeEventListener("keydown", onLightboxKey, true);
-  if (copyTimer !== null) window.clearTimeout(copyTimer);
 });
 </script>
 
 <template>
-  <section v-if="links.length" class="link-previews" :class="{ compact }">
+  <section v-if="cardViews.length" class="link-previews" :class="{ compact }">
     <div class="link-grid" :class="{ 'is-single': links.length === 1 && !compact }">
       <article v-for="(item, idx) in cardViews" :key="`${idx}:${item.url}`" class="link-card">
         <template v-for="{ url, entry, cloudStatus: status } in [item]" :key="`in-${idx}:${url}`">

@@ -22,6 +22,18 @@ describe("transfer states", () => {
     expect(fromTask(task({ phase: "PHASE_TYPE_RUNNING", progress: 140 })).progress).toBe(100);
   });
 
+  it("keeps progress, speed and resumability live on an open transfer", () => {
+    const source = download({ state: "downloading", size: 100, resumable: true });
+    const row = fromDownload(source);
+    expect(row).toMatchObject({ progress: 0, resumable: false });
+    Object.assign(source, { done: 41, speed: 10, threads: 3 });
+    expect(row).toMatchObject({ progress: 41, doneBytes: 41, speed: 10, threads: 3, resumable: true });
+    const send = upload({ state: "uploading", size: 40 });
+    const sending = fromUpload(send);
+    Object.assign(send, { done: 20, speed: 5 });
+    expect(sending).toMatchObject({ progress: 50, doneBytes: 20, speed: 5, threads: 0 });
+  });
+
   it("an upload's percent comes from bytes sent; an empty file is not stuck at 0%", () => {
     expect(fromUpload(upload({ state: "uploading", size: 200, done: 50, speed: 7 }))).toMatchObject({ progress: 25, doneBytes: 50, speed: 7 });
     expect(fromUpload(upload({ state: "uploading", size: 0 })).progress).toBe(100);

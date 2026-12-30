@@ -19,10 +19,9 @@ import TransferBatchBar from "./TransferBatchBar.vue";
 import TransferDetail from "./TransferDetail.vue";
 import TransferRow from "./TransferRow.vue";
 import { isTyping } from "../dom";
-import { maskLogin } from "../format";
+import { accountLabel, maskLogin } from "../format";
 import { useCommand } from "../shortcuts";
 import {
-  accountLabel,
   accounts,
   cloudOf,
   currentAccount,
@@ -40,6 +39,8 @@ import {
   revealDownloadDir,
   transferFocus,
   ui,
+  useLocalHistory,
+  useTaskHistory,
 } from "../store";
 import {
   counts as tally,
@@ -68,6 +69,7 @@ const filter = ref<TransferFilter>(transferFocus.filter || "all");
 const needle = computed(() => ui.transferQuery);
 // A task asked for by key opens its details as soon as the list holds it.
 const openKey = ref(transferFocus.key);
+const requested = ref(transferFocus.key);
 // The scope only exists while there is more than one account to choose from.
 const multi = computed(() => accounts.list.length > 1);
 const scope = ref<Scope>(transferFocus.scope === "all" && multi.value ? "all" : "current");
@@ -92,7 +94,7 @@ watch(
     else if (sc === "current") scope.value = "current";
     await nextTick();
     if (f) filter.value = f;
-    if (k) openKey.value = k;
+    if (k) requested.value = openKey.value = k;
   },
 );
 
@@ -136,7 +138,7 @@ const counts = computed(() => tally(matched.value));
 const sections = computed(() => sectionsOf(matched.value, filter.value));
 // Looked up among all items, not the matched ones: typing a search must not
 // close the details the user is reading. A removed task closes them.
-const opened = computed(() => items.value.find((item) => item.key === openKey.value) ?? null);
+const opened = computed(() => openKey.value ? items.value.find((item) => item.key === openKey.value) ?? null : null);
 
 // Only the rows near the visible part of the list are in the page (an
 // account keeps thousands of tasks); padding stands in for the others.
@@ -149,18 +151,17 @@ const { windows, reveal } = useRowWindows({
   // list, a progress bar, and under All Accounts the owner (it wraps under the
   // name on a narrow canvas).
   shape: (item) =>
-    `${groupOf(item.state) === "done" ? "line" : "card"}${item.progress !== null && !item.blocked ? ":bar" : ""}${scope.value === "all" ? ":owner" : ""}`,
+    `${groupOf(item.state) === "done" ? "line" : "card"}${item.state === "running" && !item.blocked ? ":bar" : ""}${scope.value === "all" ? ":owner" : ""}`,
 });
 
-// …and its row is brought into view then, once.
-if (openKey.value) {
-  const stop = watch(opened, async (item) => {
-    if (!item) return;
-    stop();
-    await nextTick();
-    void reveal(item.key);
-  });
-}
+// A notification can target a completed row before its history arrives,
+// both on mount and when switching tabs in an already open window.
+watch([requested, opened], async ([key, item]) => {
+  if (!key || item?.key !== key) return;
+  requested.value = "";
+  await nextTick();
+  if (openKey.value === key) void reveal(key);
+}, { immediate: true });
 
 // The batch: rows picked with ⌘/Ctrl-click, ⇧-click, the pick boxes, Space or
 // ⌘A, always among the rows on screen. Two or more bring up the batch bar in
@@ -169,7 +170,7 @@ const picked = ref<string[]>([]);
 let anchor = "";
 const visible = computed(() => sections.value.flatMap((s) => s.items));
 const pickedSet = computed(() => new Set(picked.value));
-const pickedItems = computed(() => visible.value.filter((item) => pickedSet.value.has(item.key)));
+const pickedItems = computed(() => picked.value.length ? visible.value.filter((item) => pickedSet.value.has(item.key)) : []);
 const batch = computed(() => pickedItems.value.length > 1);
 
 function setPicked(keys: string[]) {
@@ -214,6 +215,7 @@ function clearPicked() {
 
 // Rows that leave the screen leave the batch: a filter, a search, a removal.
 watch(visible, (rows) => {
+  if (!picked.value.length) return;
   const shown = new Set(rows.map((item) => item.key));
   if (picked.value.some((key) => !shown.has(key))) picked.value = picked.value.filter((key) => shown.has(key));
 });
@@ -223,7 +225,8 @@ const shownClouds = computed(() => (scope.value === "all" ? accounts.list.map((a
 const tasksLoading = computed(() => shownClouds.value.some((c) => c.loading));
 
 // Only the very first fetch gets ghosts; a refresh keeps the rows it has.
-const firstLoad = computed(() => source.value === "cloud" && tasksLoading.value && !items.value.length);
+const readingLocal = useLocalHistory(() => source.value);
+const firstLoad = computed(() => (source.value === "cloud" ? tasksLoading.value : readingLocal.value) && !items.value.length);
 const busy = computed(() => source.value === "cloud" && tasksLoading.value);
 
 // Cloud tasks are a snapshot fetched on demand; uploads stream in as events.
@@ -320,18 +323,14 @@ watch(source, () => {
   clearPicked();
 });
 
-watch(scope, (s) => {
+watch(scope, () => {
   openKey.value = "";
   clearPicked();
-  if (s === "all") void loadAllTasks();
-  else void loadTasks();
 });
 
 // Another account on screen: the list starts over on it.
-watch(currentId, () => {
-  if (scope.value !== "current") scope.value = "current";
-  else void loadTasks();
-});
+watch(currentId, () => { scope.value = "current"; });
+useTaskHistory(() => source.value === "cloud" ? scope.value : "");
 
 watch(multi, (m) => {
   if (!m) scope.value = "current";
@@ -351,9 +350,6 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
-  void (scope.value === "all" ? loadAllTasks() : loadTasks());
-  void loadUploads();
-  void loadDownloads();
   window.addEventListener("keydown", onKeydown);
 });
 onBeforeUnmount(() => {

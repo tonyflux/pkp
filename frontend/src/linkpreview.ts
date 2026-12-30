@@ -173,66 +173,91 @@ export function formatShotTime(seconds: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 
-function createLimiter(concurrency: number) {
+// Only metadata stays cached after delivery. The cards own displayed data URLs;
+// Go already caches the original screenshots.
+function createLoader<T>(limit: number, load: (url: string) => Promise<T>, keep = 0) {
+  interface Flight {
+    readers: number;
+    promise: Promise<T>;
+    cancel: () => void;
+  }
   let active = 0;
-  const queue: (() => void)[] = [];
-  return async <T>(fn: () => Promise<T>): Promise<T> => {
-    while (active >= concurrency) {
-      await new Promise<void>((resolve) => queue.push(resolve));
+  const queue = new Set<() => void>();
+  const pending = new Map<string, Flight>();
+  const ready = new Map<string, Promise<T>>();
+
+  function schedule(key: string, url: string): Flight {
+    // macOS 12 WebKit predates Promise.withResolvers.
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+    const flight = { readers: 0, promise, cancel };
+
+    function cancel() {
+      // A running call still occupies its slot, but a re-added link starts fresh.
+      if (pending.get(key) === flight) pending.delete(key);
+      if (queue.delete(start)) reject(new DOMException("Aborted", "AbortError"));
     }
-    active++;
-    try {
-      return await fn();
-    } finally {
-      active--;
-      queue.shift()?.();
+
+    async function start() {
+      queue.delete(start);
+      active++;
+      try {
+        const value = await load(url);
+        if (keep && pending.get(key) === flight) {
+          if (ready.size >= keep) ready.delete(ready.keys().next().value!);
+          ready.set(key, promise);
+        }
+        resolve(value);
+      } catch (err) {
+        reject(err);
+      } finally {
+        if (pending.get(key) === flight) pending.delete(key);
+        active--;
+        queue.values().next().value?.();
+      }
     }
-  };
-}
-
-const META_CACHE_MAX = 64;
-const IMAGE_CACHE_MAX = 40;
-const limitMeta = createLimiter(2);
-const limitImage = createLimiter(3);
-const metaCache = new Map<string, Promise<LinkPreview>>();
-const imageCache = new Map<string, Promise<string>>();
-
-function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T, max: number) {
-  if (cache.has(key)) cache.delete(key);
-  cache.set(key, value);
-  while (cache.size > max) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined) break;
-    cache.delete(oldest);
+    pending.set(key, flight);
+    if (active < limit) start();
+    else queue.add(start);
+    return flight;
   }
-}
 
-export function fetchLinkPreview(url: string, force = false): Promise<LinkPreview> {
-  const key = linkCanonicalKey(url);
-  if (!force) {
-    const existing = metaCache.get(key);
-    if (existing) return existing;
+  function fetch(key: string, url: string, signal?: AbortSignal, force = false): Promise<T> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    if (force) ready.delete(key);
+    const cached = ready.get(key);
+    if (cached) return cached;
+    const flight = force ? schedule(key, url) : pending.get(key) ?? schedule(key, url);
+    flight.readers++;
+    if (!signal) return flight.promise;
+    const release = () => {
+      if (--flight.readers === 0) flight.cancel();
+    };
+    signal.addEventListener("abort", release, { once: true });
+    return flight.promise.finally(() => signal.removeEventListener("abort", release));
   }
-  const task = limitMeta(() => DriveService.PreviewLink(url)).catch((err) => {
-    if (metaCache.get(key) === task) metaCache.delete(key);
-    throw err;
-  });
-  setBoundedCache(metaCache, key, task, META_CACHE_MAX);
-  return task;
+
+  function clear() {
+    // Active readers still need their results, but new readers must not join old work.
+    pending.clear();
+    ready.clear();
+  }
+  return { fetch, clear };
 }
 
-export function fetchLinkImage(url: string): Promise<string> {
-  const existing = imageCache.get(url);
-  if (existing) return existing;
-  const task = limitImage(() => DriveService.PreviewLinkImage(url)).catch((err) => {
-    if (imageCache.get(url) === task) imageCache.delete(url);
-    throw err;
-  });
-  setBoundedCache(imageCache, url, task, IMAGE_CACHE_MAX);
-  return task;
+const previews = createLoader(2, (url) => DriveService.PreviewLink(url), 64);
+const images = createLoader(3, (url) => DriveService.PreviewLinkImage(url));
+
+export function fetchLinkPreview(url: string, force = false, signal?: AbortSignal): Promise<LinkPreview> {
+  return previews.fetch(linkCanonicalKey(url), url, signal, force);
+}
+
+export function fetchLinkImage(url: string, signal?: AbortSignal): Promise<string> {
+  return images.fetch(url, url, signal);
 }
 
 export function clearLinkPreviewCache(): void {
-  metaCache.clear();
-  imageCache.clear();
+  previews.clear();
+  images.clear();
 }

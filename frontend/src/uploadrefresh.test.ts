@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createApp, nextTick, type App } from "vue";
-import type { DriveStatus, Entry, IndexProgress, UploadTask, ViewerReturnRequest } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import type { DownloadTask, DriveStatus, Entry, IndexProgress, UploadTask, ViewerReturnRequest } from "../bindings/github.com/tonyflux/pkp/internal/services";
 
 const backend = vi.hoisted(() => ({
   listeners: new Map<string, (event: { data: unknown }) => void>(),
@@ -10,6 +10,7 @@ const backend = vi.hoisted(() => ({
   refuseRemoval: "",
   onRemove: null as null | (() => void),
   uploads: null as null | (() => Promise<{ revision: number; tasks: UploadTask[] }>),
+  downloads: null as null | (() => Promise<{ revision: number; tasks: DownloadTask[] }>),
   stopped: [] as { account: string; ids: string[]; remove: boolean }[],
   rows: [] as unknown[],
   ready: true,
@@ -52,6 +53,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
     if (name === "NextOpen") return backend.destinations[0] ?? null;
     if (name === "OpenPending") return true;
     if (name === "UploadSnapshot") return backend.uploads?.() ?? { revision: 0, tasks: [] };
+    if (name === "DownloadSnapshot") return backend.downloads?.() ?? { revision: 0, tasks: [] };
     if (name === "RemoveUpload" || (name === "StopUploads" && args[2])) backend.onRemove?.();
     if (name === "StopUploads") {
       const [account, ids, remove] = args as [string, string[], boolean];
@@ -120,9 +122,9 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
 });
 
 import {
-  accounts, bootstrap, closeViewer, cloudAdd, collapsePlayer, drive, expandPlayer, filesPlace,
+  accounts, activeTaskCount, bootstrap, closeViewer, cloudAdd, collapsePlayer, currentDownloads, drive, expandPlayer, filesPlace,
   loadIndexProgress, loadMore, localSearch, localSearchShown, openSavedSearch, openView, openViewer,
-  cancelUploads, loadUploads, pickAndUpload, player, recentUnread, reload, removeUpload, removeUploads, resolveSavedHistoryLeave, restoreViewer,
+  cancelUploads, loadDownloads, loadUploads, pickAndUpload, player, recentUnread, reload, removeDownload, removeUpload, removeUploads, resolveSavedHistoryLeave, restoreViewer,
   savedHistory, savedHistoryDirty, select, ui, visibleFiles,
 } from "./store";
 import { fromUpload } from "./transfers";
@@ -156,6 +158,7 @@ beforeEach(async () => {
   backend.refuseRemoval = "";
   backend.onRemove = null;
   backend.uploads = null;
+  backend.downloads = null;
   backend.stopped = [];
   await loadUploads();
   backend.rows = [entry("existing")];
@@ -177,6 +180,7 @@ beforeEach(async () => {
   setNarrow(false);
   drive.status = { accountId: "a", configured: true } as DriveStatus;
   drive.uploads = [];
+  drive.downloads = [];
   drive.trail = [{ id: "folder", name: "目标文件夹" }];
   ui.route = "files";
   ui.view = "all";
@@ -455,6 +459,38 @@ it("keeps ordinary folder query reloads debounced and does not acknowledge recen
   await settle();
   expect(backend.offsets).toEqual([0]);
   expect(backend.acknowledged).toEqual([]);
+});
+
+it("keeps the right account's active download and progress after history removal and refresh", async () => {
+  const a = { id: "d1", account: "a", name: "one", state: "downloading", done: 0, size: 100 };
+  const b = { ...a, account: "b", name: "two" };
+  emit("download:state", b);
+  emit("download:state", a);
+  expect(activeTaskCount.value).toBe(1);
+  emit("download:state", { ...a, done: 40 });
+  expect(currentDownloads.value.map(item => item.done)).toEqual([40]);
+  expect(drive.downloads[0].done).toBe(0);
+  drive.downloads = drive.downloads.slice(1);
+  emit("download:state", { ...a, state: "done", done: 100 });
+  expect(activeTaskCount.value).toBe(0);
+  expect(drive.downloads).toMatchObject([{ account: "a", state: "done", done: 100 }]);
+});
+
+it("merges a racing completion without reviving earlier progress or a removed download with the same id on another account", async () => {
+  const row = { id: "d41", account: "a", name: "cruise", state: "downloading", done: 20, size: 100, revision: 45 } as DownloadTask;
+  const gone = { ...row, account: "b", state: "done", done: 100, revision: 46 };
+  const wait = deferred();
+  backend.downloads = async () => { await wait.promise; return { revision: 46, tasks: [gone, row] }; };
+  const reading = loadDownloads();
+  emit("download:state", { ...row, revision: 48, state: "done", done: 100 });
+  emit("download:state", { ...row, revision: 47, done: 80 });
+  await removeDownload(gone);
+  wait.resolve();
+  await reading;
+  emit("download:state", gone);
+  emit("download:state", { ...row, revision: 47 });
+  expect(drive.downloads).toMatchObject([{ account: "a", id: "d41", state: "done", done: 100 }]);
+  expect(activeTaskCount.value).toBe(0);
 });
 
 describe("upload completion refresh", () => {

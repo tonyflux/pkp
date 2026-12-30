@@ -165,7 +165,7 @@ export function useRowWindows<T>({ scroller, lists: listsOf, key, shape }: RowWi
       const at = listTops.value[list.id] ?? 0;
       const slice = sliceRows(layout, top.value - OVERSCAN - at, top.value + height.value + OVERSCAN - at);
       const keep = kept?.list === list && (kept.index < slice.start || kept.index >= slice.end) ? kept.index : -1;
-      const sig = [list.id, slice.start, slice.end, slice.before, slice.after, keep, keep < 0 ? 0 : layout.tops[keep]].join(":");
+      const sig = [list.id, layout.total, slice.start, slice.end, slice.before, slice.after, keep, keep < 0 ? 0 : layout.tops[keep]].join(":");
       return { list, layout, slice, keep, sig };
     });
     if (previous && plan.length === drawn.length && plan.every((p, i) => p.sig === drawn[i].sig && p.list.items === drawn[i].items)) {
@@ -181,7 +181,9 @@ export function useRowWindows<T>({ scroller, lists: listsOf, key, shape }: RowWi
         if (keep < slice.start) rows.unshift(row);
         else rows.push(row);
       }
-      out[list.id] = { rows, style: { paddingTop: `${slice.before}px`, paddingBottom: `${slice.after}px` } };
+      // WebKit can clamp scrollTop between unmounting the old rows and
+      // mounting their replacements. Keep the modeled extent throughout.
+      out[list.id] = { rows, style: { minHeight: `${layout.total}px`, paddingTop: `${slice.before}px`, paddingBottom: `${slice.after}px` } };
     }
     return out;
   });
@@ -242,13 +244,16 @@ export function useRowWindows<T>({ scroller, lists: listsOf, key, shape }: RowWi
   // One anchor per round of measurements: the place the reader saw before
   // the first of them, restored once the page has settled.
   let holding = false;
+  let pendingAnchor: Anchor | null = null;
   function relayout(held: Anchor | null) {
     version.value++;
     if (holding) return;
     holding = true;
+    pendingAnchor = held;
     void nextTick(() => {
       holding = false;
-      restore(held);
+      restore(pendingAnchor);
+      pendingAnchor = null;
     });
   }
 
@@ -300,6 +305,9 @@ export function useRowWindows<T>({ scroller, lists: listsOf, key, shape }: RowWi
     const el = scroller.value;
     const at = where.value.get(k);
     if (!el || !at) return null;
+    // An on-demand history can load and open its inspector in the same
+    // patch. A queued correction for the old viewport must not undo reveal.
+    pendingAnchor = null;
     const layout = layouts.value[at.list.id];
     const y = (listTops.value[at.list.id] ?? 0) + layout.tops[at.index];
     if (y < el.scrollTop) el.scrollTop = y;
