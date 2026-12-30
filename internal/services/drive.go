@@ -1144,33 +1144,33 @@ func (d *DriveService) indexErr(err error) {
 // carries on in the account it was started in: the next video of a session
 // that keeps playing across a switch is still that account's.
 func (d *DriveService) PlayFile(account, fileID string) (string, error) {
-	return d.play(account, fileID, 0, nil, nil)
+	return d.play(account, fileID, 0, nil, false, nil)
 }
 
 // ResumeFile is PlayFile starting at position seconds: Continue Watching picks a
 // video up where it was left.
 func (d *DriveService) ResumeFile(account, fileID string, position float64) (string, error) {
-	return d.play(account, fileID, max(position, 0), nil, nil)
+	return d.play(account, fileID, max(position, 0), nil, false, nil)
 }
 
 // PlayFileAtSpeed opens a file at speed without changing the outgoing file's
 // speed while its links are being resolved.
 func (d *DriveService) PlayFileAtSpeed(account, fileID string, speed float64) (string, error) {
-	return d.play(account, fileID, 0, &speed, nil)
+	return d.play(account, fileID, 0, &speed, false, nil)
 }
 
-// ResumeFileAtSpeed opens a file at position and speed.
-func (d *DriveService) ResumeFileAtSpeed(account, fileID string, position, speed float64) (string, error) {
-	return d.play(account, fileID, max(position, 0), &speed, nil)
+// ResumeFileAtSpeed keeps an unverified position (including zero) provisional
+// until playback advances, the user seeks or the track ends.
+func (d *DriveService) ResumeFileAtSpeed(account, fileID string, position, speed float64, fallback bool) (string, error) {
+	return d.play(account, fileID, max(position, 0), &speed, fallback, nil)
 }
 
 type shortcutPlay struct {
 	parent, category string
-	fallback         bool
 	playID           int64
 }
 
-func (d *DriveService) play(account, fileID string, start float64, speed *float64, shortcut *shortcutPlay) (string, error) {
+func (d *DriveService) play(account, fileID string, start float64, speed *float64, fallback bool, shortcut *shortcutPlay) (string, error) {
 	if speed != nil && !(*speed > 0) {
 		return "", i18n.New("播放速度必须大于 0")
 	}
@@ -1181,7 +1181,7 @@ func (d *DriveService) play(account, fileID string, start float64, speed *float6
 	if err != nil {
 		return "", err
 	}
-	track := playTrack{account: s.key, fileID: fileID, fallback: shortcut != nil && shortcut.fallback}
+	track := playTrack{account: s.key, fileID: fileID, fallback: fallback}
 	log := s.playLog()
 	if log != nil {
 		track.record = log.beginOpen(fileID)

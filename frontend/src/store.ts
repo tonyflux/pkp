@@ -7,10 +7,10 @@
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, watchEffect } from "vue";
 import { Browser, Clipboard, Dialogs, Events, Window } from "@wailsio/runtime";
 import { applyLanguage, i18n, isLocale, N_, t, type LanguagePref } from "./i18n";
-import { preferences } from "./preferences";
+import { preferences, roamingEditKey } from "./preferences";
 import { outsideCredentials, pickLocalDirectory } from "./folderdialog";
 import { enqueueFileTask, fileTasks, settleFileTask, stopFileTask, taskCounts, taskFinished, type FileTask, type FileTaskItemState } from "./filetasks";
-import { playFinished } from "./plays";
+import { clearedPlay, comparePlayTime, compareProgress, playFinished } from "./plays";
 import { resumePolicy, rememberSpeed, savedSpeed, recordSpeed } from "./playbackprefs";
 import { closeShareImport, openShareImport, shareImport, shareImportBusy, shareImportPending } from "./shareimport";
 import { shareLink } from "./sharelink";
@@ -65,6 +65,7 @@ import type {
   OrganizeProgress,
   OrganizeRecord,
   PlayerCommand,
+  PlaybackSyncResult,
   PlayerSession,
   PlayerTrack,
   PlayerState,
@@ -203,7 +204,7 @@ import { emptyQuery, parseSearch, searchText, sentenceSearch, type AIQuery, type
 import { viewerError, viewerKind, type ViewerKind } from "./viewer";
 import type { FolderCover, FolderStats } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import { dropAccountSavedSearches, loadSavedSearches, removeSavedSearch, renameSavedSearch, savedSearches, saveSearch, updateSavedSearch, type SavedSearch, type SavedSearchCategory, type SavedSearchRange } from "./savedsearches";
-import { cancelMediaLibraryLoad, dropAccountMediaLibrary, loadMediaLibrary } from "./medialibrary";
+import { cancelMediaLibraryLoad, dropAccountMediaLibrary, loadMediaLibrary, refreshLibraryHistory, refreshLibraryPosition } from "./medialibrary";
 
 // Mirrors the services.Event* names on the Go side.
 const PlayerStateEvent = "player:state";
@@ -1166,7 +1167,10 @@ export async function forgetAppLock(): Promise<string> {
     return errorText(err);
   }
   try {
-    for (const id of accountIds) dropAccountSavedSearches(id);
+    for (const id of accountIds) {
+      preferences.removeItem(roamingEditKey(id));
+      dropAccountSavedSearches(id);
+    }
   } catch (err) {
     return errorText(err);
   }
@@ -1650,11 +1654,12 @@ export async function switchAccount(id: string, delivery?: MenuDelivery): Promis
     if (delivery && (screen !== epoch || menuBlocked.value)) return false;
     return await own(async () => {
       if (!delivery?.viewer || !savedHistoryDirty.value) rememberPlace();
+      const localEdits = playbackRoaming.get(currentId.value)?.flush?.();
       accounts.switching = id;
       const serial = ++switchSerial;
       // Go checks a viewer delivery under the same lock as withdrawal. Keep
       // the old page, its drafts and playback intact until the switch commits.
-      const call = switchChain.then(() => delivery?.viewer
+      const call = (localEdits ? Promise.all([switchChain, localEdits]) : switchChain).then(() => delivery?.viewer
         ? MenuBarService.SwitchViewerAccount(delivery.id)
         : DriveService.SwitchAccount(id));
       switchChain = call.catch(() => undefined);
@@ -2324,6 +2329,9 @@ export async function removeAccount(id: string): Promise<boolean> {
       return false;
     }
     removedAccounts.add(id);
+    window.clearTimeout(playbackRoaming.get(id)?.timer);
+    playbackRoaming.delete(id);
+    preferences.removeItem(roamingEditKey(id));
     uploadRead = undefined;
     let cleanupError = "";
     try {
@@ -2639,6 +2647,31 @@ let historySerial = 0;
 let historyCloudAt = 0;
 let historyLoad: { account: string; promise: Promise<void> } | null = null;
 
+// A remote clear must also retire cached official rows and reads that started before it.
+export function refreshRoamedPlays(account: string, result: PlaybackSyncResult) {
+  if (!result.historyChanged || appLocked.value) return;
+  const target = playbackTarget;
+  if (target?.account === account && target.history) {
+    const lookup = target.history;
+    lookup.changed = true;
+    if (result.forgotten?.includes(target.id)) beginPlaybackRequest();
+    else if (result.clearedAt) {
+      if (lookup.record === undefined) {
+        if (!lookup.cutoff || comparePlayTime(result.clearedAt, lookup.cutoff) > 0) lookup.cutoff = result.clearedAt;
+      } else if (!lookup.record || clearedPlay(lookup.record, result.clearedAt)) beginPlaybackRequest();
+    }
+  }
+  refreshLibraryHistory(account, result);
+  if (account !== currentId.value || !workspaceActive.value || playHistory.clearing) return;
+  historySerial++;
+  historyLoad = null;
+  historyCloudAt = 0;
+  Object.assign(playHistory, { loading: false, syncing: false, localLoading: false, loaded: false, list: [] });
+  drive.plays = [];
+  void loadPlays();
+  if (ui.route === "history") void loadPlayHistory();
+}
+
 export function openHistory(): void {
   if (!leaveSavedHistory(openHistory)) return;
   ui.route = "history";
@@ -2650,10 +2683,10 @@ function mergeHistory(previous: readonly RecentPlay[], incoming: readonly Recent
   for (const record of incoming) {
     const old = records.get(record.fileId);
     if (!old) { records.set(record.fileId, record); continue; }
-    const latest = (Date.parse(record.playedAt) || 0) >= (Date.parse(old.playedAt) || 0) ? record : old;
+    const latest = compareProgress(record, old) >= 0 ? record : old;
     records.set(record.fileId, { ...latest, local: old.local || record.local });
   }
-  return [...records.values()].sort((a, b) => ((Date.parse(b.playedAt) || 0) - (Date.parse(a.playedAt) || 0)) || a.fileId.localeCompare(b.fileId));
+  return [...records.values()].sort((a, b) => comparePlayTime(b.revision || b.playedAt, a.revision || a.playedAt) || a.fileId.localeCompare(b.fileId));
 }
 
 /** Automatic opens refresh local progress but reuse cloud results for one minute. */
@@ -2685,7 +2718,11 @@ async function readPlayHistory(owner: string, account: string, serial: number, c
     if (!current()) return;
     local = rows ?? [];
     local = local.map((record) => unavailable.has(record.fileId) ? { ...record, available: false } : record);
-    playHistory.list = mergeHistory(receivedPage ? records : playHistory.list.filter((record) => !record.local), local);
+    // An official winner can still have a PKP copy (local=true). Its absence
+    // of a revision distinguishes it from that copy during a cached reopen.
+    const previous = receivedPage ? records : playHistory.list.filter(record => !record.local ||
+      (!record.revision && local.some(row => row.fileId === record.fileId && row.revision)));
+    playHistory.list = mergeHistory(previous, local);
     playHistory.loaded = true;
   }, (err: unknown) => {
     if (current() && !playHistory.pages) playHistory.error = errorText(err);
@@ -2732,7 +2769,7 @@ async function readPlayHistory(owner: string, account: string, serial: number, c
 export async function clearPlayHistory(): Promise<boolean> {
   if (playHistory.clearing) return false;
   invalidateHistoryPlayback();
-  const account = accountKey();
+  const account = accountKey(), owner = currentId.value;
   playHistory.clearing = true;
   historySerial += 1;
   historyLoad = null;
@@ -2746,7 +2783,10 @@ export async function clearPlayHistory(): Promise<boolean> {
       await DriveService.ClearPlays();
       return true;
     });
-    if (!ok || account !== accountKey()) return false;
+    if (!ok) return false;
+    scheduleOwnerHistory(owner, 500);
+    refreshLibraryHistory(owner, "clear");
+    if (account !== accountKey()) return false;
     playHistory.list = [];
     playHistory.loaded = true;
     playHistory.error = "";
@@ -2767,25 +2807,29 @@ export async function resumePlay(record: RecentPlay) {
   if (!record.available || playHistory.clearing) return;
   const account = accountKey();
   await requestPlay(currentId.value, record.fileId, async (request) => {
+    if (playbackTarget) playbackTarget.history = { record };
     const detail = await run(t("继续播放"), () => DriveService.FileDetail(record.fileId));
     if (!detail || request !== playRequest || account !== accountKey()) return;
     if (!detail.playable) {
       notify(t("「{name}」现在无法播放", { name: record.name }), "error");
       return;
     }
-    await openTrack(detail, request, [detail], record.position > 0 ? record.position : 0);
+    await openTrack(detail, request, [detail], playFinished(record.position, record.duration) ? "start" : "resume");
   });
 }
 
 /** forgetPlay removes PKP's own record of a play whose file is gone. */
 export async function forgetPlay(record: RecentPlay) {
   invalidateHistoryPlayback(record.fileId);
-  const account = accountKey();
+  const account = accountKey(), owner = currentId.value;
   const ok = await run(t("移除记录"), async () => {
     await DriveService.ForgetPlay(record.fileId);
     return true;
   });
-  if (!ok || account !== accountKey()) return;
+  if (!ok) return;
+  scheduleOwnerHistory(owner, 500);
+  refreshLibraryHistory(owner, { forgotten: [record.fileId] });
+  if (account !== accountKey()) return;
   drive.plays = drive.plays.filter((p) => p.fileId !== record.fileId);
   historySerial += 1;
   playsSerial += 1;
@@ -11603,7 +11647,8 @@ export const resumePrompt = ref<ResumePrompt | null>(null);
 let playRequest = 0;
 let promptID = 0;
 let promptAnswer: ((answer: ResumeAnswer) => void) | null = null;
-let playbackTarget: { account: string; id: string; queue: boolean } | undefined;
+type PendingHistory = { record?: RecentPlay | null; cutoff?: string; changed?: boolean };
+let playbackTarget: { account: string; id: string; queue: boolean; history?: PendingHistory } | undefined;
 let nativePlayback: Promise<void> | null = null;
 // Until PLAY commits, a newer request inherits both the popout and its rollback.
 let temporaryWindow: "bar" | "off" | undefined;
@@ -11658,52 +11703,174 @@ function beginPlaybackRequest(target?: typeof playbackTarget) {
   return request;
 }
 
+// History work belongs to the file owner, not the foreground profile. Only
+// the profile callbacks come and go when switching the browsing account.
+type PlaybackRoaming = {
+  active?: Promise<boolean>; checked: number;
+  sync?: () => Promise<boolean> | undefined;
+  flush?: () => Promise<boolean> | undefined;
+  timer?: number; due?: number;
+};
+export const playbackRoaming = new Map<string, PlaybackRoaming>();
+export const playbackSyncInterval = 5 * 60_000;
+
+export function takeScheduledHistory(state: PlaybackRoaming) {
+  window.clearTimeout(state.timer);
+  state.timer = state.due = undefined;
+}
+
+function syncOwnerHistory(id: string, state: PlaybackRoaming) {
+  if (state.active) return state.active;
+  const profile = state.sync?.();
+  if (profile) return profile;
+  takeScheduledHistory(state);
+  const screen = accountKey();
+  state.active = DriveService.SyncPlaybackHistory(id).then((result) => {
+    if (playbackRoaming.get(id) !== state || appLocked.value) return false;
+    refreshRoamedPlays(id, result);
+    return screen === accountKey();
+  }, () => false).then(ok => {
+    if (!ok && playbackRoaming.get(id) === state) scheduleOwnerHistory(id, 60_000);
+    return ok;
+  }).finally(() => { state.active = undefined; });
+  return state.active;
+}
+
+export function scheduleOwnerHistory(id: string, delay: number) {
+  const existing = playbackRoaming.get(id);
+  if (!existing?.sync && !accountById(id)?.roaming) {
+    if (existing) takeScheduledHistory(existing);
+    return;
+  }
+  const state: PlaybackRoaming = existing ?? { checked: 0 };
+  if (!existing) playbackRoaming.set(id, state);
+  const due = Date.now() + delay;
+  if (state.timer && !appLocked.value && state.due && state.due <= due) return;
+  takeScheduledHistory(state);
+  state.due = due;
+  // A locked account keeps its pending work without a polling timer.
+  state.timer = appLocked.value ? 0 : window.setTimeout(() => {
+    if (playbackRoaming.get(id) !== state) return;
+    takeScheduledHistory(state);
+    if (!state.sync && !accountById(id)?.roaming) return;
+    if (appLocked.value || accounts.switching || state.active) scheduleOwnerHistory(id, 2000);
+    else void syncOwnerHistory(id, state);
+  }, delay);
+}
+
+watch([() => player.owner, () => player.state.paused], ([owner, paused], [previous]) => {
+  if (inPlayerWindow || inMenuBarWindow || inEdgeDockWindow || inViewerWindow) return;
+  if (previous && previous !== owner) scheduleOwnerHistory(previous, 500);
+  if (owner && paused) {
+    refreshLibraryPosition(owner, nowPlaying.value?.id);
+    scheduleOwnerHistory(owner, 500);
+  }
+});
+
+const playbackSyncBudget = 2500;
+function checkPlaybackSync(id: string, request: number, profileOnly = false) {
+  const existing = playbackRoaming.get(id);
+  if (profileOnly) {
+    if (existing?.active) return existing.active;
+    const age = Date.now() - (existing?.checked ?? 0);
+    if (existing?.checked && age >= 0 && age <= 30_000) return;
+    return existing?.sync?.();
+  }
+  if (!existing?.sync && !accountById(id)?.roaming) return;
+  const state: PlaybackRoaming = existing ?? { checked: 0 };
+  if (!existing) playbackRoaming.set(id, state);
+  if (!state.active) return syncOwnerHistory(id, state);
+  // An older exchange may already have listed the cloud files. Wait for its
+  // slot, then check once more within the same playback deadline.
+  const deadline = performance.now() + playbackSyncBudget;
+  return state.active.then(ok => {
+    if (!ok || performance.now() >= deadline || request !== playRequest || appLocked.value || playbackRoaming.get(id) !== state ||
+        (!state.sync && !accountById(id)?.roaming)) return false;
+    return syncOwnerHistory(id, state);
+  });
+}
+
 type PlaybackStart = { position: number; fallback?: boolean };
 const fromStart: PlaybackStart = { position: 0 };
 
-async function resolvePlaybackStart(account: string, entry: Track, request: number, explicit?: number, automatic = false): Promise<PlaybackStart | null> {
-  const continueExplicitly = explicit !== undefined && explicit > 0;
-  if (explicit === 0 || (!continueExplicitly && resumePolicy.value === "start")) return fromStart;
+type PlayIntent = "resume" | "start" | "repeat";
+async function resolvePlaybackStart(account: string, entry: Track, request: number, intent?: PlayIntent, automatic = false): Promise<PlaybackStart | null> {
+  if (intent === "start" || intent === "repeat") return fromStart;
+  const resume = intent === "resume";
+  let confirmedResume = false;
   for (;;) {
+    // A cold shortcut may belong to another drive. Both calls share one wait
+    // budget, but only the owner's history can make the position provisional.
+    const history = checkPlaybackSync(account, request);
+    const profile = entry.shortcut && !workspaceActive.value && currentId.value !== account
+      ? checkPlaybackSync(currentId.value, request, true) : undefined;
+    let fallback = false;
+    if (history || profile) {
+      let timer = 0;
+      const limit = new Promise<boolean>(resolve => { timer = window.setTimeout(() => resolve(false), playbackSyncBudget); });
+      const [confirmed] = await Promise.all([
+        history ? Promise.race([history, limit]) : true,
+        profile && Promise.race([profile, limit]),
+      ]);
+      window.clearTimeout(timer);
+      if (request !== playRequest) return null;
+      fallback = !confirmed;
+    }
+    const zero = fallback ? { position: 0, fallback } : fromStart;
+    if (!confirmedResume && !resume && resumePolicy.value === "start") return zero;
+    // A clear arriving during the lookup must be compared with its result,
+    // not the time the network request happened to start.
+    const lookup: PendingHistory = {};
+    if (playbackTarget) playbackTarget.history = lookup;
     let record: RecentPlay | null;
+    let failed = false;
     try {
       record = await DriveService.PlaybackPosition(account, entry.id);
     } catch {
       if (request !== playRequest) return null;
-      if (!continueExplicitly && resumePolicy.value === "start") return fromStart;
-      const local = await DriveService.LocalPlayHistory(account).catch(() => null);
-      if (request !== playRequest) return null;
-      if (!continueExplicitly && resumePolicy.value === "start") return fromStart;
-      const record = local?.find((item) => item.fileId === entry.id && item.available);
-      const current = player.owner === account && player.playlist[player.index]?.id === entry.id && !player.state.loading ? player.state : null;
-      const candidate = current && record ? current : record;
-      const position = candidate && Number.isFinite(candidate.position) && candidate.position >= 5 && !playFinished(candidate.position, candidate.duration) ? candidate.position : 0;
+      failed = true;
+      record = await DriveService.LocalPlaybackPosition(account, entry.id).catch(() => null);
+    }
+    if (request !== playRequest) return null;
+    lookup.record = record;
+    if (lookup.cutoff && (!record || clearedPlay(record, lookup.cutoff))) return null;
+    if (!confirmedResume && !resume && resumePolicy.value === "start") return zero;
+    const position = record?.available && Number.isFinite(record.position) && record.position >= 5 && !playFinished(record.position, record.duration) ? record.position : 0;
+    if (failed) {
       if (entry.shortcut) return { position, fallback: true };
       const answer = await askResume(entry, position, true);
       if (answer === "retry") continue;
-      return answer === "start" ? fromStart : answer === "resume" && position > 0 ? { position } : null;
+      if (answer !== "resume" || !position) return answer === "start" ? fromStart : null;
+      if (!lookup.changed) return { position, fallback: true };
+      const local = await DriveService.LocalPlaybackPosition(account, entry.id).catch(() => null);
+      if (request !== playRequest || !local?.available || local.position < 5 || playFinished(local.position, local.duration)) return null;
+      return { position: local.position, fallback: true };
     }
-    if (request !== playRequest) return null;
-    if (!record || !record.available || !Number.isFinite(record.position) || record.position < 5 || playFinished(record.position, record.duration)) return fromStart;
-    if (!continueExplicitly && resumePolicy.value === "start") return fromStart;
-    const position = record.position;
-    if (entry.shortcut || continueExplicitly || automatic || resumePolicy.value === "auto") return { position };
+    // A fresh device can publish its first progress during link resolution.
+    // Unlike a requested restart, inferred zero must not replace that write.
+    if (!position) return history ? { position: 0, fallback: true } : zero;
+    if (entry.shortcut || resume || confirmedResume || automatic || resumePolicy.value === "auto") return { position, fallback };
     const answer = await askResume(entry, position);
-    return answer === "resume" ? { position } : answer === "start" ? fromStart : null;
+    if (request !== playRequest) return null;
+    if (answer !== "resume") return answer === "start" ? fromStart : null;
+    if (!lookup.changed && !history && !accountById(account)?.roaming) return { position, fallback };
+    // The prompt may have been open for minutes. Re-read without asking a
+    // second time; an explicit restart never follows this path.
+    confirmedResume = true;
   }
 }
 
 /**
- * play starts or reuses the playback session with `entry`, from `startAt`
- * seconds when it resumes a recent play. The picture opens on the immersive
+ * play starts or reuses the playback session with `entry`. A resume request
+ * fetches the latest position, never a cached row's offset. The picture opens on the immersive
  * page unless it is already up there or in the separate window; the page
  * underneath is left exactly as it is — route, folder, filter, scroll,
  * selection — for Collapse and Continue Playing to return to. Only an explicit play changes
  * the queue; previewing or selecting other files never does. Each item keeps
  * its own account; replacing another account's video asks first.
  */
-export function play(entry: OwnedEntry, queue?: Entry[], startAt?: number): Promise<OpenOutcome> {
-  return requestPlay(entryAccount(entry), entry.id, (request) => openTrack(entry, request, queue, startAt));
+export function play(entry: OwnedEntry, queue?: Entry[], intent?: PlayIntent): Promise<OpenOutcome> {
+  return requestPlay(entryAccount(entry), entry.id, (request) => openTrack(entry, request, queue, intent));
 }
 
 // Claim the target before any lookup, including FileDetail for a history row.
@@ -11717,7 +11884,7 @@ async function requestPlay<T>(account: string, id: string, open: (request: numbe
   }
 }
 
-async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], startAt?: number): Promise<OpenOutcome> {
+async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], intent?: PlayIntent): Promise<OpenOutcome> {
   const account = entryAccount(entry);
   const { shortcut } = entry;
   const screen = currentId.value;
@@ -11752,7 +11919,7 @@ async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], st
     if (!opened) return opened === false ? "cancelled" : "failed";
     if (unavailable() || player.presentation !== "window") return "cancelled";
   }
-  const start = await resolvePlaybackStart(account, entry, request, startAt);
+  const start = await resolvePlaybackStart(account, entry, request, intent);
   if (!start || unavailable() || (detached && player.presentation !== "window")) return "cancelled";
   const list = shortcut ? [entry] : (queue ?? visibleFiles.value)
     .filter(e => e.playable && (e.category === "audio") === audio)
@@ -11865,13 +12032,14 @@ async function loadShortcutPlaylist(account: string, entry: Entry, initial: Trac
 }
 
 function startTrack(account: string, entry: Track, { position, fallback = false }: PlaybackStart) {
+  if (playbackTarget) playbackTarget.history = undefined;
   return run(t("播放"), async () => {
     const speed = rememberSpeed.value ? savedSpeed.value : 1;
     if (entry.shortcut) {
       const id = await DriveService.PlayShortcut(account, entry.id, entry.parentId, entry.category, position, speed, fallback);
       return position > 0 ? { id, position, expiresAt: 0 } : null;
     }
-    if (position > 0) await DriveService.ResumeFileAtSpeed(account, entry.id, position, speed);
+    if (position > 0 || fallback) await DriveService.ResumeFileAtSpeed(account, entry.id, position, speed, fallback);
     else await DriveService.PlayFileAtSpeed(account, entry.id, speed);
     return null;
   });
@@ -11902,6 +12070,7 @@ export function expandPlayer() {
 
 /** collapsePlayer is Collapse and Continue Playing: back to the page it came from, the bar carrying on. */
 export function collapsePlayer() {
+  refreshLibraryPosition(player.owner, nowPlaying.value?.id);
   player.presentation = "bar";
   ui.route = player.returnRoute;
   if (ui.fullscreen) void setFullscreen(false);
@@ -11938,6 +12107,7 @@ async function stopSession() {
   }
   cancelShortcutRead();
   skipAdvanceOnce = false;
+  refreshLibraryHistory(player.owner);
   player.stopOnClose = false;
   player.presentation = "off";
   player.playlist = [];
@@ -12166,7 +12336,7 @@ export async function playAt(index: number, automatic = false, fromPlayerWindow 
     if (request !== playRequest) return;
   }
   if (player.playlist[index] !== entry) return;
-  const startAt = await resolvePlaybackStart(owner, entry, request, automatic && index === player.index ? 0 : undefined, automatic);
+  const startAt = await resolvePlaybackStart(owner, entry, request, automatic && index === player.index ? "repeat" : undefined, automatic);
   if (startAt === null || request !== playRequest || player.playlist[index] !== entry || (accounts.switching && !accounts.keepPlaying) || !accountById(owner) || accountById(owner)?.needsPassword) return;
   const notice = await trackNativePlayback(startTrack(owner, entry, startAt));
   if (notice === undefined || player.playlist[index] !== entry) return;
@@ -12261,6 +12431,7 @@ watch([currentId, () => accounts.switching], () => {
 }, { flush: "sync" });
 
 watch(appLocked, (locked) => {
+  for (const [id, state] of playbackRoaming) if (state.timer !== undefined) scheduleOwnerHistory(id, 0);
   if (locked && !inPlayerWindow) {
     beginPlaybackRequest();
     cancelShortcutRead();
@@ -12468,6 +12639,7 @@ export async function bootstrap() {
       if (!acceptPlayerState(event.data)) return;
       if (player.state.eof && !eofHandled) {
         eofHandled = true;
+        refreshLibraryHistory(player.owner);
         void advanceAfterEnd();
       }
       if (!player.state.eof) eofHandled = false;
@@ -12481,6 +12653,13 @@ export async function bootstrap() {
     Events.On(PlayerWindowClosedEvent, ({ data }) => playerWindowClosed(data));
     // An account signed in, switched, renamed, removed or its session ended.
     Events.On(AccountsEvent, () => void loadAccounts());
+    Events.On("personal:plays", ({ data }: { data: string }) => {
+      const current = player.owner === data;
+      if (current && (player.state.paused || (ui.route === "files" && videoWorksShown.value))) {
+        refreshLibraryPosition(data, nowPlaying.value?.id);
+      }
+      scheduleOwnerHistory(data, current && !player.state.paused ? playbackSyncInterval : 500);
+    });
     // A Film and TV Organization run or its Undo as its changes finish, for the run's account only.
     Events.On(OrganizeProgressEvent, (event: { data: OrganizeProgress }) => {
       const p = event.data;

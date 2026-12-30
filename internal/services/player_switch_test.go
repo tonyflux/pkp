@@ -171,7 +171,7 @@ func TestPlayFileAtSpeed(t *testing.T) {
 	if got := getSpeed(); got != 1.5 {
 		t.Fatalf("speed = %v, want 1.5", got)
 	}
-	if _, err := d.ResumeFileAtSpeed("", "f1", 1, 0.75); err != nil {
+	if _, err := d.ResumeFileAtSpeed("", "f1", 1, 0.75, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := getSpeed(); got != 0.75 {
@@ -190,6 +190,31 @@ func TestPlayFileAtSpeed(t *testing.T) {
 	}
 	if got := getSpeed(); got != 0.75 {
 		t.Fatalf("legacy playback speed = %v, want 0.75", got)
+	}
+}
+
+func TestResumeFileAtSpeedProvisionalClose(t *testing.T) {
+	clip, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media, _ := serveClip(t, clip)
+	d, p := playingDrive(t, func() string { return videoJSON(media.URL+"/origin", media.URL+"/t480") })
+	s, _ := d.active()
+	log := s.playLog()
+	if err := log.opened(playRecord{FileID: "f1", Name: "film", Position: 3600, Duration: 7200, PlayedAt: "2026-01-01T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, start := range []float64{0, 1} {
+		if _, err := d.ResumeFileAtSpeed(s.key, "f1", start, 0.5, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.StopPlayback(); err != nil {
+			t.Fatal(err)
+		}
+		if plays := log.list(); len(plays) != 1 || plays[0].Position != 3600 {
+			t.Fatalf("short provisional open at %v overwrote cloud progress: %+v", start, plays)
+		}
 	}
 }
 
@@ -229,7 +254,7 @@ func TestPlayFileAtSpeedDuringLinkLookup(t *testing.T) {
 			go func() {
 				var err error
 				if tc.resume {
-					_, err = d.ResumeFileAtSpeed("", "f1", 1, 1.5)
+					_, err = d.ResumeFileAtSpeed("", "f1", 1, 1.5, false)
 				} else {
 					_, err = d.PlayFileAtSpeed("", "f1", 1)
 				}

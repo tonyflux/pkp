@@ -167,7 +167,7 @@ func (d *DriveService) PlayShortcut(account, id, parent, category string, positi
 	if account == "" || !drive.ValidShareID(id) || d.shortcutLocked() || category != "video" && category != "audio" {
 		return 0, errShortcutInvalid
 	}
-	shortcut := shortcutPlay{parent: parent, category: category, fallback: fallback}
-	_, err := d.play(account, id, max(position, 0), &speed, &shortcut)
+	shortcut := shortcutPlay{parent: parent, category: category}
+	_, err := d.play(account, id, max(position, 0), &speed, fallback, &shortcut)
 	return shortcut.playID, err
 }

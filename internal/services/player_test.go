@@ -469,6 +469,75 @@ func TestSeekReportsTargetUntilPlaybackRestarts(t *testing.T) {
 	}
 }
 
+func TestPausedSeekPersistsFinalPosition(t *testing.T) {
+	media, _ := serveClip(t, mustRead(t, fixture))
+	d, p := playingDrive(t, func() string { return videoJSON(media.URL+"/origin", media.URL+"/480") })
+	owner, err := d.active()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ResumeFileAtSpeed(owner.key, "f1", 1, 0.25, true); err != nil {
+		t.Fatal(err)
+	}
+	waitForTrackLoad(t, p)
+	if err := p.SetPaused(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "pause", func() bool { return p.State().Paused && !p.State().Seeking })
+	// A paused mpv need not send another time-pos after restart. Keep the
+	// cached pre-seek position so the sampler must use the accepted target.
+	p.mpv.SetEventHandler(nil)
+	log := owner.playLog()
+	if err := p.SeekTo(0.25); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Seek(0.25); err != nil {
+		t.Fatal(err)
+	}
+	p.onMpvEvent(mpv.Event{Name: mpv.EventPlaybackRestart})
+	waitFor(t, 3*time.Second, "paused seek saved without a resume or stop", func() bool {
+		plays := log.list()
+		return len(plays) == 1 && plays[0].Position == 0.5
+	})
+	if disk := openPlayLog(log.path, quiet()).list(); len(disk) != 1 || disk[0].Position != 0.5 {
+		t.Fatalf("provisional seek was not durable: %+v", disk)
+	}
+}
+
+func TestPausedSeekDebouncesAndCancels(t *testing.T) {
+	p := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
+	p.fileID = "first"
+	p.track = playTrack{fileID: "first", record: &playRecord{}, position: 80, valid: true, saved: 30}
+	p.state = PlayerState{Paused: true, Duration: 120, Position: 80}
+	var saved []float64
+	p.onPlayback = func(track playTrack) { saved = append(saved, track.position) }
+	p.seekSaveAt = time.Now().Add(time.Hour)
+	p.samplePlayback() // Even a jump over playSaveStep is intermediate.
+	p.track.position, p.state.Position = 25, 25.25
+	p.seekSaveAt = time.Now()
+	p.loadMu.Lock()
+	p.samplePlayback() // A native command is still using this play.
+	p.loadMu.Unlock()
+	if len(saved) != 0 {
+		t.Fatalf("saved before the final seek settled: %v", saved)
+	}
+	p.samplePlayback()
+	p.samplePlayback()
+	if !slices.Equal(saved, []float64{25.25}) {
+		t.Fatalf("expected exactly the final paused landing: %v", saved)
+	}
+	p.track.position = 22
+	p.seekSaveAt = time.Now()
+	_ = p.StopPlayback() // No running engine, but stop still owns the last save.
+	p.fileID = "next"
+	p.track = playTrack{fileID: "next", record: &playRecord{}, valid: true}
+	p.state = PlayerState{Paused: true, Duration: 120, Position: 4}
+	p.samplePlayback()
+	if !slices.Equal(saved, []float64{25.25, 22}) {
+		t.Fatalf("a deferred seek leaked into another play: %v", saved)
+	}
+}
+
 // keep-open parks mpv paused on the last frame, and pause is a global
 // property: the next file of a playlist used to load and sit there until the
 // user pressed play.

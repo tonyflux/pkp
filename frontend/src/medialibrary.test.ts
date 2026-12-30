@@ -81,6 +81,20 @@ describe("library identities", () => {
     expect(libraryQueue(work, alternate).map((e) => e.id)).toEqual(["e1v2", "e2", "e3"]);
   });
 
+  it("continues the newest replay when a fast clock orders episodes one tick apart", () => {
+    const [work] = groupLibrary([file("a", "Example.S01E01.mkv"), file("b", "Example.S01E02.mkv")], [
+      record("b", 60), record("a", 30, 100, "2026-10-22T08:00:00.000000001Z"),
+      record("b", 15, 100, "2026-10-22T08:00:00.000000002Z"),
+    ]);
+    expect(continueLibrary(work).history).toMatchObject({ fileId: "b", position: 15 });
+  });
+  it("keeps a replay ahead of an older episode even after a fast device set the clock", () => {
+    const [work] = groupLibrary([file("a", "Example.S01E01.mkv"), file("b", "Example.S01E02.mkv")], [
+      { ...record("a", 60, 100, "2026-10-22T10:00:00Z"), revision: "2026-10-22T10:00:00Z" },
+      { ...record("b", 15), revision: "2026-10-22T10:00:00.000000001Z" },
+    ]);
+    expect(continueLibrary(work).history).toMatchObject({ fileId: "b", position: 15, playedAt: "2026-10-22T08:00:00Z" });
+  });
   it("manual ids group unknown files without conflating explicit same-title works", () => {
     const files = [file("a", "home-a.mkv"), file("b", "home-b.mkv"), file("c", "home-c.mkv")];
     const works = groupLibrary(files, [], { a: manual, b: { ...manual, episode: 4 }, c: { ...manual, workId: "another-work" } });

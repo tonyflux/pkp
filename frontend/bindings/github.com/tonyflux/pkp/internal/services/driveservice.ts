@@ -1217,10 +1217,11 @@ export function ResumeFile(account: string, fileID: string, position: number): $
 }
 
 /**
- * ResumeFileAtSpeed opens a file at position and speed.
+ * ResumeFileAtSpeed keeps an unverified position (including zero) provisional
+ * until playback advances, the user seeks or the track ends.
  */
-export function ResumeFileAtSpeed(account: string, fileID: string, position: number, speed: number): $CancellablePromise<string> {
-    return $Call.ByID(2639090900, account, fileID, position, speed);
+export function ResumeFileAtSpeed(account: string, fileID: string, position: number, speed: number, fallback: boolean): $CancellablePromise<string> {
+    return $Call.ByID(2639090900, account, fileID, position, speed, fallback);
 }
 
 /**

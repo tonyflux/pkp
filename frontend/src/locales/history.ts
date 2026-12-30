@@ -40,11 +40,11 @@ export default {
     ja: "途中の動画の続きを見たり、視聴済みの動画をもう一度再生したりできます。",
     ko: "보던 동영상을 이어 보거나 시청한 영상을 다시 재생할 수 있습니다.",
   },
-  "仅清除本机的播放记录，不会删除云盘文件或云端记录。": {
-    tw: "僅清除本機的播放紀錄，不會刪除雲端硬碟檔案或雲端紀錄。",
-    en: "Clears playback history on this device only. Files and cloud playback history stay untouched.",
-    ja: "このデバイス上の再生履歴だけを消去します。ファイルやクラウドの履歴は削除しません。",
-    ko: "이 기기의 재생 기록만 지우며 클라우드 파일과 클라우드 기록은 삭제하지 않습니다.",
+  "开启自动同步后，清除也会同步到其他设备。不会删除云盘文件或 PikPak 播放记录。": {
+    tw: "開啟自動同步後，清除也會同步到其他裝置。不會刪除雲端檔案或 PikPak 播放紀錄。",
+    en: "When auto-sync is on, clearing history also applies to other devices. Drive files and PikPak playback history are not deleted.",
+    ja: "自動同期をオンにすると他の端末でも履歴が消去されます。ドライブのファイルや PikPak の再生履歴は削除しません。",
+    ko: "자동 동기화를 켜면 다른 기기에서도 기록이 지워집니다. 드라이브 파일과 PikPak 재생 기록은 삭제되지 않습니다.",
   },
   未看完: { tw: "未看完", en: "Unfinished", ja: "視聴途中", ko: "시청 중" },
   已看完: { tw: "已看完", en: "Finished", ja: "視聴済み", ko: "시청 완료" },
@@ -55,11 +55,11 @@ export default {
   "播放「{name}」": { tw: "播放「{name}」", en: 'Play "{name}"', ja: "「{name}」を再生", ko: "“{name}” 재생" },
   "上次播放 · {when}": { tw: "上次播放 · {when}", en: "Last played · {when}", ja: "前回の再生 · {when}", ko: "마지막 재생 · {when}" },
   "已播放 {time}": { tw: "已播放 {time}", en: "Watched {time}", ja: "{time} 視聴", ko: "{time} 시청" },
-  "仅移除本地记录，云端记录可能再次出现。": {
-    tw: "僅移除本機紀錄，雲端紀錄可能再次出現。",
-    en: "Remove the local record only. A cloud record may appear again.",
-    ja: "ローカルの記録のみを削除します。クラウドの記録は再び表示される場合があります。",
-    ko: "로컬 기록만 제거합니다. 클라우드 기록은 다시 나타날 수 있습니다.",
+  "移除 PKP 记录。PikPak 播放记录可能再次出现。": {
+    tw: "移除 PKP 紀錄。PikPak 播放紀錄可能再次出現。",
+    en: "Remove the PKP record. PikPak playback history may reappear.",
+    ja: "PKP の履歴を削除します。PikPak の再生履歴が再び表示される場合があります。",
+    ko: "PKP 기록을 제거합니다. PikPak 재생 기록은 다시 표시될 수 있습니다.",
   },
   还没有播放记录: { tw: "還沒有播放紀錄", en: "No playback history yet", ja: "再生履歴はまだありません", ko: "아직 재생 기록이 없습니다" },
   没有符合条件的播放记录: { tw: "沒有符合條件的播放紀錄", en: "No matching playback history", ja: "条件に合う再生履歴はありません", ko: "조건에 맞는 재생 기록이 없습니다" },
