@@ -6,7 +6,11 @@ This document describes current product behavior and does not imply that a publi
 
 ## Window loading and recovery
 
-If the main window times out, PKP reloads it once. If it still fails, follow the system prompt to quit and reopen PKP. During a reload, navigation from the tray or desktop edge notch waits for the main window. A separate viewer closes only after the main window confirms receipt. If the handoff times out, the viewer stays open so you can try “View in main window” again.
+PKP gives the main window a little extra time while it is still loading. If loading stalls or a resource fails to load, PKP reloads once. If the window still isn't ready, or the page cannot start, a native dialog lets you reload the page, restart PKP, view diagnostics or quit. Reloading preserves accounts and settings. Restarting follows the normal quit process for active tasks and does not replay the original open request.
+
+During a reload, pending external links, shortcuts and navigation from the tray or desktop edge notch wait until the relevant interface is ready. Shortcuts can still open a separate window without showing the workspace. A separate viewer closes only after the main window confirms receipt. If the handoff times out, the viewer stays open so you can try “View in main window” again.
+
+If the Windows main window goes blank, PKP first waits for WebView2 to recover. If the main window remains unresponsive, choose “Restart PKP” in the native recovery dialog. PKP saves one startup failure report per run and asks whether to send it on the next launch.
 
 ## Appearance
 

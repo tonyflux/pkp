@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- Wait for the main window to render, allow slow starts and resend missed acknowledgements. Keep pending external requests across reloads without reopening shortcuts twice. Offer native recovery if the Windows main window stops responding and cannot recover.
+- Reload, restart, view redacted diagnostics or quit from the recovery dialog. Multiple startup failures in one run leave a single startup report, with no immediate feedback prompt after recovery.
+
 - Choose Google, Apple or Facebook directly in PKP when signing in, adding an account or signing in again. Your browser opens the selected provider automatically, then PikPak asks you to confirm the device.
 - Cancelling, closing the main window or clearing local accounts stops pending QR and social sign-in. PKP asks you to close the previous tab before reopening or switching providers and skips polling if the browser fails to launch. Fixed lost sign-in results, stale accounts after rapid switches and skipped playback preferences.
 - Clearing local accounts from any window reloads the main window and closes detached players and viewers. Even if cleanup only partly succeeds, unlocking no longer resumes previously queued operations. Once password sign-in starts saving, wait for the result.
