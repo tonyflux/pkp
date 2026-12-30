@@ -4,6 +4,11 @@
 
 ## Unreleased
 
+- PKP sign-in now supports automatic sync of interface and player preferences and the latest 50 plays and positions. Existing users can opt in under Settings → Accounts. Clearing history also syncs without deleting official PikPak history. The player remembers manually selected audio and subtitle languages, including subtitles off.
+- Improve cross-account shortcut playback and resume pending syncs after unlock. New plays stay ahead of previously synced history even when device clocks differ. Old track menus can no longer change audio or subtitles after a file or quality switch.
+- Recheck playback progress when confirming a resume and update work cards after seeking while paused or collapsing the player. Normal quit attempts a final sync. Use **Sync now** to allow extra time to verify a backlog.
+- Prevent cleared plays returning, stale offline preferences overwriting newer choices, or native subtitles returning during quality switches. Protect App Lock and privacy choices if local settings are damaged.
+
 - Changing the local sync folder moves file monitoring to the new folder and releases the old empty staging area. Review unconfirmed changes in protected folders before unlinking.
 - Prevent pending resume requests from restoring cleared history and save the new position when closing immediately after restarting playback.
 - LAN sharing, new share links and whole-drive sync exclude the `/.pkp` credentials folder. Recognized local credential copies stay protected after changing the sync destination. Changing the identity endpoint requires fresh consent. Retry an unsaved sign-out choice in Accounts.
