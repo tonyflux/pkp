@@ -348,7 +348,9 @@ func (d *DriveService) Profile() (*drive.Profile, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.noteProfile(s, p)
+	if d.noteProfile(s, p) {
+		d.emitAccounts()
+	}
 	return p, nil
 }
 

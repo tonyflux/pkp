@@ -35,8 +35,8 @@ import (
 // EventMenuBarState carries MenuBarState to the panel whenever it changes.
 const EventMenuBarState = "menubar:state"
 
-// EventMenuBarOpen only wakes the main page. Destinations and file snapshots
-// stay behind the lock gate until that page asks for them.
+// EventMenuBarOpen carries the login epoch in case the hidden page missed
+// the close. Destinations and file snapshots stay behind the lock gate.
 const EventMenuBarOpen = "menubar:open"
 
 // EventMenuBarWithdraw dismisses only the prompt for the withdrawn delivery.
@@ -519,6 +519,7 @@ func (m *MenuBarService) MainPageLoading(page uint) {
 		return
 	}
 	m.page, m.mainReady, m.unsaved = page, false, ""
+	m.drive.CancelSignIn(uint64(page) << 32)
 	if len(m.pendingOpen) > 0 {
 		m.pendingOpen[0].ID = 0
 	}
@@ -543,7 +544,7 @@ func (m *MenuBarService) MainWindowReady(page uint) {
 	// Every new document subscribes before reporting its mount. A hidden
 	// shortcut launch stays dormant until the first explicit Open.
 	if wake {
-		m.main.EmitEvent(EventMenuBarOpen)
+		m.main.EmitEvent(EventMenuBarOpen, m.drive.currentSignInEpoch())
 	}
 	if m.lock != nil && m.lock.Locked() {
 		m.lock.shieldAll(true)
@@ -632,7 +633,7 @@ func (m *MenuBarService) applyWindows() {
 		}
 	}
 	if wake {
-		m.main.EmitEvent(EventMenuBarOpen)
+		m.main.EmitEvent(EventMenuBarOpen, m.drive.currentSignInEpoch())
 	}
 }
 
@@ -1010,6 +1011,7 @@ func (m *MenuBarService) closeMain() {
 	}
 	m.mu.Lock()
 	m.hidden.Store(true)
+	epoch := m.drive.invalidateSignIns()
 	m.focusMain = false
 	var withdrawn uint
 	if len(m.pendingOpen) != 0 {
@@ -1022,6 +1024,7 @@ func (m *MenuBarService) closeMain() {
 	}
 	m.pendingOpen = nil
 	m.mu.Unlock()
+	m.main.EmitEvent(EventSignInClosed, epoch)
 	m.withdraw(withdrawn)
 	m.syncWindows()
 	go m.quiet()

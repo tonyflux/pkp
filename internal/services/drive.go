@@ -108,6 +108,7 @@ type DriveOptions struct {
 // DriveStatus describes the account on screen: whether the UI can browse it,
 // has to ask for its password, or has no account to show at all.
 type DriveStatus struct {
+	SignInEpoch uint64 `json:"signInEpoch,omitempty"`
 	// AccountID is the account on screen (Account.ID), "" when this
 	// computer has none: the UI then shows the sign-in page.
 	AccountID  string `json:"accountId"`
@@ -295,6 +296,7 @@ type DriveService struct {
 	// own lock, taken after this one.
 	mu             sync.RWMutex
 	accounts       []*accountSession
+	accountsErr    error // set once during startup if the account list is incomplete
 	current        *accountSession
 	shortcutID     uint64 // high-water mark, including stops received before submission
 	shortcutCancel context.CancelCauseFunc
@@ -306,8 +308,12 @@ type DriveService struct {
 	accountsMu sync.Mutex
 	// signIn is the sign-in in flight, which CancelSignIn can call off.
 	signInMu       sync.Mutex
+	signInSeq      uint64 // main document and request number, including cancellations
+	signInEpoch    uint64 // invalidates undispatched requests across native window closes
+	claimedSeq     uint64 // cancellation can no longer win after the claim
 	signIn         *signInAttempt
 	signInCommitMu sync.Mutex
+	lastSignIn     signInReceipt // guarded by signInCommitMu
 	// ai owns AI subtitle sessions for the playing account and file.
 	ai *aiSubs
 	// organizing and removing hold the stop of each account's Cloud Drive Organization
@@ -514,6 +520,7 @@ func (d *DriveService) ServiceStartup(ctx context.Context, _ application.Service
 // Status describes the account on screen.
 func (d *DriveService) Status() DriveStatus {
 	status := DriveStatus{
+		SignInEpoch:       d.currentSignInEpoch(),
 		LicenseConfigured: d.licenseConfigured(),
 		ClientID:          d.profile().ClientID,
 		APIBaseURL:        d.apiBaseURL(),
@@ -564,7 +571,7 @@ func (d *DriveService) ServiceShutdown() error {
 	d.stopping.Store(true)
 	d.stopShortcuts(context.Canceled)
 	d.closeMCP()
-	d.CancelSignIn()
+	d.invalidateSignIns()
 	// LAN preparation shares the account queues; revoke readers and settle it
 	// before those queues are closed. Window hiding and App Lock do not call this.
 	if d.lan != nil {

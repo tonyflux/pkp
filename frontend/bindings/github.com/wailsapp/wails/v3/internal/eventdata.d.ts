@@ -21,14 +21,16 @@ declare module "@wailsio/runtime" {
             "drive:accounts": void;
             "drive:batch": services$0.FileBatchProgress;
             "drive:index": services$0.IndexProgress;
+            "drive:password-committing": number;
             "drive:remove": services$0.RemoveProgress;
+            "drive:signin-closed": number;
             "edgedock:state": services$0.EdgeDockState;
             "external:open": void;
             "inbox:changed": services$0.InboxChanged;
             "inbox:suggestions": services$0.InboxChanged;
             "language:state": services$0.LanguageState;
             "menu:command": string;
-            "menubar:open": void;
+            "menubar:open": number;
             "menubar:state": services$0.MenuBarState;
             "menubar:withdraw": number;
             "organize:progress": services$0.OrganizeProgress;

@@ -670,7 +670,17 @@ export interface AppLockState {
     "locked": boolean;
 
     /**
-     * Method is the way in: "system" or "password".
+     * Orders lock and unlock snapshots from independent RPCs and events.
+     */
+    "revision"?: number;
+
+    /**
+     * Changes only when this lock releases after a full or partial account reset.
+     */
+    "reset"?: number;
+
+    /**
+     * Method is "system", "password" or "unavailable" until settings recover.
      */
     "method": string;
 
@@ -1063,6 +1073,8 @@ export interface DownloadTask {
  * has to ask for its password, or has no account to show at all.
  */
 export interface DriveStatus {
+    "signInEpoch"?: number;
+
     /**
      * AccountID is the account on screen (Account.ID), "" when this
      * computer has none: the UI then shows the sign-in page.
@@ -2728,6 +2740,9 @@ export interface ProxyTestResult {
  * QRSignInRequest adds an account, or restores exactly Account when it is set.
  */
 export interface QRSignInRequest {
+    "seq": number;
+    "epoch": number;
+    "provider"?: string;
     "account": string;
     "label": string;
     "keepCurrent"?: boolean;
@@ -2738,12 +2753,11 @@ export interface QRSignInRequest {
  */
 export interface QRSignInState {
     "id": string;
-    "url": string;
+    "url"?: string;
     "expiresAt": string;
     "interval": number;
     "state": string;
     "message": string;
-    "result": SignInResult | null;
 }
 
 /**
@@ -3139,6 +3153,8 @@ export interface ShortcutTarget {
  * sign in again.
  */
 export interface SignInRequest {
+    "seq": number;
+    "epoch": number;
     "login": string;
 
     /**
@@ -3192,6 +3208,10 @@ export interface SignInResult {
      * "other".
      */
     "failure": string;
+
+    /**
+     * Message can also report a vault warning after a successful sign-in.
+     */
     "message": string;
 
     /**

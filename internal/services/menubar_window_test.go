@@ -18,6 +18,7 @@ type menuWindowRecorder struct {
 	calls                          []string
 	wakes                          int
 	withdrawn                      []uint
+	closedEpoch, wakeEpoch         uint64
 	minimised, fullscreen, focused bool
 }
 
@@ -40,11 +41,15 @@ func (w *menuWindowRecorder) Show() application.Window { w.calls = append(w.call
 func (w *menuWindowRecorder) Hide() application.Window { w.calls = append(w.calls, "hide"); return w }
 func (w *menuWindowRecorder) Focus()                   { w.calls = append(w.calls, "focus") }
 func (w *menuWindowRecorder) EmitEvent(name string, args ...any) bool {
-	if name == EventMenuBarOpen && len(args) == 0 {
+	if name == EventMenuBarOpen {
 		w.wakes++
+		w.wakeEpoch = args[0].(uint64)
 	}
 	if name == EventMenuBarWithdraw {
 		w.withdrawn = append(w.withdrawn, args[0].(uint))
+	}
+	if name == EventSignInClosed {
+		w.closedEpoch = args[0].(uint64)
 	}
 	return false
 }

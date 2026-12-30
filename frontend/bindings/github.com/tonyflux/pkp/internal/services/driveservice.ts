@@ -344,13 +344,6 @@ export function CancelDownload(account: string, id: string): $CancellablePromise
 }
 
 /**
- * CancelQRSignIn is scoped: a disappearing old view cannot cancel its successor.
- */
-export function CancelQRSignIn(id: string): $CancellablePromise<void> {
-    return $Call.ByID(1905451470, id);
-}
-
-/**
  * CancelShares stops share links; their URLs stop working at once.
  */
 export function CancelShares(shareIDs: string[] | null): $CancellablePromise<void> {
@@ -366,12 +359,11 @@ export function CancelShortcutExport(id: number): $CancellablePromise<void> {
 }
 
 /**
- * CancelSignIn calls off the sign-in in flight: the form was closed. A
- * sign-in the server accepts after this is not kept, so a late answer never
- * changes the account on screen.
+ * CancelSignIn also fences a request which has not reached Go yet. A claimed
+ * password request owns the form until its original receipt arrives.
  */
-export function CancelSignIn(): $CancellablePromise<void> {
-    return $Call.ByID(49212537);
+export function CancelSignIn(seq: number): $CancellablePromise<string> {
+    return $Call.ByID(49212537, seq);
 }
 
 /**
@@ -564,6 +556,14 @@ export function FindFolders(account: string, path: string): $CancellablePromise<
 }
 
 /**
+ * FinishQRSignIn consumes an approved grant once. claimSignIn arbitrates
+ * cancellation vs persistence; after the claim the caller awaits this receipt.
+ */
+export function FinishQRSignIn(id: string): $CancellablePromise<$models.SignInResult> {
+    return $Call.ByID(653450287, id);
+}
+
+/**
  * FolderCovers reads the covers of folderIDs from account's index. Before
  * the index has completed a walk it refuses (errIndexNotReady): a cover
  * from part of the drive would show folders as emptier than they are.
@@ -688,9 +688,7 @@ export function LocalPlayHistory(account: string): $CancellablePromise<$models.R
 }
 
 /**
- * LocalSettings reads this computer's settings. A missing file, or one that
- * cannot be read, reads as the defaults; a setting the file does not name
- * keeps its default.
+ * LocalSettings uses defaults for a new installation, not a failed read.
  */
 export function LocalSettings(): $CancellablePromise<$models.LocalSettings> {
     return $Call.ByID(3178658213);
@@ -764,6 +762,14 @@ export function MoveFiles(fileIDs: string[] | null, parentID: string): $Cancella
  */
 export function OpenDownload(account: string, id: string): $CancellablePromise<void> {
     return $Call.ByID(305855013, account, id);
+}
+
+/**
+ * OpenQRSignIn only opens the validated page issued for this active grant.
+ * It returns "opened", "failed" or "unknown" when dispatch was not confirmed.
+ */
+export function OpenQRSignIn(id: string): $CancellablePromise<string> {
+    return $Call.ByID(1772314232, id);
 }
 
 /**
@@ -876,8 +882,8 @@ export function PlaybackPosition(account: string, fileID: string): $CancellableP
 }
 
 /**
- * PollQRSignIn advances at most one exchange. A per-session lock and server-side
- * next-poll deadline prevent overlapping UI calls from consuming extra grants.
+ * PollQRSignIn can authorize a grant, but only the still-visible form can
+ * request its commit. A late poll therefore cannot switch accounts.
  */
 export function PollQRSignIn(id: string): $CancellablePromise<$models.QRSignInState> {
     return $Call.ByID(3551492889, id);
@@ -998,6 +1004,14 @@ export function RecentUnread(account: string): $CancellablePromise<$models.Recen
 }
 
 /**
+ * RecoverSignIn resolves an ambiguous transport failure under the same lock
+ * as persistence. A delayed call which has not committed cannot do so later.
+ */
+export function RecoverSignIn(seq: number): $CancellablePromise<$models.SignInResult> {
+    return $Call.ByID(787762681, seq);
+}
+
+/**
  * RegenerateAccessToken replaces the token of a personal-token session with a
  * new one; everything still using the old token stops working. A zero
  * lifetime keeps the old token's.
@@ -1028,8 +1042,8 @@ export function RememberShortcut(path: string, approval: string): $CancellablePr
  * drive, its files and its shares are untouched. Finished downloads stay.
  * When it was on screen, the most recently used account that is still
  * signed in takes its place, or failing that any other; with none left
- * there is no account on screen. If its session cannot be cleared, nothing
- * is removed.
+ * there is no account on screen. Keep a retryable record until local cleanup
+ * and the account-list write have both succeeded.
  */
 export function RemoveAccount(id: string): $CancellablePromise<$models.DriveStatus> {
     return $Call.ByID(3913223412, id);

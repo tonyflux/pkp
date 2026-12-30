@@ -90,7 +90,11 @@ type AppLockState struct {
 	Delay int `json:"delay"`
 	// Locked: the lock screen is up and calls wait for the owner.
 	Locked bool `json:"locked"`
-	// Method is the way in: "system" or "password".
+	// Orders lock and unlock snapshots from independent RPCs and events.
+	Revision int `json:"revision,omitempty"`
+	// Changes only when this lock releases after a full or partial account reset.
+	Reset uint64 `json:"reset,omitempty"`
+	// Method is "system", "password" or "unavailable" until settings recover.
 	Method string `json:"method"`
 	// HasPassword: a PKP standalone password is set on this computer.
 	HasPassword bool `json:"hasPassword"`
@@ -155,6 +159,8 @@ type AppLockService struct {
 	freeIDs   map[uint32]bool
 	freeNames map[string]bool
 
+	// Normal unlocking must not release queued calls halfway through a reset.
+	unlockMu sync.Mutex
 	// pwMu takes one standalone password guess at a time, so the count holds.
 	pwMu sync.Mutex
 
@@ -163,13 +169,15 @@ type AppLockService struct {
 	authing  bool
 	playback string
 	// open is closed while unlocked; a held call waits on it.
-	open chan struct{}
-	held int
+	open      chan struct{}
+	held      int
+	reset     uint64 // advanced before the first destructive action
+	lockReset uint64 // the account generation this lock originally covered
 	// leave locks after the user has been away; leaveGen voids a timer
 	// that fired as it was being stopped.
 	leave    *time.Timer
 	leaveGen int
-	// lockGen voids a playback report of an earlier lock.
+	// Advances on both transitions, including when a second window unlocks.
 	lockGen int
 }
 
@@ -282,12 +290,20 @@ func (l *AppLockService) State() AppLockState {
 		ScreenshotProtectionAvailable: runtime.GOOS == "darwin" || runtime.GOOS == "windows",
 		AttemptsLeft:                  s.AppLockThrottle.attemptsLeft(),
 	}
+	if s.readErr != nil {
+		state.Method, state.ProveWith = "unavailable", ""
+		state.Available, state.Unavailable = false, s.readErr.Error()
+	}
 	if s.AppLockThrottle.cooling(lockClock()) > 0 {
 		state.CooldownUntil = s.AppLockThrottle.Until
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	state.Locked = l.locked
+	state.Locked, state.Revision = l.locked, l.lockGen
+	state.Reset = l.reset
+	if l.locked {
+		state.Reset = l.lockReset
+	}
 	state.Authenticating = l.authing
 	state.Playback = l.playback
 	return state
@@ -383,6 +399,9 @@ func (l *AppLockService) SetPassword(ctx context.Context, current, next string) 
 		return l.settled(AppLockResult{Result: "invalid", Message: problem}), nil
 	}
 	s := l.drive.LocalSettings()
+	if s.readErr != nil {
+		return AppLockResult{}, s.readErr
+	}
 	if s.AppLockPassword {
 		if r := l.checkPassword(current); !r.ok() {
 			return l.settled(r), nil
@@ -430,14 +449,7 @@ func (l *AppLockService) RemovePassword(current string) (AppLockResult, error) {
 	if r := l.checkPassword(current); !r.ok() {
 		return l.settled(r), nil
 	}
-	if err := l.secrets.Delete(); err != nil {
-		l.log.Warn("applock: password not removed", "error", err)
-		return AppLockResult{}, i18n.New("无法移除独立密码，系统没有删除这条记录")
-	}
-	if err := l.drive.updateSettings(func(s *LocalSettings) {
-		s.AppLockPassword = false
-		s.AppLockThrottle = LockThrottle{}
-	}); err != nil {
+	if err := l.clearPassword(false); err != nil {
 		return AppLockResult{}, err
 	}
 	l.publish()
@@ -473,32 +485,42 @@ func (l *AppLockService) Lock() error {
 // lock screen away; the calls held meanwhile go through. A cancelled or
 // refused dialog leaves PKP locked. Under separate password the system is not asked.
 func (l *AppLockService) Unlock(ctx context.Context) AppLockResult {
-	if !l.Locked() {
-		return l.settled(AppLockResult{Result: "ok"})
-	}
-	if l.drive.LocalSettings().AppLockMethod == lockMethodPassword {
-		return l.settled(AppLockResult{Result: "unavailable", Message: i18n.T("本机的 PKP 仅支持使用独立密码解锁")})
-	}
-	r := l.ask(ctx, unlockReason())
-	if r.ok() {
-		l.unlock()
-	}
-	return l.settled(r)
+	return l.unlock(ctx, nil)
 }
 
 // UnlockWithPassword takes the lock screen away once password is the separate password:
 // the way in under separate password, the backup under system verification. Wrong guesses count
 // towards a cooldown.
 func (l *AppLockService) UnlockWithPassword(password string) AppLockResult {
+	return l.unlock(context.Background(), &password)
+}
+
+// A proof belongs to one lock only. Do not queue a second proof behind a
+// reset or another window's authentication.
+func (l *AppLockService) unlock(ctx context.Context, password *string) AppLockResult {
+	if !l.unlockMu.TryLock() {
+		return l.settled(AppLockResult{Result: "busy"})
+	}
+	defer l.unlockMu.Unlock()
 	if !l.Locked() {
 		return l.settled(AppLockResult{Result: "ok"})
 	}
-	if !l.drive.LocalSettings().AppLockPassword {
-		return l.settled(AppLockResult{Result: "unavailable", Message: i18n.T("本机的 PKP 未设置独立密码")})
+	s := l.drive.LocalSettings()
+	var r AppLockResult
+	switch {
+	case s.readErr != nil:
+		r = AppLockResult{Result: "unavailable", Message: s.readErr.Error()}
+	case password != nil && !s.AppLockPassword:
+		r = AppLockResult{Result: "unavailable", Message: i18n.T("本机的 PKP 未设置独立密码")}
+	case password != nil:
+		r = l.checkPassword(*password)
+	case s.AppLockMethod == lockMethodPassword:
+		r = AppLockResult{Result: "unavailable", Message: i18n.T("本机的 PKP 仅支持使用独立密码解锁")}
+	default:
+		r = l.ask(ctx, unlockReason())
 	}
-	r := l.checkPassword(password)
 	if r.ok() {
-		l.unlock()
+		l.releaseLock()
 	}
 	return l.settled(r)
 }
@@ -510,9 +532,25 @@ func (l *AppLockService) UnlockWithPassword(password string) AppLockResult {
 // downloaded, are untouched. Only while locked, and PKP stays locked when an
 // account could not be signed out.
 func (l *AppLockService) ForgetAndSignOut() error {
+	if !l.unlockMu.TryLock() {
+		return errAppLocked
+	}
+	defer l.unlockMu.Unlock()
 	if !l.Locked() {
 		return i18n.New("只有锁定时才能这样做")
 	}
+	if l.drive.accountsErr != nil {
+		return l.drive.accountsErr
+	}
+	if err := l.drive.LocalSettings().readErr; err != nil {
+		return err
+	}
+	// Partial failure must invalidate the same queued work as success. Keep
+	// the old generation visible to pages until the owner actually unlocks.
+	l.mu.Lock()
+	l.reset++
+	l.mu.Unlock()
+	l.drive.forgetSignIns()
 	// The video belongs to an account about to go.
 	if l.player != nil {
 		if l.player.poppedOut() {
@@ -532,19 +570,43 @@ func (l *AppLockService) ForgetAndSignOut() error {
 		l.log.Warn("applock: accounts not signed out", "error", errors.Join(failed...))
 		return i18n.Errorf("有 %d 个账号未能退出登录，PKP 保持锁定", len(failed))
 	}
-	if err := l.secrets.Delete(); err != nil {
-		l.log.Warn("applock: password not cleared", "error", err)
-		return i18n.New("无法清除独立密码，系统没有删除这条记录")
-	}
-	if err := l.drive.updateSettings(func(s *LocalSettings) {
-		s.AppLock = false
-		s.AppLockMethod = lockMethodSystem
-		s.AppLockPassword = false
-		s.AppLockThrottle = LockThrottle{}
-	}); err != nil {
+	if err := l.drive.checkClearedAccounts(); err != nil {
 		return err
 	}
-	l.unlock()
+	if err := l.clearPassword(true); err != nil {
+		return err
+	}
+	l.releaseLock()
+	return nil
+}
+
+// Never delete the only verifier while the persisted settings still require it.
+func (l *AppLockService) clearPassword(reset bool) error {
+	d := l.drive
+	d.settingsMu.Lock()
+	defer d.settingsMu.Unlock()
+	before := d.readSettings()
+	if before.readErr != nil {
+		return before.readErr
+	}
+	next := before
+	next.AppLockPassword = false
+	next.AppLockThrottle = LockThrottle{}
+	if reset {
+		if err := d.deleteLoginPassword(before.SignInAccount); err != nil {
+			return err
+		}
+		next.SignInAccount = ""
+		next.AppLock = false
+		next.AppLockMethod = lockMethodSystem
+	}
+	if err := d.writeSettings(next); err != nil {
+		return err
+	}
+	if err := l.secrets.Delete(); err != nil {
+		l.log.Warn("applock: password not cleared", "error", err)
+		return errors.Join(i18n.New("无法清除独立密码，系统没有删除这条记录"), d.writeSettings(before))
+	}
 	return nil
 }
 
@@ -588,7 +650,11 @@ func (l *AppLockService) checkPassword(password string) AppLockResult {
 	l.pwMu.Lock()
 	defer l.pwMu.Unlock()
 	now := lockClock()
-	t := l.drive.LocalSettings().AppLockThrottle
+	s := l.drive.LocalSettings()
+	if s.readErr != nil {
+		return AppLockResult{Result: "unavailable", Message: s.readErr.Error()}
+	}
+	t := s.AppLockThrottle
 	if left := t.cooling(now); left > 0 {
 		return AppLockResult{Result: "cooldown", Message: cooldownMessage(left)}
 	}
@@ -694,6 +760,7 @@ func (l *AppLockService) lock() {
 		return
 	}
 	l.locked = true
+	l.lockReset = l.reset
 	l.playback = ""
 	l.open = make(chan struct{})
 	l.lockGen++
@@ -706,13 +773,14 @@ func (l *AppLockService) lock() {
 	go l.quiet(gen)
 }
 
-func (l *AppLockService) unlock() {
+func (l *AppLockService) releaseLock() {
 	l.mu.Lock()
 	if !l.locked {
 		l.mu.Unlock()
 		return
 	}
 	l.locked = false
+	l.lockGen++
 	l.playback = ""
 	close(l.open)
 	l.mu.Unlock()
@@ -874,7 +942,14 @@ const (
 func LockGate(l *AppLockService) application.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != runtimePath || !l.Locked() {
+			if r.URL.Path != runtimePath {
+				next.ServeHTTP(w, r)
+				return
+			}
+			l.mu.Lock()
+			locked, reset := l.locked, l.lockReset
+			l.mu.Unlock()
+			if !locked {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -890,7 +965,7 @@ func LockGate(l *AppLockService) application.Middleware {
 					return
 				}
 			}
-			if !l.wait(r.Context()) {
+			if !l.wait(r.Context(), reset) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnprocessableEntity)
 				_ = json.NewEncoder(w).Encode(application.CallError{Kind: application.RuntimeError, Message: errAppLocked.Error()})
@@ -917,11 +992,15 @@ func (l *AppLockService) free(body []byte) bool {
 	return l.freeIDs[call.Args.MethodID]
 }
 
-// wait holds a call until PKP is unlocked; false when the request went away
-// first, or too many are waiting already.
-func (l *AppLockService) wait(ctx context.Context) bool {
+// A normal unlock resumes calls. A reset must never replay the old pages'
+// requests (including passwords) against the newly empty account list.
+func (l *AppLockService) wait(ctx context.Context, reset uint64) bool {
 	for {
 		l.mu.Lock()
+		if reset != l.reset {
+			l.mu.Unlock()
+			return false
+		}
 		if !l.locked {
 			l.mu.Unlock()
 			return true

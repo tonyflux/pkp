@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/tonyflux/pkp/internal/drive"
 	"github.com/tonyflux/pkp/internal/foldersync"
@@ -280,7 +281,7 @@ func TestSigningBackInAsAnotherAccountIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := svc.SignIn(SignInRequest{Login: "main@example.com", Password: "pw-main", Account: work})
+	res, err := svc.SignIn(SignInRequest{Seq: nextSignIn(svc), Login: "main@example.com", Password: "pw-main", Account: work})
 	if err != nil || res.Failure != "mismatch" {
 		t.Fatalf("signing the work account back in as the main one: %+v %v, want a mismatch", res, err)
 	}
@@ -342,17 +343,21 @@ func TestCancelledSignInIsNotKept(t *testing.T) {
 	api.hold, api.signIn = make(chan struct{}), make(chan string, 1)
 	hold, arrived := api.hold, api.signIn
 	api.mu.Unlock()
+	seq := nextSignIn(svc)
 	done := make(chan SignInResult, 1)
 	go func() {
-		res, err := svc.SignIn(SignInRequest{Login: "late@example.com", Password: "pw-late", SignInOptions: SignInOptions{Remember: true}})
+		res, err := svc.SignIn(SignInRequest{Seq: seq, Login: "late@example.com", Password: "pw-late", SignInOptions: SignInOptions{Remember: true}})
 		if err != nil {
 			t.Errorf("sign in: %v", err)
 		}
 		done <- res
 	}()
 	<-arrived
-	svc.CancelSignIn()
+	cancelled := svc.CancelSignIn(seq)
 	close(hold)
+	if cancelled != "cancelled" || svc.CancelSignIn(seq) != "ended" {
+		t.Fatal("cancellation did not distinguish a live request from a finished one")
+	}
 	if res := <-done; res.Failure != "cancelled" {
 		t.Fatalf("result = %+v, want cancelled", res)
 	}
@@ -367,6 +372,34 @@ func TestCancelledSignInIsNotKept(t *testing.T) {
 	}
 }
 
+func TestSignInClaimOwnsPasswordReceipt(t *testing.T) {
+	api := newAccountsAPI(t)
+	api.add("owner@example.com", "pw", "owner")
+	d := startAccounts(t, t.TempDir(), api, &memoryVault{})
+	entered, release := make(chan struct{}), make(chan struct{})
+	d.SetOnSignIn(func() { close(entered); <-release })
+	result := make(chan SignInResult, 1)
+	go func() {
+		res, _ := d.SignIn(SignInRequest{Seq: 1, Login: "owner@example.com", Password: "pw"})
+		result <- res
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("sign-in did not commit")
+	}
+	cancel := d.CancelSignIn(1)
+	close(release)
+	res := <-result
+	if cancel != "committing" || res.Failure != "" || !res.Status.Configured {
+		t.Fatal("claimed credential write incorrectly cancelled")
+	}
+	if receipt := d.RecoverSignIn(1); receipt.Failure != "" || receipt.Account.ID != res.Account.ID || receipt.Existed {
+		t.Fatal("lost password receipt did not resolve to the original account")
+	}
+}
+
 // The form says why a sign-in failed without the server's own words: a
 // wrong password and an unreachable server are different failures.
 func TestSignInFailuresAreNamed(t *testing.T) {
@@ -374,7 +407,7 @@ func TestSignInFailuresAreNamed(t *testing.T) {
 	api.add("main@example.com", "pw-main", "user-main")
 	svc := startAccounts(t, t.TempDir(), api, &memoryVault{})
 
-	res, err := svc.SignIn(SignInRequest{Login: "main@example.com", Password: "wrong"})
+	res, err := svc.SignIn(SignInRequest{Seq: nextSignIn(svc), Login: "main@example.com", Password: "wrong"})
 	if err != nil || res.Failure != "credentials" || strings.Contains(res.Message, "wrong password") {
 		t.Errorf("wrong password: %+v %v, want a credentials failure in the form's own words", res, err)
 	}
@@ -383,7 +416,7 @@ func TestSignInFailuresAreNamed(t *testing.T) {
 	}
 
 	api.Close()
-	res, err = svc.SignIn(SignInRequest{Login: "main@example.com", Password: "pw-main"})
+	res, err = svc.SignIn(SignInRequest{Seq: nextSignIn(svc), Login: "main@example.com", Password: "pw-main"})
 	if err != nil || res.Failure != "network" {
 		t.Errorf("server unreachable: %+v %v, want a network failure", res, err)
 	}
@@ -456,6 +489,9 @@ func TestSyncAdmissionTracksCredentialWithdrawal(t *testing.T) {
 	release()
 	if err = <-done; !errors.Is(err, failure) || svc.byKey(id) != s {
 		t.Fatalf("failed credential withdrawal did not retain the account: %v", err)
+	}
+	if tok, err := tokens.Current(); err != nil || !tok.Usable() {
+		t.Fatal("failed withdrawal discarded live credentials")
 	}
 	if _, err = svc.SyncPreview("retained", c); err != nil {
 		t.Fatalf("failed withdrawal left admission closed: %v", err)

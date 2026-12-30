@@ -56,7 +56,7 @@ func TestShortcutBatchStopDuringLookup(t *testing.T) {
 				}
 			case "lock-unlock":
 				lock.lock()
-				lock.unlock()
+				lock.releaseLock()
 			case "shutdown":
 				if err := d.ServiceShutdown(); err != nil {
 					t.Fatal(err)

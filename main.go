@@ -47,6 +47,8 @@ func init() {
 	application.RegisterEvent[services.DownloadTask](services.EventDownloadState)
 	application.RegisterEvent[[]foldersync.Pair](services.EventSyncState)
 	application.RegisterEvent[application.Void](services.EventAccounts)
+	application.RegisterEvent[uint64](services.EventSignInClosed)
+	application.RegisterEvent[uint64](services.EventPasswordCommitting)
 	application.RegisterEvent[services.OrganizeProgress](services.EventOrganizeProgress)
 	application.RegisterEvent[services.RemoveProgress](services.EventRemoveProgress)
 	application.RegisterEvent[services.FileBatchProgress](services.EventFileBatchProgress)
@@ -63,7 +65,7 @@ func init() {
 	application.RegisterEvent[uint](services.EventPlayerWindowClosed)
 	// The menu bar panel's state, the desktop edge dock's state, and the main window brought back from them.
 	application.RegisterEvent[services.MenuBarState](services.EventMenuBarState)
-	application.RegisterEvent[application.Void](services.EventMenuBarOpen)
+	application.RegisterEvent[uint64](services.EventMenuBarOpen)
 	application.RegisterEvent[uint](services.EventMenuBarWithdraw)
 	application.RegisterEvent[services.EdgeDockState](services.EventEdgeDockState)
 	// App Lock: locked, unlocked, switched on or off.

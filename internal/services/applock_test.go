@@ -120,6 +120,103 @@ func TestAppLockTurnsOnOnlyAfterTheOwnerIsConfirmed(t *testing.T) {
 	}
 }
 
+func TestAppLockUnreadableSettingsStayLocked(t *testing.T) {
+	sys := lockSystem(t)
+	dir := t.TempDir()
+	d := startSignInService(t, dir, newSignInServer(t), &memoryVault{})
+	id := signIn(t, d, SignInRequest{Login: "owner@example.com", Password: "secret"}).Account.ID
+	store := &memLockStore{}
+	l := lockService(d, store)
+	if r, err := l.SetPassword(t.Context(), "", "owner"); err != nil || !r.ok() {
+		t.Fatalf("set password: %v %v", r, err)
+	}
+	if err := d.updateSettings(func(s *LocalSettings) { s.AppLock, s.AppLockMethod = true, lockMethodPassword }); err != nil {
+		t.Fatal(err)
+	}
+	path := d.settingsPath()
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, broken := range []string{"{", "null", `{"appLock":null}`, `{"appLock":true,"appLockMethod":"broken"}`} {
+		if err := os.WriteFile(path, []byte(broken), 0600); err != nil {
+			t.Fatal(err)
+		}
+		l = lockService(d, store)
+		if state := l.State(); !state.Locked || state.Method != "unavailable" || state.Unavailable == "" || state.Available {
+			t.Fatalf("bad settings allowed authentication: %+v", state)
+		}
+		if l.Unlock(t.Context()).ok() || l.UnlockWithPassword("owner").ok() || l.ForgetAndSignOut() == nil || !l.Locked() || d.byKey(id) == nil {
+			t.Fatal("unreadable settings allowed unlock or deletion")
+		}
+		if err := d.SetKeepPlayingOnSwitch(true); err == nil {
+			t.Fatal("saved defaults over damaged settings")
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != broken {
+			t.Fatal("settings changed during recovery")
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if l = lockService(d, store); !l.Locked() || l.Unlock(t.Context()).ok() {
+		t.Fatal("read error treated like a new install")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, good, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if l.Unlock(t.Context()).ok() || sys.asked.Load() != 0 || !l.UnlockWithPassword("owner").ok() {
+		t.Fatal("repair did not restore password-only authentication")
+	}
+}
+
+func TestAppLockSettingsErrorPreservesBoundSecrets(t *testing.T) {
+	v := &memoryVault{passwords: map[string]string{aiKeyAccount: "model", proxyPasswordAccount: "proxy"}}
+	d, _ := newModelService(t, v)
+	if err := os.WriteFile(d.settingsPath(), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SetAIKey("replacement"); err == nil {
+		t.Fatal("overwrote a key without knowing its endpoint")
+	}
+	if _, err := d.ForgetProxyPassword(); err == nil {
+		t.Fatal("deleted a password with unreadable settings")
+	}
+	if v.passwords[aiKeyAccount] != "model" || v.passwords[proxyPasswordAccount] != "proxy" {
+		t.Fatal("read failure mutated stored credentials")
+	}
+}
+
+func TestAppLockOneProofPerLock(t *testing.T) {
+	lockSystem(t)
+	l := lockService(lockDrive(t, t.TempDir()), &memLockStore{})
+	started, resume := make(chan struct{}), make(chan struct{})
+	lockAuthenticate = func(unsafe.Pointer, string) applock.Outcome {
+		close(started)
+		<-resume
+		return applock.Outcome{Result: applock.Verified}
+	}
+	l.lock()
+	first := l.State()
+	done := make(chan AppLockResult, 1)
+	go func() { done <- l.Unlock(t.Context()) }()
+	<-started
+	second := l.UnlockWithPassword("second window")
+	close(resume)
+	result := <-done
+	l.lock()
+	if second.Result != "busy" || !second.State.Locked || !result.ok() || result.State.Locked ||
+		first.Revision >= result.State.Revision || result.State.Revision >= l.State().Revision {
+		t.Fatal("stale unlock can outlive its lock")
+	}
+}
+
 func TestAppLockStaysLockedUntilTheSystemSaysYes(t *testing.T) {
 	sys := lockSystem(t)
 	drive := lockDrive(t, t.TempDir())
@@ -222,7 +319,7 @@ func TestAppLockLocksAfterLeavingUnlessBackInTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := NewAppLockService(drive, nil, nil)
-	l.unlock()
+	l.releaseLock()
 
 	l.left()
 	l.returned()
@@ -241,7 +338,7 @@ func TestAppLockLocksAfterLeavingUnlessBackInTime(t *testing.T) {
 	}
 
 	// With the setting off, leaving does nothing.
-	l.unlock()
+	l.releaseLock()
 	if err := drive.updateSettings(func(s *LocalSettings) { s.AppLock = false }); err != nil {
 		t.Fatal(err)
 	}
@@ -561,6 +658,179 @@ func TestAppLockBackupPasswordStandsInForAMissingSystem(t *testing.T) {
 	}
 	if _, err := l.RemovePassword("open sesame"); err == nil {
 		t.Fatal("removed the backup while it is the only way in")
+	}
+}
+
+type blockedLockStore struct{ *memLockStore }
+
+func (blockedLockStore) Delete() error { return os.ErrPermission }
+
+func TestForgetAndSignOutKeepsPasswordOnFailure(t *testing.T) {
+	lockSystem(t)
+	d := lockDrive(t, t.TempDir())
+	store := &memLockStore{}
+	l := lockService(d, store)
+	ctx := context.Background()
+	const password = "open sesame"
+	if r, err := l.SetPassword(ctx, "", password); err != nil || !r.ok() {
+		t.Fatalf("set password: %+v, %v", r, err)
+	}
+	if err := d.updateSettings(func(s *LocalSettings) { s.AppLock, s.AppLockMethod = true, lockMethodPassword }); err != nil {
+		t.Fatal(err)
+	}
+	blocked := d.settingsPath() + ".tmp"
+	for _, failure := range []string{"settings", "secret"} {
+		l.lock()
+		if failure == "settings" {
+			if err := os.Mkdir(blocked, 0700); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			l.secrets = blockedLockStore{store}
+		}
+		if err := l.ForgetAndSignOut(); err == nil || !l.Locked() {
+			t.Fatalf("%s failure released the lock", failure)
+		}
+		if failure == "settings" {
+			if err := os.Remove(blocked); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if s := d.LocalSettings(); !s.AppLock || !s.AppLockPassword || s.AppLockMethod != lockMethodPassword || !l.UnlockWithPassword(password).ok() {
+			t.Fatalf("%s failure lost the password unlock path", failure)
+		}
+	}
+	l.secrets = store
+	l.lock()
+	if err := l.ForgetAndSignOut(); err != nil || l.Locked() || store.verifier != "" {
+		t.Fatalf("retry failed: %v", err)
+	}
+}
+
+func TestForgetAndSignOutRetriesAccountCleanup(t *testing.T) {
+	lockSystem(t)
+	for _, failure := range []string{"vault", "accounts", "records"} {
+		t.Run(failure, func(t *testing.T) {
+			api := newAccountsAPI(t)
+			const login = "owner@example.com"
+			api.add(login, "pw", "owner")
+			vault := &mcpImportFailVault{}
+			dir := t.TempDir()
+			d := startAccounts(t, dir, api, vault)
+			id := signIn(t, d, SignInRequest{Login: login, Password: "pw", SignInOptions: SignInOptions{Remember: true, AutoSignIn: true}}).Account.ID
+			store := &memLockStore{verifier: "retained"}
+			l := lockService(d, store)
+			if err := d.updateSettings(func(s *LocalSettings) { s.AppLock = true }); err != nil {
+				t.Fatal(err)
+			}
+			l.lock()
+			blocked := d.accountsPath() + ".tmp"
+			if failure == "records" {
+				blocked = d.mediaLibraryPath(id)
+			}
+			if failure == "vault" {
+				vault.failDelete = true
+			} else if err := os.MkdirAll(filepath.Join(blocked, "busy"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.ForgetAndSignOut(); err == nil || !l.Locked() || !d.LocalSettings().AppLock || store.verifier == "" || d.byKey(id) == nil {
+				t.Fatalf("cleanup failure lost lock or retry state: %v", err)
+			}
+			if failure != "vault" && (d.Status().Configured || !d.Status().NeedsPassword) {
+				t.Fatal("removed credentials still advertised as usable")
+			}
+			vault.failDelete = false
+			if err := os.RemoveAll(blocked); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.ForgetAndSignOut(); err != nil || l.Locked() || len(d.Accounts()) != 0 {
+				t.Fatalf("retry failed: %v", err)
+			}
+			if _, err := vault.Password(login); err != ErrNoSavedPassword || len(startAccounts(t, dir, api, vault).Accounts()) != 0 {
+				t.Fatal("password or account survived restart")
+			}
+		})
+	}
+}
+
+func TestForgetAndSignOutRefusesUnknownAccounts(t *testing.T) {
+	lockSystem(t)
+	dir, srv, vault := t.TempDir(), newSignInServer(t), &memoryVault{}
+	d := startSignInService(t, dir, srv, vault)
+	id := signIn(t, d, SignInRequest{Login: "owner@example.com", Password: "pw", SignInOptions: SignInOptions{Remember: true}}).Account.ID
+	if err := d.updateSettings(func(s *LocalSettings) { s.AppLock = true }); err != nil {
+		t.Fatal(err)
+	}
+	path := d.accountsPath()
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, broken := range []string{"{", `{"version":1}`, `{"version":1,"accounts":[{"key":"one"},{"key":"one"}]}`} {
+		if err := os.WriteFile(path, []byte(broken), 0600); err != nil {
+			t.Fatal(err)
+		}
+		restored := startSignInService(t, dir, srv, vault)
+		l := lockService(restored, &memLockStore{})
+		if err := l.ForgetAndSignOut(); err == nil || !l.Locked() || !restored.LocalSettings().AppLock {
+			t.Fatal("unreadable list treated as a successful reset")
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != broken {
+			t.Fatal("damaged list was overwritten")
+		}
+	}
+	if err := os.WriteFile(path, good, 0600); err != nil {
+		t.Fatal(err)
+	}
+	restored := startSignInService(t, dir, srv, vault)
+	if !restored.SavedSignIn(id).HasPassword || !restored.Status().Configured {
+		t.Fatal("failed reset destroyed recoverable credentials")
+	}
+	if err := lockService(restored, &memLockStore{}).ForgetAndSignOut(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestForgetAndSignOutMissingListDoesNotExposeOrphanedSession(t *testing.T) {
+	lockSystem(t)
+	d := lockDrive(t, t.TempDir())
+	if err := d.updateSettings(func(s *LocalSettings) { s.AppLock = true }); err != nil {
+		t.Fatal(err)
+	}
+	path := d.credentialsPath("orphan")
+	if err := os.WriteFile(path, []byte("unlisted"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	l := lockService(d, &memLockStore{})
+	if l.ForgetAndSignOut() == nil || !l.Locked() || !d.LocalSettings().AppLock {
+		t.Fatal("reset released lock with an unlisted session")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "unlisted" {
+		t.Fatal("unowned session was silently deleted")
+	}
+}
+
+func TestForgetAndSignOutLegacyPasswordWithoutSession(t *testing.T) {
+	lockSystem(t)
+	const login = "old@example.com"
+	vault := &mcpImportFailVault{failDelete: true}
+	if err := vault.SetPassword(login, "old"); err != nil {
+		t.Fatal(err)
+	}
+	d := startSignInService(t, t.TempDir(), newSignInServer(t), vault)
+	if err := d.updateSettings(func(s *LocalSettings) { s.SignInAccount, s.AppLock = login, true }); err != nil {
+		t.Fatal(err)
+	}
+	l := lockService(d, &memLockStore{})
+	if err := l.ForgetAndSignOut(); err == nil || !l.Locked() || d.LocalSettings().SignInAccount != login {
+		t.Fatal("unlisted legacy login was forgotten before its password")
+	}
+	vault.failDelete = false
+	if err := l.ForgetAndSignOut(); err != nil || l.Locked() || d.SavedSignIn("").HasPassword || d.LocalSettings().SignInAccount != "" {
+		t.Fatalf("legacy cleanup retry: %v", err)
+	}
+	if _, err := vault.Password(login); err != ErrNoSavedPassword {
+		t.Fatal("legacy password survived reset")
 	}
 }
 

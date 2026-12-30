@@ -50,7 +50,7 @@ func seedSession(t *testing.T, svc *DriveService, account string) *accountSessio
 	key := drive.DeviceIDFor(account)
 	s := svc.byKey(key)
 	if s == nil {
-		s = &accountSession{key: key, rec: accountRecord{Key: key, Login: account, DeviceID: key}}
+		s = &accountSession{key: key, rec: accountRecord{Key: key, Login: account, DeviceID: key, PasswordCleared: true}}
 		svc.mu.Lock()
 		svc.accounts = append(svc.accounts, s)
 		svc.mu.Unlock()
