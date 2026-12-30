@@ -181,6 +181,10 @@ func (d *DriveService) finishSignIn(trial *drive.TokenManager, tok drive.Token, 
 	if !d.claimSignIn(attempt) {
 		return failed("cancelled", ""), nil
 	}
+	// Sign-in also changes credentials and remembered password choices.
+	if d.LocalSettings().settingsUnreadable {
+		return SignInResult{}, errSettingsRead
+	}
 	if seedQR {
 		if err := trial.Seed(tok); err != nil {
 			return SignInResult{}, err

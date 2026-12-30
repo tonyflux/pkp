@@ -48,6 +48,20 @@ describe("unavailable system authentication", () => {
     expect(actions.forget).not.toHaveBeenCalled();
   });
 
+  it("offers a settings retry, not a data reset, until the original password policy is readable", async () => {
+    const host = await screen();
+    appLock.state = { ...base, settingsUnreadable: true, unavailable: "Repair settings.json" };
+    await nextTick();
+    expect(host.textContent).toContain("Repair settings.json");
+    expect(host.textContent).not.toContain("清除");
+    expect(host.querySelector(".ways")).toBeNull();
+    actions.unlock.mockResolvedValue({ result: "unavailable", state: { ...base, method: "password", hasPassword: true } });
+    button(host, "重试").click();
+    await vi.waitFor(() => expect(host.querySelector('input[type="password"]')).not.toBeNull());
+    expect(appLock.state?.locked).toBe(true);
+    expect(actions.forget).not.toHaveBeenCalled();
+  });
+
   it("explains the destructive recovery before confirmation", async () => {
     const host = await screen();
     button(host, "无法使用系统验证？").click();

@@ -80,6 +80,113 @@ func fakeClock(t *testing.T) *time.Time {
 	return &now
 }
 
+func TestAppLockUnreadableSettingsRequireRepair(t *testing.T) {
+	sys := lockSystem(t)
+	d := lockDrive(t, t.TempDir())
+	put := func(raw string) {
+		t.Helper()
+		if err := os.WriteFile(d.settingsPath(), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const password = "private password"
+	verifier, err := newLockVerifier(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &memLockStore{verifier: verifier}
+	for _, broken := range []string{`{"appLock":true,`, `null`, `{"appLock":null}`, `{"appLock":true,"appLockMethod":null}`, `{"appLock":true,"parallelUploads":"bad"}`} {
+		put(broken)
+		lock := lockService(d, store)
+		if state := lock.State(); !state.SettingsUnreadable || !state.Enabled || !state.Locked || state.Available || !strings.Contains(state.Unavailable, "settings.json") {
+			t.Fatalf("unsafe startup for %q: %+v", broken, state)
+		}
+		if r := lock.Unlock(t.Context()); r.ok() || !r.State.Locked || r.Message == "" {
+			t.Fatalf("system opened an unknown policy: %+v", r)
+		}
+		if r := lock.UnlockWithPassword(password); r.ok() || !r.State.Locked {
+			t.Fatalf("password bypassed unknown policy: %+v", r)
+		}
+		if err := lock.ForgetAndSignOut(); err == nil || store.verifier != verifier || !lock.Locked() {
+			t.Fatal("lost verifier or opened gate during failed reset", err)
+		}
+	}
+	lock := lockService(d, store)
+	put(`{"appLock":true,"appLockMethod":"password","appLockPassword":true}`)
+	if r := lock.Unlock(t.Context()); r.ok() || r.State.SettingsUnreadable || r.State.Method != lockMethodPassword || !r.State.HasPassword || sys.asked.Load() != 0 {
+		t.Fatalf("repaired password policy offered a system bypass: %+v", r)
+	}
+	if err := os.Remove(d.settingsPath()); err != nil {
+		t.Fatal(err)
+	}
+	if r := lock.Unlock(t.Context()); r.ok() || !r.State.Locked || sys.asked.Load() != 0 {
+		t.Fatalf("lost settings downgraded the password challenge: %+v", r)
+	}
+	put(`{"appLock":true,"appLockMethod":"password","appLockPassword":true}`)
+	if r := lock.UnlockWithPassword(password); !r.ok() || r.State.Locked {
+		t.Fatalf("repaired password could not open the gate: %+v", r)
+	}
+	put(`{`)
+	lock.lockIfEnabled()
+	if !lock.Locked() {
+		t.Fatal("failed read skipped automatic lock")
+	}
+	put(`{"appLock":false}`)
+	sys.available.Store(false)
+	if r := lock.Unlock(t.Context()); !r.ok() || r.State.Locked || sys.asked.Load() != 0 {
+		t.Fatalf("configuration-only gate did not recover: %+v", r)
+	}
+}
+
+func TestAppLockPasswordChangesRequireWritableSettings(t *testing.T) {
+	lockSystem(t)
+	d := lockDrive(t, t.TempDir())
+	store := &memLockStore{}
+	lock := lockService(d, store)
+	if r, err := lock.SetPassword(t.Context(), "", "original"); err != nil || !r.ok() {
+		t.Fatal(r, err)
+	}
+	original := store.verifier
+	if err := os.Mkdir(d.settingsPath()+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, damaged := range []bool{false, true} {
+		if damaged {
+			if err := os.Remove(d.settingsPath() + ".tmp"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(d.settingsPath(), []byte(`{"appLock":`), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := lock.SetPassword(t.Context(), "original", "changed"); err == nil || store.verifier != original {
+			t.Fatal("credential changed before settings were writable", err)
+		}
+		if _, err := lock.RemovePassword("original"); err == nil || store.verifier != original {
+			t.Fatal("credential removed before settings were writable", err)
+		}
+	}
+}
+
+func TestAppLockUnreadableResetPreservesAccounts(t *testing.T) {
+	lockSystem(t)
+	_, d, id, _ := recoveryDevice(t)
+	for _, raw := range []string{`null`, `{"appLock":true,"nativePending":[]}`, `{"appLock":true}`} {
+		if raw == `{"appLock":true}` {
+			if err := os.Mkdir(d.settingsPath()+".tmp", 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(d.settingsPath(), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		lock := lockService(d, &memLockStore{})
+		if err := lock.ForgetAndSignOut(); err == nil || d.byKey(id) == nil || !lock.Locked() {
+			t.Fatal("destructive sign-out preceded settings preflight", err)
+		}
+	}
+}
+
 func TestAppLockTurnsOnOnlyAfterTheOwnerIsConfirmed(t *testing.T) {
 	sys := lockSystem(t)
 	config := t.TempDir()

@@ -186,6 +186,34 @@ func TestModelKeyStaysInTheKeychain(t *testing.T) {
 	}
 }
 
+func TestModelUnreadableSettingsPreserveKeyAndProbeResult(t *testing.T) {
+	vault := &memoryVault{}
+	svc, _ := newModelService(t, vault)
+	configureModel(t, svc, "https://model.example.test/v1")
+	for _, data := range []string{`{"appLock":true,`, `null`, `{"parallelUploads":"bad"}`} {
+		if err := os.WriteFile(svc.settingsPath(), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"other", ""} {
+			if _, err := svc.SetAIKey(key); err == nil {
+				t.Fatal("changed key with unreadable settings")
+			}
+		}
+		if _, err := svc.SetAIConnection("anthropic", "", "different"); err == nil {
+			t.Fatal("changed endpoint with unreadable settings")
+		}
+		if got := svc.rememberAICapability("service", func(c *AICapability) { c.Tools = ai.CapNo }); got.Tools != ai.CapNo {
+			t.Fatal("lost probe result", got)
+		}
+		if key, err := vault.Password(aiKeyAccount); err != nil || key != modelKey {
+			t.Fatal("replaced or deleted bound credential", err)
+		}
+		if got, err := os.ReadFile(svc.settingsPath()); err != nil || string(got) != data {
+			t.Fatal("model operation overwrote unreadable settings", err)
+		}
+	}
+}
+
 // A key is bound to the provider and base URL it was entered for: changing
 // either deletes it; changing the model, or the OpenAI address while
 // Anthropic is chosen, keeps it.

@@ -51,10 +51,11 @@ const passwordError = computed(() => {
 });
 
 const lead = computed(() =>
-  passwordShown.value ? t("输入 PKP 独立密码以解锁并恢复原界面。") : t("完成身份验证以解锁并恢复原界面。"),
+  state.value?.settingsUnreadable ? state.value.unavailable :
+    passwordShown.value ? t("输入 PKP 独立密码以解锁并恢复原界面。") : t("完成身份验证以解锁并恢复原界面。"),
 );
 const hint = computed(() => {
-  if (passwordShown.value) return "";
+  if (passwordShown.value || state.value?.settingsUnreadable) return "";
   if (asking.value) return t("请在系统弹出的窗口中完成验证");
   if (appLock.note) return appLock.note;
   if (!systemReady.value) return state.value?.hasPassword
@@ -130,6 +131,9 @@ const forgetting = ref(false);
 const forgetWorking = ref(false);
 const forgetError = ref("");
 const forgetCancel = ref<HTMLButtonElement | null>(null);
+watch(() => state.value?.settingsUnreadable, unreadable => {
+  if (unreadable) forgetting.value = false;
+});
 
 async function openForget() {
   forgetError.value = "";
@@ -216,11 +220,11 @@ onBeforeUnmount(() => clearInterval(tick));
       </form>
       <button v-else ref="button" type="button" class="unlock" :disabled="asking || !systemSelected" @click="unlock">
         <Icon name="shield" :size="19" />
-        {{ t("解锁 PKP") }}
+        {{ state?.settingsUnreadable ? t("重试") : t("解锁 PKP") }}
         <Icon class="arrow" name="arrowRight" :size="17" />
       </button>
 
-      <div class="ways">
+      <div v-if="!state?.settingsUnreadable" class="ways">
         <button v-if="!passwordShown && state?.hasPassword" type="button" class="link" @click="switchWay(true)">{{ t("改用独立密码") }}</button>
         <button v-if="passwordShown && systemReady" type="button" class="link" @click="switchWay(false)">{{ t("改用系统验证") }}</button>
         <button v-if="passwordShown" type="button" class="link" @click="openForget">{{ t("忘记密码？") }}</button>
@@ -237,7 +241,7 @@ onBeforeUnmount(() => clearInterval(tick));
 
     <!-- Inside the lock screen, not teleported: under the lock everything
          else in the window is hidden. -->
-    <div v-if="forgetting" class="forget-scrim" @click.self="closeForget" @keydown.esc.prevent="closeForget">
+    <div v-if="forgetting && !state?.settingsUnreadable" class="forget-scrim" @click.self="closeForget" @keydown.esc.prevent="closeForget">
       <div class="forget" role="alertdialog" aria-modal="true" aria-labelledby="forget-title" aria-describedby="forget-text">
         <span class="forget-symbol" aria-hidden="true"><Icon name="key" :size="22" /></span>
         <h2 id="forget-title">{{ passwordShown ? t("独立密码无法找回") : t("无法使用系统验证？") }}</h2>

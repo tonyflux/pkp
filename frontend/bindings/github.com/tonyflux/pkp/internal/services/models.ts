@@ -700,6 +700,7 @@ export interface AppLockState {
      */
     "available": boolean;
     "unavailable": string;
+    "settingsUnreadable"?: boolean;
 
     /**
      * ScreenshotProtectionAvailable is false where the compositor cannot

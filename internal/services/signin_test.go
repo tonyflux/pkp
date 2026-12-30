@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -118,6 +119,31 @@ func signIn(t *testing.T, svc *DriveService, req SignInRequest) SignInResult {
 		t.Fatalf("sign in %s refused: %s %s", req.Login, res.Failure, res.Message)
 	}
 	return res
+}
+
+func TestUnreadableSettingsKeepAccountCredentials(t *testing.T) {
+	vault := &memoryVault{}
+	d := startSignInService(t, t.TempDir(), newSignInServer(t), vault)
+	const login = "user@example.com"
+	id := signIn(t, d, SignInRequest{Login: login, Password: "hunter2", SignInOptions: SignInOptions{Remember: true}}).Account.ID
+	if err := os.WriteFile(d.settingsPath(), []byte(`{"appLock":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SignIn(SignInRequest{Login: login, Password: "hunter2", Account: id}); !errors.Is(err, errSettingsRead) {
+		t.Fatal(err)
+	}
+	if _, err := d.RemoveAccount(id); !errors.Is(err, errSettingsRead) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(d.settingsPath(), []byte(`{"nativePending":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RemoveAccount(id); !errors.Is(err, errRoamingJournal) {
+		t.Fatal(err)
+	}
+	if password, err := vault.Password(login); err != nil || password != "hunter2" || !d.Status().Configured {
+		t.Fatal("account credentials changed on failed preflight", err)
+	}
 }
 
 // Both choices start ticked. Remember Account Password keeps the account's password in

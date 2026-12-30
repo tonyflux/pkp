@@ -6,6 +6,7 @@ func init() {
 	add(map[string]Msg{
 		// settings.go, applock.go
 		"本机同步记录损坏，已暂停同步。请修复 settings.json 中的 nativePending 后重试。": {Hant: "本機同步記錄損毀，已暫停同步。請修復 settings.json 中的 nativePending 後重試。", En: "Sync paused because the local sync log is damaged. Repair nativePending in settings.json and try again.", Ja: "ローカルの同期記録が破損したため、同期を一時停止しました。settings.json の nativePending を修復してから再試行してください。", Ko: "이 기기의 동기화 기록이 손상되어 동기화를 일시 중지했습니다. settings.json의 nativePending을 복구한 후 다시 시도하세요."},
+		"无法读取应用锁设置。请修复 settings.json 或恢复访问权限，然后重试。":              {Hant: "無法讀取應用鎖設定。請修復 settings.json 或恢復存取權限，然後重試。", En: "Can't read App Lock settings. Repair settings.json or restore access, then try again.", Ja: "アプリロック設定を読み取れません。settings.json を修復するかアクセス権を復元してから再試行してください。", Ko: "앱 잠금 설정을 읽을 수 없습니다. settings.json을 복구하거나 접근 권한을 복원한 후 다시 시도하세요."},
 		// accounts.go, signin.go
 		"本机未保存此账号":                         {Hant: "本機未儲存此帳號", En: "This account isn't on this computer", Ja: "このコンピュータにこのアカウントはありません", Ko: "이 컴퓨터에 해당 계정이 없습니다"},
 		"请填写账号备注":                          {Hant: "請填寫帳號備註", En: "Enter a local nickname for the account", Ja: "アカウントのローカルメモを入力してください", Ko: "계정 로컬 메모를 입력하세요"},
