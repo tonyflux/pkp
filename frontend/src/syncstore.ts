@@ -1,9 +1,9 @@
-import { computed, reactive, watch } from "vue";
+import { computed, markRaw, reactive, ref, shallowRef, watch } from "vue";
 import { Dialogs, Events } from "@wailsio/runtime";
 import { DriveService } from "../bindings/github.com/tonyflux/pkp/internal/services";
-import type { Activity, Change, Config, Issue, Node as SyncNode, Pair, Preview, Progress } from "../bindings/github.com/tonyflux/pkp/internal/foldersync/models";
+import type { Activity, Change, Config, Issue, Node as SyncNode, Overview, PairStatus, Preview, Progress } from "../bindings/github.com/tonyflux/pkp/internal/foldersync/models";
 import { N_, t } from "./i18n";
-import { closeRelocate, openCloudFolder, openSyncFolderPicker, relocate, run, syncDraft as syncDraftGuard } from "./store";
+import { appLocked, closeRelocate, openCloudFolder, openSyncFolderPicker, relocate, run, syncDraft as syncDraftGuard, ui } from "./store";
 
 export type SyncMode = "bidirectional" | "backup" | "download";
 export type SyncConfig = Omit<Config, "deletes"> & { deletes: Record<string, boolean> };
@@ -13,12 +13,15 @@ export type SyncActivity = Activity;
 export type SyncProgress = Progress;
 export type SyncChange = Change;
 export type SyncPreview = Omit<Preview, "changes"> & { changes: Change[] };
-export type SyncPair = Omit<Pair, "issues" | "activities" | "deletes" | "deletePlan"> & {
+export type SyncPair = Omit<PairStatus, "deletes"> & { deletes: Record<string, boolean | undefined> };
+interface Details {
+  account: string;
+  id: string;
+  version: number;
   issues: Issue[];
   activities: Activity[];
-  deletes: Record<string, boolean | undefined>;
   deletePlan: SyncPreview | null;
-};
+}
 const service = DriveService;
 export const syncModes: { value: SyncMode; title: string; note: string }[] = [
   { value: "bidirectional", title: N_("双向同步"), note: N_("两个方向更新") },
@@ -33,7 +36,7 @@ export function syncStateName(pair: SyncPair): string {
   if (pair.state === "idle" && !pair.lastSuccess) return t("等待首次核对");
   return t(stateWords[pair.state] ?? N_("状态待确认"));
 }
-export function syncNeedsAttention(pair: SyncPair): boolean { return !!pair.issues?.length || ["disk", "auth", "permission", "delete-guard", "repair", "failed", "unknown"].includes(pair.state); }
+export function syncNeedsAttention(pair: SyncPair): boolean { return pair.issueCount > 0 || ["disk", "auth", "permission", "delete-guard", "repair", "failed", "unknown"].includes(pair.state); }
 export function syncActionName(action: string): string {
   const words: Record<string, string> = { upload: N_("上传"), download: N_("下载"), mkdir: N_("保留目录结构"), rename: N_("重命名"), trash: N_("移到回收站"), keep: N_("保留"), conflict: N_("保留两者"), skip: N_("跳过"), blocked: N_("阻断项"), done: N_("已完成"), complete: N_("已完成"), failed: N_("失败"), unknown: N_("状态待确认"), success: N_("已完成") };
   return words[action] ? t(words[action]) : action;
@@ -45,36 +48,87 @@ export function syncDirectionName(direction: string): string {
   return direction;
 }
 export const sync = reactive({ pairs: [] as SyncPair[], loading: false, error: "", query: "", scope: "current" as "current" | "all", selected: "", tab: "activity" as "activity" | "issues" | "settings", detail: false, draftOpen: false, busy: {} as Record<string, boolean> });
-export const syncAttention = computed(() => new Set(sync.pairs.filter(syncNeedsAttention).map((p) => p.id)).size);
+export const syncAttention = computed(() => sync.pairs.filter(syncNeedsAttention).length);
 export const syncDraft = reactive({ config: null as SyncConfig | null, view: "form" as "form" | "preview", preview: null as SyncPreview | null, scanning: false, starting: false, closing: false, picking: false, error: "", localError: "", acknowledged: false, changed: false });
-export const syncDialog = reactive({ kind: "" as "" | "conflict" | "deletes" | "remove", pairID: "", issue: null as SyncIssue | null, preview: null as SyncPreview | null, acknowledged: false, working: false, error: "" });
+export const syncDialog = reactive({ kind: "" as "" | "conflict" | "deletes" | "remove", pairID: "", account: "", issue: null as SyncIssue | null, preview: null as SyncPreview | null, acknowledged: false, working: false, error: "" });
+watch(() => syncDialog.kind, (kind) => {
+  if (!kind) { syncDialog.preview = null; syncDialog.issue = null; }
+}, { flush: "sync" });
 watch(() => [sync.draftOpen, syncDraft.starting || syncDraft.closing || syncDialog.working] as const, ([open, busy]) => {
   syncDraftGuard.pending = open;
   syncDraftGuard.busy = busy;
   syncDraftGuard.discard = cancelSyncInteraction;
 }, { immediate: true, flush: "sync" });
 let loadGeneration = 0;
-let stateGeneration = 0;
+let revision = 0;
 let draftGeneration = 0;
 let previewRequest = "";
 let listening = false;
 function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
-function setPairs(pairs: Pair[] | null) {
-  sync.pairs = (pairs ?? []).map((p) => ({ ...p, issues: p.issues ?? [], activities: p.activities ?? [], deletes: p.deletes ?? {}, progress: p.progress ?? { path: "", direction: "", done: 0, total: 0, completed: 0, files: 0 }, deletePlan: p.deletePlan ? { ...p.deletePlan, changes: p.deletePlan.changes ?? [] } : null }));
-  if (sync.selected && !sync.pairs.some((p) => p.id === sync.selected)) { sync.selected = ""; sync.detail = false; }
-  if (syncDialog.kind && !sync.pairs.some((p) => p.id === syncDialog.pairID) && !syncDialog.working) syncDialog.kind = "";
+function setPairs(state: Overview) {
+  if (state.revision <= revision) return;
+  revision = state.revision;
+  sync.pairs = markRaw((state.pairs ?? []).map(p => ({ ...p, deletes: p.deletes ?? {} })));
+  if (sync.selected && !sync.pairs.some(p => p.id === sync.selected)) { sync.selected = ""; sync.detail = false; }
+  if (syncDialog.kind && !dialogPair.value && !syncDialog.working) syncDialog.kind = "";
 }
+
+// Only the open pane (or its confirmation sheet) owns a detailed snapshot.
+// A byte-progress event supersedes the overview, not a pending detail read.
+export const dialogPair = computed(() => sync.pairs.find(p => p.id === syncDialog.pairID && p.account === syncDialog.account));
+const target = computed(() => {
+  if (syncDialog.kind) return dialogPair.value;
+  if (ui.route === "sync") return sync.pairs.find(p => p.id === sync.selected);
+});
+const details = shallowRef<Details>();
+const retryDetails = ref(0);
+export function syncDetails(pair: SyncPair) {
+  const d = details.value;
+  return d && d.account === pair.account && d.id === pair.id && d.version === pair.detailsVersion ? d : undefined;
+}
+
+// Keep the old list mounted during a same-pair refresh so WebKit cannot
+// clamp scrollTop. Only a current snapshot may supply actionable evidence.
+export function syncActivities(pair: SyncPair) {
+  const d = details.value;
+  return d && d.account === pair.account && d.id === pair.id ? d.activities : undefined;
+}
+
 export async function loadSync(): Promise<void> {
-  const generation = ++loadGeneration, version = stateGeneration;
+  const generation = ++loadGeneration;
   sync.loading = true;
-  try { const pairs = await service.SyncPairs(); if (generation === loadGeneration && version === stateGeneration) { setPairs(pairs); sync.error = ""; } }
-  catch (error) { if (generation === loadGeneration) sync.error = errorText(error); }
+  try {
+    const state = await service.SyncOverview();
+    setPairs(state);
+    if (generation !== loadGeneration) return;
+    if (sync.error) retryDetails.value++;
+    sync.error = "";
+  } catch (error) { if (generation === loadGeneration) sync.error = errorText(error); }
   finally { if (generation === loadGeneration) sync.loading = false; }
 }
 export function watchSync(): void {
   if (listening) return;
   listening = true;
-  Events.On("sync:state", (event) => { stateGeneration++; setPairs(event.data); });
+  Events.On("sync:state", ({ data }) => setPairs(data));
+  watch([() => target.value?.account, () => target.value?.id, () => target.value?.detailsVersion, appLocked, retryDetails], async (_, __, onCleanup) => {
+    const pair = target.value;
+    if (!pair || !(pair.activityCount || pair.issueCount || pair.hasDeletePlan)) { details.value = undefined; return; }
+    if (syncDetails(pair)) return;
+    if (details.value && (details.value.account !== pair.account || details.value.id !== pair.id)) details.value = undefined;
+    if (appLocked.value) return;
+    let stale = false;
+    onCleanup(() => { stale = true; });
+    try {
+      const result = await service.SyncDetails(pair.account, pair.id);
+      if (stale) return;
+      // A commit can precede its notification; never attach its evidence to
+      // the previous configuration, even if the relationship ID is reused.
+      if (!result || result.version !== pair.detailsVersion) { await loadSync(); return; }
+      details.value = { account: pair.account, id: pair.id, version: result.version,
+        activities: result.activities ?? [], issues: result.issues ?? [],
+        deletePlan: result.deletePlan ? { ...result.deletePlan, changes: result.deletePlan.changes ?? [] } : null };
+    } catch (error) { if (!stale) sync.error = errorText(error); }
+  }, { immediate: true });
   void loadSync();
 }
 export function openSyncCreate(account: string): void {
@@ -199,15 +253,18 @@ export async function syncPairAction(pair: SyncPair, action: "pause" | "resume" 
 }
 export function openSyncDialog(kind: "conflict" | "deletes" | "remove", pair: SyncPair, issue?: SyncIssue): void {
   if (syncDialog.working || sync.draftOpen || syncDraftGuard.busy) return;
-  syncDialog.pairID = pair.id; syncDialog.issue = issue ? { ...issue } : null; syncDialog.preview = pair.deletePlan ? { ...pair.deletePlan, changes: [...pair.deletePlan.changes] } : null;
+  syncDialog.pairID = pair.id; syncDialog.account = pair.account;
+  syncDialog.issue = issue ?? null;
+  syncDialog.preview = kind === "deletes" ? syncDetails(pair)?.deletePlan ?? null : null;
   syncDialog.acknowledged = false; syncDialog.error = ""; syncDialog.kind = kind;
 }
 export async function confirmSyncDialog(): Promise<void> {
-  const pair = sync.pairs.find((p) => p.id === syncDialog.pairID);
-  if (!pair || syncDialog.working) return;
+  const pair = dialogPair.value;
+  if (!pair || !syncDialog.kind || syncDialog.working) return;
   const kind = syncDialog.kind, preview = syncDialog.preview, issue = syncDialog.issue;
-  if (kind === "deletes" && (!syncDialog.acknowledged || !preview || pair.deletePlan?.id !== preview.id)) { syncDialog.error = t("删除计划已变化，请关闭后重新审阅。"); return; }
-  if (kind === "conflict" && (!issue?.keepName || !pair.issues.some((i) => i.id === issue.id && i.keepName === issue.keepName))) { syncDialog.error = t("冲突计划已变化，请关闭后重新审阅。"); return; }
+  const latest = syncDetails(pair);
+  if (kind === "deletes" && (!syncDialog.acknowledged || !preview || latest?.deletePlan?.id !== preview.id)) { syncDialog.error = t("删除计划已变化，请关闭后重新审阅。"); return; }
+  if (kind === "conflict" && (!issue?.keepName || !latest?.issues.some((i) => i.id === issue.id && i.keepName === issue.keepName))) { syncDialog.error = t("冲突计划已变化，请关闭后重新审阅。"); return; }
   syncDialog.working = true; syncDialog.error = "";
   try {
     if (kind === "remove") await service.SyncRemove(pair.id);
@@ -216,5 +273,8 @@ export async function confirmSyncDialog(): Promise<void> {
     else return;
     syncDialog.kind = ""; await loadSync();
   } catch (error) { syncDialog.error = errorText(error); }
-  finally { syncDialog.working = false; }
+  finally {
+    syncDialog.working = false;
+    if (!dialogPair.value) syncDialog.kind = "";
+  }
 }

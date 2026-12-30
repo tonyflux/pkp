@@ -1143,6 +1143,7 @@ func (m *Manager) commit(ctx context.Context, r *runtimePair, b Backend, o *oper
 		}
 	}
 	r.record.Pair.Progress.Completed++
+	m.detailsChangedLocked(r)
 	err := m.saveBaselineLocked(r)
 	m.mu.Unlock()
 	if err == nil {

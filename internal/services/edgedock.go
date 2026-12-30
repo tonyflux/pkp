@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,7 +17,9 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"github.com/tonyflux/pkp/internal/drive"
 	"github.com/tonyflux/pkp/internal/edgedock"
+	"github.com/tonyflux/pkp/internal/transferstats"
 )
 
 // EventEdgeDockState carries EdgeDockState to the desktop edge dock window and main page.
@@ -71,6 +72,13 @@ type EdgeDockPosition struct {
 	YRatio float64 `json:"yRatio"`
 }
 
+// EdgeTransfers combines this account's manual transfers and active cloud tasks.
+type EdgeTransfers struct {
+	ActiveCount int     `json:"activeCount"`
+	FailedCount int     `json:"failedCount"`
+	Percent     float64 `json:"percent"`
+}
+
 // EdgeDockState is the live snapshot rendered by the desktop edge floating dock.
 type EdgeDockState struct {
 	Enabled         bool           `json:"enabled"`
@@ -81,9 +89,7 @@ type EdgeDockState struct {
 	Locked          bool           `json:"locked"`
 	Account         string         `json:"account"`
 	Quota           *QuotaInfo     `json:"quota"`
-	Uploads         []UploadTask   `json:"uploads"`
-	Downloads       []DownloadTask `json:"downloads"`
-	CloudTasks      []TaskSummary  `json:"cloudTasks"`
+	Transfers       EdgeTransfers  `json:"transfers"`
 	Playing         bool           `json:"playing"`
 	PlayPosition    float64        `json:"playPosition"`
 	PlayDuration    float64        `json:"playDuration"`
@@ -106,17 +112,17 @@ type EdgeDockService struct {
 	configDir string
 	log       *slog.Logger
 
-	app   *application.App
-	win   edgeDockWindow
-	ready atomic.Bool
+	app      *application.App
+	dispatch func(func())
+	win      edgeDockWindow
+	ready    atomic.Bool
 
-	dirty          chan struct{}
-	shown          atomic.Bool
-	refreshing     atomic.Bool
-	refreshPending atomic.Bool
-	publishMu      sync.Mutex
+	dirty     chan struct{}
+	shown     atomic.Bool
+	publishMu sync.Mutex
 
 	mu              sync.Mutex
+	createWindow    func() edgeDockWindow
 	pref            EdgeDockPref
 	width           int
 	height          int
@@ -127,12 +133,12 @@ type EdgeDockService struct {
 	dragAnchorH     int
 	dragScreenW     int
 	dragWorkH       int
+	refreshing      bool
+	refreshPending  bool
+	telemetryOwner  string
 	quota           *QuotaInfo
-	quotaAccount    string
-	cloudTasks      []TaskSummary
-	cloudAccount    string
+	cloud           transferstats.Progress
 	pendingArrivals int
-	arrivalsAccount string
 	aiUsed          int
 	aiLimit         int
 	sent            []byte
@@ -148,6 +154,7 @@ func NewEdgeDockService(drive *DriveService, player *PlayerService, menu *MenuBa
 		menu:      menu,
 		lock:      lock,
 		configDir: configDir,
+		dispatch:  application.InvokeAsync,
 		log:       slog.Default(),
 		dirty:     make(chan struct{}, 1),
 		pref:      pref,
@@ -271,16 +278,79 @@ func (e *EdgeDockService) savePrefLocked() {
 	}
 }
 
-// Attach creates the non-activating transparent desktop right-edge window and hooks lifecycle events.
+// Attach watches for the first enabled account before creating the desktop dock.
 //
 //wails:ignore
 func (e *EdgeDockService) Attach(app *application.App) {
 	e.app = app
+	if e.menu != nil {
+		e.menu.edge = e
+	}
+	started := sync.OnceFunc(func() {
+		// Sessions have been restored and GTK has activated by now.
+		e.mu.Lock()
+		e.createWindow = e.newWindow
+		e.mu.Unlock()
+		e.syncVisibility()
+	})
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { started() })
+
+	if runtime.GOOS == "darwin" {
+		app.Event.OnApplicationEvent(events.Mac.ApplicationDidChangeScreenParameters, func(*application.ApplicationEvent) {
+			e.syncVisibility()
+		})
+	}
+
+	for _, name := range []string{
+		EventUploadState,
+		EventDownloadState,
+		EventSyncState,
+		EventPlayerState,
+		EventPlayerProgress,
+		EventIndexProgress,
+	} {
+		app.Event.On(name, func(*application.CustomEvent) {
+			if e.shown.Load() && (e.lock == nil || !e.lock.Locked()) {
+				e.mark()
+			}
+		})
+	}
+
+	app.Event.On(EventAppLockState, func(*application.CustomEvent) {
+		e.requestRefresh()
+		e.mark()
+	})
+
+	app.Event.On(EventAccounts, func(*application.CustomEvent) {
+		account := e.activeAccount()
+		e.mu.Lock()
+		if account != e.telemetryOwner {
+			e.telemetryOwner = account
+			e.quota, e.cloud, e.pendingArrivals = nil, transferstats.Progress{}, 0
+		}
+		e.mu.Unlock()
+		shown := e.shown.Load()
+		e.syncVisibility()
+		if shown {
+			e.requestRefresh()
+		}
+		e.mark()
+	})
+
+	for _, name := range []string{
+		EventInboxChanged,
+		EventArrivalSuggestionsChanged,
+	} {
+		app.Event.On(name, func(*application.CustomEvent) { e.requestRefresh() })
+	}
+}
+
+func (e *EdgeDockService) newWindow() edgeDockWindow {
 	e.mu.Lock()
 	w, h := e.width, e.height
 	e.mu.Unlock()
 
-	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
+	win := application.NewWindow(application.WebviewWindowOptions{
 		Name:             "edgedock",
 		Title:            "PKP Edge Dock",
 		URL:              edgeDockURL,
@@ -317,9 +387,8 @@ func (e *EdgeDockService) Attach(app *application.App) {
 		},
 	})
 
-	e.win = wailsEdgeDock{win, app.Screen}
 	win.RegisterHook(events.Common.WindowClosing, func(ev *application.WindowEvent) {
-		if e.menu != nil && e.menu.quitting.Load() {
+		if e.stopping() {
 			return
 		}
 		ev.Cancel()
@@ -350,96 +419,44 @@ func (e *EdgeDockService) Attach(app *application.App) {
 		}()
 	})
 
-	// ApplicationStarted races Wails' window creation. The dock starts hidden;
-	// only its own runtime can tell us when it is safe to touch the window.
 	win.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
 		e.windowReady()
 	})
 	win.OnWindowEvent(events.Common.WindowDPIChanged, func(*application.WindowEvent) {
 		e.syncVisibility()
 	})
-
-	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		go e.refreshBackground()
-	})
-	if runtime.GOOS == "darwin" {
-		app.Event.OnApplicationEvent(events.Mac.ApplicationDidChangeScreenParameters, func(*application.ApplicationEvent) {
-			e.syncVisibility()
-		})
-	}
-
-	for _, name := range []string{
-		EventUploadState,
-		EventDownloadState,
-		EventSyncState,
-		EventPlayerState,
-		EventIndexProgress,
-	} {
-		app.Event.On(name, func(*application.CustomEvent) { e.mark() })
-	}
-
-	app.Event.On(EventAppLockState, func(*application.CustomEvent) {
-		if e.lock == nil || !e.lock.Locked() {
-			go e.refreshBackground()
-		}
-		e.mark()
-	})
-
-	app.Event.On(EventAccounts, func(*application.CustomEvent) {
-		e.syncVisibility()
-		go e.refreshBackground()
-		e.mark()
-	})
-
-	for _, name := range []string{
-		EventInboxChanged,
-		EventArrivalSuggestionsChanged,
-	} {
-		app.Event.On(name, func(*application.CustomEvent) {
-			go e.refreshBackground()
-			e.mark()
-		})
-	}
+	e.app.Window.Add(win)
+	win.Run()
+	return wailsEdgeDock{win, e.app.Screen}
 }
 
-// ServiceStartup runs the coalescing emitter and periodic background telemetry refresh loop.
+// ServiceStartup coalesces changes and refreshes telemetry while the dock is visible.
 func (e *EdgeDockService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	go e.loop(ctx)
 	return nil
 }
 
 func (e *EdgeDockService) loop(ctx context.Context) {
-	tick := time.NewTicker(edgeDockRefreshEvery)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-e.dirty:
-			e.publish(false)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(edgeDockSettle):
-			}
-		case <-tick.C:
-			if e.shown.Load() && (e.lock == nil || !e.lock.Locked()) {
-				go e.refreshBackground()
-			}
-		}
-	}
+	runStatusLoop(ctx, e.dirty, edgeDockSettle, edgeDockRefreshEvery, e.publishStatus, e.requestRefresh)
+}
+
+func (e *EdgeDockService) publishStatus() bool {
+	state := e.publish(false)
+	return state.Enabled && !state.Locked
 }
 
 func (e *EdgeDockService) mark() {
-	select {
-	case e.dirty <- struct{}{}:
-	default:
+	if e.shown.Load() {
+		markStatus(e.dirty)
 	}
 }
 
 func (e *EdgeDockService) publish(force bool) EdgeDockState {
 	e.publishMu.Lock()
 	defer e.publishMu.Unlock()
+	if !force && !e.shown.Load() {
+		return EdgeDockState{}
+	}
 	state := e.State()
 	data, err := json.Marshal(state)
 	if err != nil {
@@ -492,8 +509,12 @@ func (e *EdgeDockService) windowReady() {
 	e.mark()
 }
 
+func (e *EdgeDockService) stopping() bool {
+	return e.menu != nil && e.menu.quitting.Load() || e.app != nil && e.app.Context().Err() != nil
+}
+
 func (e *EdgeDockService) canUseWindow() bool {
-	return e.ready.Load() && (e.menu == nil || !e.menu.quitting.Load())
+	return e.ready.Load() && !e.stopping()
 }
 
 // Serialize the decision and the native operation together. In particular, an
@@ -502,7 +523,13 @@ func (e *EdgeDockService) onWindowThread(fn func()) {
 	if !e.canUseWindow() {
 		return
 	}
-	e.win.invokeSync(func() {
+	e.mu.Lock()
+	win := e.win
+	e.mu.Unlock()
+	if win == nil { // The runtime reported in before Run returned.
+		return
+	}
+	win.invokeSync(func() {
 		if e.canUseWindow() {
 			fn()
 		}
@@ -527,6 +554,7 @@ func (e *EdgeDockService) placeWindow() bool {
 
 func (e *EdgeDockService) hideWindow() {
 	if e.shown.Swap(false) {
+		markStatus(e.dirty) // Stop polling even on a native close without a preference change.
 		if e.menu != nil {
 			e.menu.crashes.Window("edgedock", "hide", false)
 		}
@@ -534,7 +562,37 @@ func (e *EdgeDockService) hideWindow() {
 	}
 }
 
+// Claim creation on the UI thread, after any queued account or preference
+// changes. Run can pump messages, so publish the window only when it returns.
+func (e *EdgeDockService) startWindow() {
+	if e.stopping() || e.activeAccount() == "" {
+		return
+	}
+	e.mu.Lock()
+	create := e.createWindow
+	if create == nil || !e.pref.Enabled {
+		e.mu.Unlock()
+		return
+	}
+	e.createWindow = nil
+	e.mu.Unlock()
+	win := create()
+	e.mu.Lock()
+	e.win = win
+	e.mu.Unlock()
+	e.syncVisibility()
+}
+
 func (e *EdgeDockService) syncVisibility() {
+	if !e.ready.Load() {
+		e.mu.Lock()
+		needed := e.createWindow != nil && e.pref.Enabled
+		e.mu.Unlock()
+		if needed && !e.stopping() && e.activeAccount() != "" {
+			e.dispatch(e.startWindow)
+		}
+		return
+	}
 	e.onWindowThread(func() {
 		e.mu.Lock()
 		enabled := e.pref.Enabled
@@ -548,8 +606,10 @@ func (e *EdgeDockService) syncVisibility() {
 			if e.menu != nil {
 				e.menu.crashes.Window("edgedock", "show", false)
 			}
-			e.win.show()
+			e.win.show(e.lock != nil && e.lock.Locked())
 			e.shown.Store(true)
+			e.mark()
+			e.requestRefresh()
 		}
 	})
 }
@@ -559,7 +619,7 @@ type edgeDockWindow interface {
 	invokeSync(func())
 	screenMetrics() (int, int)
 	place(width, height int, side string, yRatio float64) bool
-	show()
+	show(locked bool)
 	hide()
 }
 
@@ -571,7 +631,8 @@ type wailsEdgeDock struct {
 func (w wailsEdgeDock) invokeSync(fn func()) { application.InvokeSync(fn) }
 func (w wailsEdgeDock) hide()                { w.win.Hide() }
 
-func (w wailsEdgeDock) show() {
+func (w wailsEdgeDock) show(locked bool) {
+	w.win.SetContentProtection(locked)
 	if runtime.GOOS == "darwin" {
 		edgedock.ShowNoActivate(w.win.NativeWindow())
 	} else {
@@ -618,65 +679,64 @@ func (w wailsEdgeDock) place(width, height int, side string, yRatio float64) boo
 	return true
 }
 
-func (e *EdgeDockService) refreshBackground() {
-	if e.drive == nil {
+// A switch or re-open during an in-flight read needs one fresh pass.
+func (e *EdgeDockService) requestRefresh() {
+	if !e.shown.Load() || e.app == nil || e.lock != nil && e.lock.Locked() {
 		return
 	}
-	if !e.refreshing.CompareAndSwap(false, true) {
-		e.refreshPending.Store(true)
+	e.mu.Lock()
+	if !e.pref.Enabled {
+		e.mu.Unlock()
 		return
 	}
-
-	for {
-		e.refreshPending.Store(false)
-		e.refreshOnce()
-		if e.refreshPending.Load() {
-			continue
+	if e.refreshing {
+		e.refreshPending = true
+		e.mu.Unlock()
+		return
+	}
+	e.refreshing = true
+	e.mu.Unlock()
+	go func() {
+		for {
+			e.refreshOnce()
+			e.mu.Lock()
+			again := e.refreshPending && e.pref.Enabled
+			e.refreshing, e.refreshPending = again, false
+			e.mu.Unlock()
+			if !again {
+				return
+			}
 		}
-		e.refreshing.Store(false)
-		if e.refreshPending.Swap(false) && e.refreshing.CompareAndSwap(false, true) {
-			continue
-		}
-		return
-	}
+	}()
 }
 
 func (e *EdgeDockService) refreshOnce() {
-	if e.lock != nil && e.lock.Locked() {
+	if !e.shown.Load() || e.lock != nil && e.lock.Locked() {
 		return
 	}
 	status := e.drive.Status()
 	account := status.AccountID
 	if account == "" {
-		e.mu.Lock()
-		e.quota = nil
-		e.quotaAccount = ""
-		e.cloudTasks = nil
-		e.cloudAccount = ""
-		e.pendingArrivals = 0
-		e.arrivalsAccount = ""
-		e.mu.Unlock()
-		e.mark()
 		return
 	}
 
 	var quota *QuotaInfo
 	if !status.NeedsPassword {
-		if q, err := e.drive.Quota(); err == nil {
-			if e.activeAccount() == account {
-				qCopy := q
-				quota = &qCopy
-			}
+		if q, err := e.drive.quotaTotal(); err == nil {
+			quota = &q
 		} else {
 			e.log.Debug("edgedock: quota refresh error", "error", err)
 		}
 	}
 
-	var cloudTasks []TaskSummary
+	if !e.shown.Load() || e.activeAccount() != account || e.lock != nil && e.lock.Locked() {
+		return
+	}
+	var cloud transferstats.Progress
 	hasCloud := false
 	if !status.NeedsPassword {
 		if page, err := e.drive.ActiveTasks(account); err == nil {
-			cloudTasks = slices.Clone(page.Tasks)
+			cloud = edgeCloudProgress(page.Tasks)
 			hasCloud = true
 		} else {
 			e.log.Debug("edgedock: active tasks refresh error", "error", err)
@@ -695,29 +755,34 @@ func (e *EdgeDockService) refreshOnce() {
 	}
 
 	e.mu.Lock()
-	if quota != nil {
+	if !e.shown.Load() || e.activeAccount() != account {
+		e.mu.Unlock()
+		return
+	}
+	if quota != nil || e.telemetryOwner != account {
 		e.quota = quota
-		e.quotaAccount = account
-	} else if e.quotaAccount != account {
-		e.quota = nil
-		e.quotaAccount = account
 	}
-	if hasCloud {
-		e.cloudTasks = cloudTasks
-		e.cloudAccount = account
-	} else if e.cloudAccount != account {
-		e.cloudTasks = nil
-		e.cloudAccount = account
+	if hasCloud || e.telemetryOwner != account {
+		e.cloud = cloud
 	}
-	if hasArrivals {
+	if hasArrivals || e.telemetryOwner != account {
 		e.pendingArrivals = pendingArrivals
-		e.arrivalsAccount = account
-	} else if e.arrivalsAccount != account {
-		e.pendingArrivals = 0
-		e.arrivalsAccount = account
 	}
+	e.telemetryOwner = account
 	e.mu.Unlock()
 	e.mark()
+}
+
+func edgeCloudProgress(tasks []TaskSummary) (p transferstats.Progress) {
+	for i := range tasks {
+		switch tasks[i].Phase {
+		case drive.PhaseError:
+			p.Failed++
+		case drive.PhaseRunning, drive.PhasePending:
+			p.AddCloud(tasks[i].Progress)
+		}
+	}
+	return p
 }
 
 // State returns the current edge dock snapshot, redacted while App Lock is active.
@@ -726,59 +791,49 @@ func (e *EdgeDockService) State() EdgeDockState {
 	pref := e.pref
 	aiUsed := e.aiUsed
 	aiLimit := e.aiLimit
-	quota := e.quota
-	quotaAccount := e.quotaAccount
-	cloudTasks := slices.Clone(e.cloudTasks)
-	cloudAccount := e.cloudAccount
-	pendingArrivals := e.pendingArrivals
-	arrivalsAccount := e.arrivalsAccount
+	owner := e.telemetryOwner
+	quota, progress, pendingArrivals := e.quota, e.cloud, e.pendingArrivals
 	e.mu.Unlock()
 
-	if e.lock != nil && e.lock.Locked() {
-		return EdgeDockState{
-			Enabled:        pref.Enabled,
-			Collapsed:      pref.Collapsed,
-			Side:           normalizeEdgeDockSide(pref.Side),
-			YRatio:         clampEdgeDockYRatio(pref.YRatio),
-			LockedPosition: pref.LockedPosition,
-			Locked:         true,
-		}
-	}
-
-	account := e.activeAccount()
 	state := EdgeDockState{
 		Enabled:        pref.Enabled,
 		Collapsed:      pref.Collapsed,
 		Side:           normalizeEdgeDockSide(pref.Side),
 		YRatio:         clampEdgeDockYRatio(pref.YRatio),
 		LockedPosition: pref.LockedPosition,
-		Account:        account,
-		AIUsed:         aiUsed,
-		AILimit:        aiLimit,
+		Locked:         e.lock != nil && e.lock.Locked(),
 	}
-	if quota != nil && quotaAccount == account {
-		qCopy := *quota
-		state.Quota = &qCopy
+	if state.Locked || !pref.Enabled {
+		return state
 	}
-	if cloudAccount == account {
-		state.CloudTasks = cloudTasks
+	var session *accountSession
+	if e.drive != nil {
+		session, _ = e.drive.active()
+		if session != nil {
+			state.Account = session.key
+		}
 	}
-	if arrivalsAccount == account {
+	account := state.Account
+	state.AIUsed, state.AILimit = aiUsed, aiLimit
+	if owner == account {
+		if quota != nil {
+			qCopy := *quota
+			state.Quota = &qCopy
+		}
 		state.PendingArrivals = pendingArrivals
+	} else {
+		progress = transferstats.Progress{}
 	}
 
-	if e.drive != nil && account != "" {
-		for _, u := range e.drive.Uploads() {
-			if u.Account == account {
-				state.Uploads = append(state.Uploads, u)
-			}
+	if session != nil {
+		if q := session.queue(); q != nil {
+			q.AddProgress(&progress)
 		}
-		for _, d := range e.drive.Downloads() {
-			if d.Account == account {
-				state.Downloads = append(state.Downloads, d)
-			}
+		if q := session.downloadQueue(); q != nil {
+			q.AddProgress(&progress)
 		}
-		if pairs, err := e.drive.SyncPairs(); err == nil {
+		if manager, err := e.drive.syncManager(); err == nil {
+			pairs := manager.Summaries()
 			syncs := make([]EdgeDockSync, 0, len(pairs))
 			for _, pair := range pairs {
 				if pair.Account != account {
@@ -801,6 +856,8 @@ func (e *EdgeDockService) State() EdgeDockState {
 			state.IndexPercent = idx.Percent
 		}
 	}
+
+	state.Transfers = EdgeTransfers{ActiveCount: progress.Active, FailedCount: progress.Failed, Percent: progress.Percent()}
 
 	if e.player != nil {
 		ps := e.player.State()
@@ -827,8 +884,8 @@ func (e *EdgeDockService) SetEnabled(enabled bool) EdgeDockState {
 	e.mu.Unlock()
 
 	e.syncVisibility()
-	if enabled {
-		go e.refreshBackground()
+	if !e.ready.Load() {
+		e.mark() // During a page reload the native hide waits for windowReady.
 	}
 	return e.publish(true)
 }

@@ -38,7 +38,7 @@ declare module "@wailsio/runtime" {
             "player:state": services$0.PlayerState;
             "player:window-closed": number;
             "shortcut:progress": services$0.ShortcutProgress;
-            "sync:state": foldersync$0.Pair[] | null;
+            "sync:state": foldersync$0.Overview;
             "update:state": services$0.UpdateState;
             "upload:state": services$0.UploadTask;
         }

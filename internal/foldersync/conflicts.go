@@ -24,6 +24,7 @@ func (m *Manager) finishKeep(r *runtimePair, o *operation) error {
 	}
 	r.record.Pair.Issues = issues
 	r.record.Pair.Activities = append(r.record.Pair.Activities, Activity{ID: o.ID, At: stamp(), Path: o.Path, Action: "keep", Result: "complete"})
+	m.detailsChangedLocked(r)
 	err := m.saveBaselineLocked(r)
 	m.mu.Unlock()
 	if err == nil {

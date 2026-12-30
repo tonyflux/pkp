@@ -172,6 +172,59 @@ func TestCollisionAndSkippedSymlinkBlockDependentDeletion(t *testing.T) {
 		t.Fatal("case collision silently merged")
 	}
 }
+
+func TestDirectoryProofIgnoresPrefixSiblingsButSeesNestedChanges(t *testing.T) {
+	dir := tracked(Node{ID: "d", Path: "a", Name: "a", Directory: true})
+	child := tracked(file("a/x", "x", "a"))
+	base := map[string]baseline{"a": dir, "a/x": child}
+	cloud := map[string]Node{"a": *dir.Cloud, "a/x": *child.Cloud, "a.txt": file("a.txt", "sibling", "b")}
+	local := map[string]Node{}
+	p := testPlan(Bidirectional, local, cloud, base, true)
+	if p.preview.Deletes != 1 || p.preview.DeleteDirectories != 1 || !p.preview.Blocked || p.preview.Downloads != 1 {
+		t.Fatalf("incorrect root deletion or sibling suppression: %+v", p.preview)
+	}
+	cloud["a/x"] = file("a/x", child.Cloud.ID, "c")
+	p = testPlan(Bidirectional, local, cloud, base, true)
+	if p.preview.Conflicts != 1 || p.issues[0].Path != "a" || p.preview.DeleteDirectories != 0 || p.preview.Deletes != 0 || p.preview.Downloads != 1 {
+		t.Fatalf("missed edit past a prefix sibling: %+v", p.preview)
+	}
+}
+
+func TestBlockedDescendantsKeepOnlyAffectedRoots(t *testing.T) {
+	s := &snapshot{Local: map[string]Node{}, Cloud: map[string]Node{}, Complete: true}
+	base := map[string]baseline{}
+	for _, name := range []string{"a", "a-2", "b", "c"} {
+		item := tracked(Node{ID: name, Path: name, Name: name, Directory: true})
+		base[name], s.Cloud[name] = item, *item.Cloud
+		if name == "a" || name == "b" {
+			n := *item.Local
+			n.Path, n.Name = name+"-new", name+"-new"
+			s.Local[n.Path] = n
+		}
+	}
+	s.Skipped = []syncfs.Skipped{
+		{Path: "a-new/.DS_Store", Metadata: true}, {Path: "a-new/nested/user.part"},
+		{Path: "b-new/.DS_Store", Metadata: true}, {Path: "c/.DS_Store", Metadata: true},
+	}
+	p := makePlan(Config{Mode: Bidirectional, Deletes: map[string]bool{Bidirectional: true}}, syncfs.Identity{}, s, base)
+	if len(p.operations) != 2 || p.operations[0].Action != "rename" || p.operations[0].From != "b" || p.operations[1].Action != "trash" || p.operations[1].Path != "a-2" || p.preview.DeleteDirectories != 1 || p.preview.Blocked {
+		t.Fatalf("unsafe or overbroad block: %+v", p.preview)
+	}
+}
+
+func TestKeepNameChecksBothTreesWithVolumeSemantics(t *testing.T) {
+	s := &snapshot{Local: map[string]Node{"x.txt": file("x.txt", "local", "a")}, Cloud: map[string]Node{"x.txt": file("x.txt", "cloud", "b")}}
+	c := Config{Mode: Bidirectional}
+	p := makePlan(c, syncfs.Identity{}, s, nil)
+	name := p.issues[0].KeepName
+	upper := strings.ToUpper(name)
+	s.Cloud[upper] = file(upper, "taken", "a")
+	next := makePlan(c, syncfs.Identity{}, s, nil)
+	if got, want := next.issues[0].KeepName, strings.TrimSuffix(name, ").txt")+"-1).txt"; got != want {
+		t.Fatalf("conflict copy could collide: %q, want %q", got, want)
+	}
+}
+
 func TestDeleteApprovalVersionChangesWhenTargetChanges(t *testing.T) {
 	b := tracked(file("x", "id", "a"))
 	base := map[string]baseline{"x": b}

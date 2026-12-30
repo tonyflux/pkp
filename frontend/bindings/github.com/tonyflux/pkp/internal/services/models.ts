@@ -1249,9 +1249,7 @@ export interface EdgeDockState {
     "locked": boolean;
     "account": string;
     "quota": QuotaInfo | null;
-    "uploads": UploadTask[] | null;
-    "downloads": DownloadTask[] | null;
-    "cloudTasks": TaskSummary[] | null;
+    "transfers": EdgeTransfers;
     "playing": boolean;
     "playPosition": number;
     "playDuration": number;
@@ -1274,6 +1272,15 @@ export interface EdgeDockSync {
     "total": number;
     "completed": number;
     "files": number;
+}
+
+/**
+ * EdgeTransfers combines this account's manual transfers and active cloud tasks.
+ */
+export interface EdgeTransfers {
+    "activeCount": number;
+    "failedCount": number;
+    "percent": number;
 }
 
 /**

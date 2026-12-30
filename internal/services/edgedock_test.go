@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -21,6 +22,7 @@ type dockWindowRecorder struct {
 	calls       []string
 	size        [2]int
 	unavailable bool
+	protected   bool
 }
 
 func (w *dockWindowRecorder) invokeSync(fn func()) {
@@ -44,7 +46,10 @@ func (w *dockWindowRecorder) place(width, height int, _ string, _ float64) bool 
 	return !w.unavailable
 }
 
-func (w *dockWindowRecorder) show() { w.calls = append(w.calls, "show") }
+func (w *dockWindowRecorder) show(locked bool) {
+	w.protected = locked
+	w.calls = append(w.calls, "show")
+}
 func (w *dockWindowRecorder) hide() { w.calls = append(w.calls, "hide") }
 
 func (w *dockWindowRecorder) expect(t *testing.T, want ...string) {
@@ -53,6 +58,79 @@ func (w *dockWindowRecorder) expect(t *testing.T, want ...string) {
 		t.Fatalf("native calls = %v, want %v", w.calls, want)
 	}
 	w.calls = nil
+}
+
+func TestEdgeDockCreatesOnlyOnDemand(t *testing.T) {
+	d := &DriveService{}
+	menu := &MenuBarService{}
+	e := NewEdgeDockService(d, nil, menu, &AppLockService{locked: true}, "")
+	w := &dockWindowRecorder{}
+	var pending []func()
+	e.dispatch = func(fn func()) { pending = append(pending, fn) }
+	flush := func() {
+		for _, fn := range pending {
+			fn()
+		}
+		pending = nil
+	}
+	starts := 0
+	e.createWindow = func() edgeDockWindow {
+		starts++
+		e.syncVisibility()
+		e.windowReady() // WebView2 pumps messages inside Run.
+		e.Resize(220, 310)
+		w.expect(t)
+		return w
+	}
+	e.syncVisibility() // signed out
+	e.SetEnabled(false)
+	d.current = &accountSession{key: "one"}
+	e.syncVisibility()
+	flush()
+	e.SetEnabled(true)
+	d.current = nil // sign-out overtakes the creation callback
+	flush()
+	d.current = &accountSession{key: "two"}
+	e.syncVisibility()
+	e.SetEnabled(false)
+	flush()
+	if starts != 0 {
+		t.Fatal("created a dock without a visible account")
+	}
+	e.SetEnabled(true)
+	e.syncVisibility()
+	flush()
+	w.expect(t, "place", "show")
+	if !w.protected || w.size != [2]int{220, 310} {
+		t.Fatalf("first show lost privacy or placement: %+v", w)
+	}
+	e.PageLoading()
+	e.SetEnabled(false)
+	e.windowReady()
+	e.SetEnabled(true)
+	flush()
+	w.expect(t, "hide", "place", "show")
+	if starts != 1 {
+		t.Fatalf("created %d dock windows across reload and re-enable", starts)
+	}
+}
+
+func TestEdgeDockQuitBeforeCreation(t *testing.T) {
+	d := &DriveService{current: &accountSession{key: "one"}}
+	menu := &MenuBarService{}
+	e := NewEdgeDockService(d, nil, menu, nil, "")
+	var pending func()
+	e.createWindow = func() edgeDockWindow {
+		t.Fatal("created dock during shutdown")
+		return nil
+	}
+	e.dispatch = func(fn func()) { pending = fn }
+	e.syncVisibility()
+	if pending == nil {
+		t.Fatal("enabled dock did not schedule creation")
+	}
+	menu.quitting.Store(true)
+	pending()
 }
 
 func TestEdgeDockWaitsForRuntime(t *testing.T) {
@@ -119,6 +197,46 @@ func TestEdgeDockHiddenStartup(t *testing.T) {
 		e.SetEnabled(false)
 		w.expect(t, "place", "show", "hide")
 	}
+}
+
+func TestEdgeDockRefreshStopsOnCloseLockAndDisable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &DriveService{current: &accountSession{key: "one"}, configErr: errConfigDir}
+		lock := &AppLockService{}
+		e := NewEdgeDockService(d, nil, nil, lock, "")
+		e.win = &dockWindowRecorder{}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		reads := 0
+		go runStatusLoop(ctx, e.dirty, edgeDockSettle, edgeDockRefreshEvery, e.publishStatus, func() { reads++ })
+		check := func(want int) {
+			t.Helper()
+			time.Sleep(edgeDockRefreshEvery + edgeDockSettle)
+			synctest.Wait()
+			if reads != want {
+				t.Fatalf("got %d refreshes, want %d", reads, want)
+			}
+		}
+		e.windowReady()
+		check(1)
+		e.onWindowThread(e.hideWindow)
+		check(1)
+		e.syncVisibility()
+		check(2)
+		lock.locked = true
+		e.mark()
+		check(2)
+		lock.locked = false
+		e.mark()
+		check(3)
+		e.PageLoading()
+		e.SetEnabled(false) // Native hide is suspended until the document is ready.
+		check(3)
+		e.windowReady()
+		check(3)
+		e.SetEnabled(true)
+		check(4)
+	})
 }
 
 func TestEdgeDockQueuedVisibilityUsesLatestState(t *testing.T) {
@@ -224,11 +342,8 @@ func TestEdgeDockStateRedactionWhenLocked(t *testing.T) {
 
 	svc.mu.Lock()
 	svc.quota = &QuotaInfo{Limit: 1000, Usage: 500}
-	svc.quotaAccount = ""
-	svc.cloudTasks = []TaskSummary{{ID: "t1", Name: "secret.mkv"}}
-	svc.cloudAccount = ""
+	svc.cloud = edgeCloudProgress([]TaskSummary{{ID: "t1", Name: "secret.mkv", Phase: drive.PhaseRunning, Progress: 42}})
 	svc.pendingArrivals = 3
-	svc.arrivalsAccount = ""
 	svc.mu.Unlock()
 
 	unlocked := svc.State()
@@ -238,7 +353,7 @@ func TestEdgeDockStateRedactionWhenLocked(t *testing.T) {
 	if unlocked.AIUsed != 3200 || unlocked.AILimit != 8000 {
 		t.Fatalf("unexpected AI usage: %d/%d", unlocked.AIUsed, unlocked.AILimit)
 	}
-	if unlocked.Quota == nil || len(unlocked.CloudTasks) != 1 || unlocked.PendingArrivals != 3 {
+	if unlocked.Quota == nil || unlocked.Transfers != (EdgeTransfers{ActiveCount: 1, Percent: 42}) || unlocked.PendingArrivals != 3 {
 		t.Fatalf("expected populated telemetry when unlocked: %+v", unlocked)
 	}
 
@@ -254,8 +369,7 @@ func TestEdgeDockStateRedactionWhenLocked(t *testing.T) {
 		t.Fatalf("expected Locked=true")
 	}
 	if locked.Account != "" || locked.PlayName != "" || locked.Playing ||
-		locked.Quota != nil || len(locked.Uploads) != 0 || len(locked.Downloads) != 0 ||
-		len(locked.CloudTasks) != 0 || locked.PendingArrivals != 0 ||
+		locked.Quota != nil || locked.Transfers != (EdgeTransfers{}) || locked.PendingArrivals != 0 ||
 		locked.AIUsed != 0 || locked.AILimit != 0 {
 		t.Fatalf("locked state leaked private telemetry: %+v", locked)
 	}
@@ -409,8 +523,8 @@ func TestEdgeDockStateFiltersSyncPairsByAccount(t *testing.T) {
 	t.Cleanup(func() { _ = driveSvc.ServiceShutdown() })
 	seedSession(t, driveSvc, "user@example.com")
 
-	if allPairs, err := driveSvc.SyncPairs(); err != nil || len(allPairs) != 2 {
-		t.Fatalf("expected 2 seeded sync pairs, got %d (%v)", len(allPairs), err)
+	if overview, err := driveSvc.SyncOverview(); err != nil || len(overview.Pairs) != 2 {
+		t.Fatalf("expected 2 seeded sync pairs, got %d (%v)", len(overview.Pairs), err)
 	}
 
 	svc := NewEdgeDockService(driveSvc, nil, nil, nil, t.TempDir())

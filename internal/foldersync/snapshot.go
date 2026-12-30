@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -90,10 +91,10 @@ func cloudOverlap(a, b Node) bool {
 }
 
 func localCache(s *snapshot) map[string]syncfs.Entry {
-	out := map[string]syncfs.Entry{}
 	if s == nil {
-		return out
+		return nil
 	}
+	out := make(map[string]syncfs.Entry, len(s.Local))
 	for p, n := range s.Local {
 		out[p] = syncfs.Entry{Path: p, Name: n.Name, Directory: n.Directory, Size: n.Size, ModTime: n.Modified, FileID: n.ID, Hash: n.Hash, Version: n.Version}
 	}
@@ -124,22 +125,22 @@ func (m *Manager) collect(ctx context.Context, c Config, id syncfs.Identity, own
 		return nil, nil, err
 	}
 	s := &snapshot{ID: uid(), Root: root, Local: localNodes(entries), Cloud: map[string]Node{}, Skipped: skipped, At: stamp()}
-	listings := map[string][]Node{}
-	seen := map[string]bool{}
+	// Retain only the proof of each page set, not a second copy of the tree.
+	listings := map[string]string{}
+	reservedIDs, reservedNames := m.reservations(c.ID)
 	var walk func(string, string) error
 	walk = func(parent, rel string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if seen[parent] {
+		if _, seen := listings[parent]; seen {
 			return ErrRepair
 		}
-		seen[parent] = true
 		children, err := b.List(ctx, parent)
 		if err != nil {
 			return err
 		}
-		listings[parent] = children
+		listings[parent] = listingProof(children)
 		for _, n := range children {
 			if n.ParentID != parent || n.Name == "" || strings.ContainsAny(n.Name, "/\\") || n.Name == "." || n.Name == ".." || n.ID == "" {
 				return ErrRepair
@@ -149,7 +150,7 @@ func (m *Manager) collect(ctx context.Context, c Config, id syncfs.Identity, own
 				s.Issues = append(s.Issues, Issue{ID: digest([]string{n.Path, old.ID, n.ID})[:24], Path: n.Path, Kind: "name", Reason: i18n.F("云端存在重名项目，无法一一对应：%s", n.Path), Cloud: new(n)})
 				continue
 			}
-			if m.reserved(c.ID, n.ID, n.Name) {
+			if reservedIDs[n.ID] || reservedNames[n.Name] {
 				continue
 			}
 			if !n.Directory && complete(n) {
@@ -187,7 +188,7 @@ func (m *Manager) collect(ctx context.Context, c Config, id syncfs.Identity, own
 		if e != nil {
 			return nil, nil, e
 		}
-		if listingProof(before) != listingProof(after) {
+		if before != listingProof(after) {
 			return nil, nil, ErrChanged
 		}
 	}
@@ -195,7 +196,9 @@ func (m *Manager) collect(ctx context.Context, c Config, id syncfs.Identity, own
 	if err != nil {
 		return nil, nil, err
 	}
-	if digest(localNodes(after)) != digest(s.Local) || digest(afterSkipped) != digest(skipped) {
+	// Scan sorts by relative path. Compare all fields, including file IDs
+	// and versions, without rebuilding and serializing two Node maps.
+	if !slices.Equal(after, entries) || !slices.Equal(afterSkipped, skipped) {
 		return nil, nil, ErrChanged
 	}
 	_, fresh, err := m.roots(ctx, c, id, owner, oldRoot)
@@ -219,21 +222,30 @@ func listingProof(nodes []Node) string {
 		copyNodes[i].Path = ""
 	}
 	sort.Slice(copyNodes, func(i, j int) bool { return copyNodes[i].ID < copyNodes[j].ID })
-	return digest(copyNodes)
+	return treeDigest(copyNodes)
 }
-func (m *Manager) reserved(pair, id, name string) bool {
+
+// The pair's runMu excludes changes to pending operations during collect.
+func (m *Manager) reservations(pair string) (ids, names map[string]bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := m.pairs[pair]
-	if r == nil {
-		return false
+	if r == nil || len(r.record.Operations) == 0 {
+		return nil, nil
 	}
+	ids, names = map[string]bool{}, map[string]bool{}
 	for _, o := range r.record.Operations {
-		if o.Temp == name || o.New != nil && o.New.ID == id || o.FileID != "" && o.FileID == id {
-			return true
+		if o.Temp != "" {
+			names[o.Temp] = true
+		}
+		if o.New != nil {
+			ids[o.New.ID] = true
+		}
+		if o.FileID != "" {
+			ids[o.FileID] = true
 		}
 	}
-	return false
+	return ids, names
 }
 func classify(err error) string {
 	switch {

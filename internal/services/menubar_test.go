@@ -6,6 +6,7 @@ import (
 
 	"github.com/tonyflux/pkp/internal/download"
 	"github.com/tonyflux/pkp/internal/drive"
+	"github.com/tonyflux/pkp/internal/transferstats"
 	"github.com/tonyflux/pkp/internal/upload"
 )
 
@@ -27,6 +28,46 @@ func itemID(it MenuBarItem) string {
 		return it.Task.ID
 	}
 	return ""
+}
+
+// Build the same per-queue candidates as State, including running fixtures
+// that would otherwise be converted to interrupted on journal restore.
+func summarize(uploads []UploadTask, downloads []DownloadTask, accounts []Account, cloud cloudRead, arrivals []Arrival) MenuBarState {
+	locals := menuLocals{blocked: map[string]bool{}}
+	for _, current := range []bool{true, false} {
+		for _, a := range accounts {
+			if a.Current != current {
+				continue
+			}
+			locals.account(a)
+			var down, up transferstats.Index
+			for i, t := range downloads {
+				if t.Account == a.ID {
+					down.Set(t.ID, i, t.State, t.UpdatedAt, t.Error, t.Size, t.Done)
+				}
+			}
+			for i, t := range uploads {
+				if t.Account == a.ID {
+					up.Set(t.ID, i, t.State, t.UpdatedAt, t.Error, t.Size, t.Done)
+				}
+			}
+			if n, f, id := down.Summary(); id != "" {
+				for _, t := range downloads {
+					if t.Account == a.ID && t.ID == id {
+						locals.download(a, n, f, t.Task)
+					}
+				}
+			}
+			if n, f, id := up.Summary(); id != "" {
+				for _, t := range uploads {
+					if t.Account == a.ID && t.ID == id {
+						locals.upload(a, n, f, t.Task)
+					}
+				}
+			}
+		}
+	}
+	return locals.summary(cloud, arrivals)
 }
 
 func TestMenuBarSummaryPicksWhatNeedsTheUser(t *testing.T) {

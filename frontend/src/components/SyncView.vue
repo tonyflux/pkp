@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { accountName, currentId, openSignIn } from "../store";
-import { t } from "../i18n";
+import { i18n, t } from "../i18n";
 import { bytes, shownPath, stamp } from "../format";
 import { isTyping, revealFileLabel, useMedia } from "../dom";
-import { loadSync, openSyncCreate, openSyncDialog, openSyncEdit, openSyncRoot, sync, syncActionName, syncDirectionName, syncModeName, syncNeedsAttention, syncPairAction, syncStateName, type SyncPair } from "../syncstore";
+import { loadSync, openSyncCreate, openSyncDialog, openSyncEdit, openSyncRoot, sync, syncActionName, syncActivities, syncDetails, syncDirectionName, syncModeName, syncNeedsAttention, syncPairAction, syncStateName, type SyncPair } from "../syncstore";
 import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
 const compact = useMedia("(max-width: 1199px)");
@@ -19,6 +19,8 @@ const attention = computed(() => matching.value.filter(syncNeedsAttention).lengt
 watch(attention, (count) => { if (!count) attentionOnly.value = false; }, { flush: "sync" });
 const visible = computed(() => matching.value.filter((pair) => !attentionOnly.value || syncNeedsAttention(pair)));
 const selected = computed(() => visible.value.find((pair) => pair.id === sync.selected));
+const details = computed(() => selected.value && syncDetails(selected.value));
+const activities = computed(() => selected.value && syncActivities(selected.value));
 const outside = computed(() => sync.pairs.filter((pair) => pair.account !== currentId.value && syncNeedsAttention(pair)));
 const tabs = computed(() => [{ id: "activity" as const, name: t("同步活动") }, { id: "issues" as const, name: t("需要处理") }, { id: "settings" as const, name: t("同步设置") }]);
 watch(() => visible.value.map((pair) => pair.id).join("\0"), () => {
@@ -68,7 +70,7 @@ function openRoot(event: MouseEvent, pair: SyncPair, side: "local" | "cloud") {
       <div v-show="!compact || !sync.detail" ref="list" class="pair-list" role="listbox" :aria-label="t('同步文件夹列表')" @keydown="listKey">
         <p v-if="!visible.length" class="no-results">{{ t("没有符合筛选条件的同步") }}</p>
         <div v-for="pair in visible" :key="pair.id" class="pair" role="option" :aria-selected="sync.selected === pair.id" :tabindex="sync.selected === pair.id ? 0 : -1" @click="select(pair, true)" @keydown.space.prevent="select(pair, false)">
-          <Icon name="folder" :size="22" /><div class="pair-copy"><strong :title="pair.name">{{ pair.name }}</strong><small>{{ syncModeName(pair.mode) }}</small><small v-if="sync.scope === 'all'" class="owner">{{ accountName(pair.account) }}</small><div class="pair-state"><span>{{ syncStateName(pair) }}</span><span v-if="syncNeedsAttention(pair)" class="warning"><Icon name="alert" :size="14" />{{ pair.issues.length ? t('{n} 项需处理', { n: pair.issues.length }) : t('需要处理') }}</span></div></div><Icon :name="pair.paused ? 'pause' : syncNeedsAttention(pair) ? 'alert' : pair.state === 'idle' ? 'check' : 'repeat'" :size="17" />
+          <Icon name="folder" :size="22" /><div class="pair-copy"><strong :title="pair.name">{{ pair.name }}</strong><small>{{ syncModeName(pair.mode) }}</small><small v-if="sync.scope === 'all'" class="owner">{{ accountName(pair.account) }}</small><div class="pair-state"><span>{{ syncStateName(pair) }}</span><span v-if="syncNeedsAttention(pair)" class="warning"><Icon name="alert" :size="14" />{{ pair.issueCount ? t('{n} 项需处理', { n: pair.issueCount }) : t('需要处理') }}</span></div></div><Icon :name="pair.paused ? 'pause' : syncNeedsAttention(pair) ? 'alert' : pair.state === 'idle' ? 'check' : 'repeat'" :size="17" />
         </div>
       </div>
       <article v-show="!compact || sync.detail" v-if="selected" class="pair-detail" @keydown.esc.stop.prevent="compact && back()">
@@ -96,14 +98,23 @@ function openRoot(event: MouseEvent, pair: SyncPair, side: "local" | "cloud") {
         <div v-if="selected.state === 'syncing' && selected.progress.total > 0 && selected.progress.done < selected.progress.total" class="progress"><div><span>{{ selected.progress.path }}</span><small>{{ bytes(selected.progress.done, '0 B') }} / {{ bytes(selected.progress.total) }}</small></div><progress :value="selected.progress.done" :max="selected.progress.total" :aria-label="t('同步进度')" /><p>{{ syncDirectionName(selected.progress.direction) }}<template v-if="selected.progress.files > 0"> · {{ t("已处理 {done} / {total} 个文件", { done: selected.progress.completed, total: selected.progress.files }) }}</template></p></div>
         <dl class="timestamps"><div><dt>{{ t("上次成功核对") }}</dt><dd>{{ stamp(selected.lastSuccess, t('尚未成功核对')) }}</dd></div><div><dt>{{ t("上次尝试") }}</dt><dd>{{ stamp(selected.lastAttempt, t('尚未尝试')) }}</dd></div></dl>
         <button v-if="syncNeedsAttention(selected) && sync.tab !== 'issues'" class="attention-banner" @click="sync.tab = 'issues'"><Icon name="alert" :size="18" /><span>{{ t("查看需要处理的问题") }}</span><Icon name="chevronRight" :size="17" /></button>
-        <div class="tabs" role="tablist" :aria-label="t('同步详情')" @keydown="tabKey"><button v-for="tab in tabs" :id="`sync-tab-${tab.id}`" :key="tab.id" role="tab" :tabindex="sync.tab === tab.id ? 0 : -1" :aria-selected="sync.tab === tab.id" :aria-controls="`sync-panel-${tab.id}`" @click="sync.tab = tab.id">{{ tab.name }}<small v-if="tab.id === 'issues' && selected.issues.length">{{ selected.issues.length }}</small></button></div>
+        <div class="tabs" role="tablist" :aria-label="t('同步详情')" @keydown="tabKey"><button v-for="tab in tabs" :id="`sync-tab-${tab.id}`" :key="tab.id" role="tab" :tabindex="sync.tab === tab.id ? 0 : -1" :aria-selected="sync.tab === tab.id" :aria-controls="`sync-panel-${tab.id}`" @click="sync.tab = tab.id">{{ tab.name }}<small v-if="tab.id === 'issues' && selected.issueCount">{{ selected.issueCount }}</small></button></div>
         <div :id="`sync-panel-${sync.tab}`" class="tab-panel" role="tabpanel" :aria-labelledby="`sync-tab-${sync.tab}`" tabindex="0">
-          <template v-if="sync.tab === 'activity'"><p v-if="!selected.activities.length" class="muted">{{ t("尚无已核实的同步活动") }}</p><ol v-else class="activities"><li v-for="activity in selected.activities" :key="activity.id"><Icon :name="activity.direction === 'upload' ? 'upload' : activity.direction === 'download' ? 'download' : 'file'" :size="17" /><div><strong>{{ activity.path }}</strong><p>{{ syncDirectionName(activity.direction) }} · {{ syncActionName(activity.action) }} · {{ syncActionName(activity.result) }}</p><p v-if="activity.error" class="error">{{ activity.error }}</p></div><time :datetime="activity.at">{{ stamp(activity.at) }}</time></li></ol></template>
+          <template v-if="sync.tab === 'activity'">
+            <p v-if="!selected.activityCount" class="muted">{{ t("尚无已核实的同步活动") }}</p>
+            <ol v-else-if="activities" v-memo="[activities, i18n.locale, new Date().toDateString()]" class="activities">
+              <li v-for="activity in activities" :key="activity.id">
+                <Icon :name="activity.direction === 'upload' ? 'upload' : activity.direction === 'download' ? 'download' : 'file'" :size="17" />
+                <div><strong>{{ activity.path }}</strong><p>{{ syncDirectionName(activity.direction) }} · {{ syncActionName(activity.action) }} · {{ syncActionName(activity.result) }}</p><p v-if="activity.error" class="error">{{ activity.error }}</p></div>
+                <time :datetime="activity.at">{{ stamp(activity.at) }}</time>
+              </li>
+            </ol>
+          </template>
           <template v-else-if="sync.tab === 'issues'">
-            <section v-if="selected.deletePlan" class="issue"><h3>{{ t("删除保护 · 等待确认") }}</h3><p>{{ t("这批删除尚未执行，请核对详细清单，或先处理源文件夹后再重新检查。") }}</p><button @click="openSyncDialog('deletes', selected)">{{ t("审阅这批删除") }}</button></section>
-            <section v-for="issue in selected.issues" :key="issue.id" class="issue"><h3>{{ issue.path || t('同步根目录') }}</h3><p>{{ issue.reason }}</p><button v-if="issue.keepName && ['conflict', 'target-edited'].includes(issue.kind)" @click="openSyncDialog('conflict', selected, issue)">{{ t("保留两者") }}</button><p v-else class="muted">{{ t("请先处理异常项后再重新检查，PKP 不会擅自覆盖或重命名文件。") }}</p></section>
-            <p v-if="!selected.issues.length && !selected.deletePlan && !syncNeedsAttention(selected)" class="muted">{{ t("暂无需要处理的问题") }}</p>
-            <div v-if="syncNeedsAttention(selected) && !selected.issues.length && !selected.deletePlan" class="issue"><p>{{ selected.error || syncStateName(selected) }}</p><button v-if="selected.state === 'repair'" @click="openSyncEdit(selected)">{{ t("重新连接并预览") }}</button><button v-else :disabled="sync.busy[selected.id]" @click="syncPairAction(selected, 'scan')">{{ t("立即检查") }}</button></div>
+            <section v-if="details?.deletePlan" class="issue"><h3>{{ t("删除保护 · 等待确认") }}</h3><p>{{ t("这批删除尚未执行，请核对详细清单，或先处理源文件夹后再重新检查。") }}</p><button @click="openSyncDialog('deletes', selected)">{{ t("审阅这批删除") }}</button></section>
+            <section v-for="issue in details?.issues" :key="issue.id" class="issue"><h3>{{ issue.path || t('同步根目录') }}</h3><p>{{ issue.reason }}</p><button v-if="issue.keepName && ['conflict', 'target-edited'].includes(issue.kind)" @click="openSyncDialog('conflict', selected, issue)">{{ t("保留两者") }}</button><p v-else class="muted">{{ t("请先处理异常项后再重新检查，PKP 不会擅自覆盖或重命名文件。") }}</p></section>
+            <p v-if="!selected.issueCount && !selected.hasDeletePlan && !syncNeedsAttention(selected)" class="muted">{{ t("暂无需要处理的问题") }}</p>
+            <div v-if="syncNeedsAttention(selected) && !selected.issueCount && !selected.hasDeletePlan" class="issue"><p>{{ selected.error || syncStateName(selected) }}</p><button v-if="selected.state === 'repair'" @click="openSyncEdit(selected)">{{ t("重新连接并预览") }}</button><button v-else :disabled="sync.busy[selected.id]" @click="syncPairAction(selected, 'scan')">{{ t("立即检查") }}</button></div>
           </template>
           <template v-else><dl class="settings"><dt>{{ t("所属账号") }}</dt><dd>{{ accountName(selected.account) }}</dd><dt>{{ t("同步方式") }}</dt><dd>{{ syncModeName(selected.mode) }}</dd><dt>{{ t("跟随删除") }}</dt><dd>{{ selected.deletes[selected.mode] ? t("开启 · 已跟踪删除移入回收站") : t("关闭 · 保留另一端") }}</dd></dl><p class="muted">{{ t("更改文件夹、同步方式或删除规则后，需要重新扫描并确认计划。") }}</p><div class="setting-actions"><button @click="openSyncEdit(selected)">{{ t("修改并重新预览") }}</button><button class="remove danger-action" :disabled="sync.busy[selected.id]" @click="openSyncDialog('remove', selected)">{{ t("移除同步") }}</button></div><p class="muted">{{ t("移除后，已同步完成的本地与云端文件均会保留。") }}</p></template>
         </div>

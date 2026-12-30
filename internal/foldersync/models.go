@@ -92,6 +92,35 @@ type Pair struct {
 	DeletePlan  *Preview   `json:"deletePlan"`
 }
 
+// Overview is a self-contained status update. Its revision orders concurrent
+// notifications and RPC replies, and is never part of the durable manifest.
+type Overview struct {
+	Revision uint64       `json:"revision"`
+	Pairs    []PairStatus `json:"pairs"`
+}
+
+type PairStatus struct {
+	Config
+	State          string   `json:"state"`
+	Phase          string   `json:"phase"`
+	Error          string   `json:"error"`
+	Paused         bool     `json:"paused"`
+	LastAttempt    string   `json:"lastAttempt"`
+	LastSuccess    string   `json:"lastSuccess"`
+	Progress       Progress `json:"progress"`
+	DetailsVersion uint64   `json:"detailsVersion"`
+	ActivityCount  int      `json:"activityCount"`
+	IssueCount     int      `json:"issueCount"`
+	HasDeletePlan  bool     `json:"hasDeletePlan"`
+}
+
+type PairDetails struct {
+	Version    uint64     `json:"version"`
+	Issues     []Issue    `json:"issues"`
+	Activities []Activity `json:"activities"`
+	DeletePlan *Preview   `json:"deletePlan"`
+}
+
 type Change struct {
 	ID        string `json:"id"`
 	Path      string `json:"path"`
@@ -151,5 +180,5 @@ type Backend interface {
 type Options struct {
 	Dir      string
 	Backend  func(account string) (Backend, error)
-	OnChange func([]Pair)
+	OnChange func(Overview)
 }

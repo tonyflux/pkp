@@ -155,13 +155,110 @@ func TestPreviewReadsOnlyAndStartRejectsStalePlan(t *testing.T) {
 		t.Fatalf("stale plan executed: %v %+v", err, changed)
 	}
 }
+
+func TestSyncSummariesKeepOrderAndConflictAttention(t *testing.T) {
+	m := Manager{pairs: map[string]*runtimePair{}}
+	for _, p := range []Pair{
+		{Config: Config{ID: "z", Account: "second"}, State: "idle", Issues: []Issue{{Path: "changed"}}},
+		{Config: Config{ID: "a", Account: "first"}, State: "syncing", Progress: Progress{Done: 25, Total: 100, Completed: 1, Files: 2}},
+	} {
+		m.pairs[p.ID] = &runtimePair{record: pairRecord{Pair: p}}
+	}
+	rows := m.Summaries()
+	if len(rows) != 2 || rows[0].Account != "first" || rows[0].State != "syncing" || rows[0].HasIssues || rows[0].Progress != m.pairs["a"].record.Pair.Progress || rows[1].Account != "second" || !rows[1].HasIssues {
+		t.Fatalf("wrong native indicators: %+v", rows)
+	}
+}
+
+func TestSyncProgressSnapshotsCannotChangeOwnedData(t *testing.T) {
+	config := previewConfig("path")
+	config.ID = "sync"
+	p := Pair{Config: config, Activities: []Activity{{Path: "done"}},
+		Issues:     []Issue{{Local: &Node{ID: "local"}, Cloud: &Node{Ancestors: []string{"root"}}}},
+		DeletePlan: &Preview{Config: previewConfig("path"), Changes: []Change{{Path: "delete"}}}}
+	r := &runtimePair{record: pairRecord{Pair: p}}
+	m := &Manager{pairs: map[string]*runtimePair{"sync": r}}
+	var state Overview
+	m.opts.OnChange = func(s Overview) { state = s }
+	update := m.progress(r, &operation{Path: "copy", Direction: "upload"})
+	update(10, 100)
+	first := state
+	got := first.Pairs[0]
+	if got.ActivityCount != 1 || got.IssueCount != 1 || !got.HasDeletePlan || m.Details("other", got.ID) != nil {
+		t.Fatalf("invalid overview or account isolation: %+v", got)
+	}
+	got.Deletes[Bidirectional] = false
+	details := m.Details(got.Account, got.ID)
+	details.Activities[0].Path = "mutated"
+	details.Issues[0].Local.ID = "unrelated"
+	details.Issues[0].Cloud.Ancestors[0] = "other"
+	details.DeletePlan.Config.Deletes[Bidirectional] = false
+	details.DeletePlan.Changes[0].Path = "other"
+	update(50, 100)
+	row := state.Pairs[0]
+	if first.Revision >= state.Revision || row.DetailsVersion != details.Version || got.Progress.Done != 10 || row.Progress.Done != 50 || !row.Deletes[Bidirectional] {
+		t.Fatalf("inconsistent progress: %+v", state)
+	}
+	fresh := m.Details(row.Account, row.ID)
+	if fresh.Activities[0].Path != "done" || fresh.Issues[0].Local.ID != "local" || fresh.Issues[0].Cloud.Ancestors[0] != "root" || !fresh.DeletePlan.Config.Deletes[Bidirectional] || fresh.DeletePlan.Changes[0].Path != "delete" {
+		t.Fatalf("event changed subsequent snapshot: %+v", fresh)
+	}
+}
+
+type changingListing struct {
+	*memoryCloud
+	change func()
+}
+
+func (b *changingListing) List(ctx context.Context, id string) ([]Node, error) {
+	rows, err := b.memoryCloud.List(ctx, id)
+	if b.change != nil {
+		b.change()
+		b.change = nil
+	}
+	return rows, err
+}
+
+func TestPreviewRejectsChangesDuringClosingScan(t *testing.T) {
+	for _, side := range []string{"local", "cloud", "skipped"} {
+		t.Run(side, func(t *testing.T) {
+			m, cloud, root := newTestManager(t)
+			writeSyncFile(t, root, "local", "one")
+			cloud.nodes["file"] = Node{ID: "file", Name: "file", ParentID: "root", Size: 3, Version: "first"}
+			cloud.bytes["file"] = []byte("two")
+			backend := &changingListing{memoryCloud: cloud, change: func() {
+				switch side {
+				case "local":
+					writeSyncFile(t, root, "local", "new")
+				case "cloud":
+					n := cloud.nodes["file"]
+					n.Version = "second"
+					cloud.nodes[n.ID] = n
+				case "skipped":
+					writeSyncFile(t, root, "new.part", "partial")
+				}
+			}}
+			m.opts.Backend = func(string) (Backend, error) { return backend, nil }
+			if p, err := m.Preview(t.Context(), previewConfig(root)); !errors.Is(err, ErrChanged) || p.ID != "" || cloud.writes != 0 {
+				t.Fatalf("published a changed tree: %+v %v", p, err)
+			}
+		})
+	}
+}
+
 func TestSuccessfulFileCommitsBaselineAndNoNormalHistory(t *testing.T) {
 	m, b, root := newTestManager(t)
 	if err := os.WriteFile(filepath.Join(root, "x"), []byte("actual bytes"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	pair := pairFromPreview(t, m, previewConfig(root))
+	before := m.Overview().Pairs[0]
 	m.reconcile(m.pairs[pair.ID])
+	row := m.Overview().Pairs[0]
+	details := m.Details(pair.Account, pair.ID)
+	if row.DetailsVersion == before.DetailsVersion || details.Version != row.DetailsVersion || row.ActivityCount != 1 || details.Activities[0].Path != "x" {
+		t.Fatalf("committed activity not published: %+v %+v", row, details)
+	}
 	p := m.List()[0]
 	if p.State != "idle" || p.LastSuccess == "" || len(p.Activities) != 1 {
 		t.Fatalf("untrue completion: %+v", p)
@@ -338,8 +435,8 @@ func TestConcurrentRemoveAndRemoveAccountKeepReplacement(t *testing.T) {
 	// releases runMu, so the waiting removers encounter a reused ID.
 	removed, resume := make(chan struct{}), make(chan struct{})
 	opts := original.opts
-	opts.OnChange = func(pairs []Pair) {
-		if len(pairs) == 0 {
+	opts.OnChange = func(state Overview) {
+		if len(state.Pairs) == 0 {
 			close(removed)
 			select {
 			case <-resume:

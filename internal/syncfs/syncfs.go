@@ -436,6 +436,10 @@ func fileStamp(ctx context.Context, info fs.FileInfo, path string) (stamp, error
 	if err != nil {
 		return stamp{}, err
 	}
+	return stampForID(ctx, info, path, id)
+}
+
+func stampForID(ctx context.Context, info fs.FileInfo, path, id string) (stamp, error) {
 	version := platformVersion(ctx, info, path)
 	if version == "" {
 		if err := ctx.Err(); err != nil {
@@ -460,11 +464,16 @@ func versionHash(version string) string {
 	return ""
 }
 
+// Hashing a tree is sequential within a scan. Reuse the scratch space, not
+// the hash state or the evidence used to validate each file.
+var hashBuffers = sync.Pool{New: func() any { return new([256 << 10]byte) }}
+
 func hashFile(ctx context.Context, f *os.File) (string, error) {
 	digest := sha256.New()
-	buf := make([]byte, 256*1024)
+	buf := hashBuffers.Get().(*[256 << 10]byte)
+	defer hashBuffers.Put(buf)
 	for {
-		n, err := f.Read(buf)
+		n, err := f.Read(buf[:])
 		if n > 0 {
 			_, _ = digest.Write(buf[:n])
 		}
@@ -625,7 +634,8 @@ func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, 
 	}
 	var entries []Entry
 	var skipped []Skipped
-	observed := make(map[string]stamp)
+	observed := make(map[string]stamp, len(cache))
+	stageKey := CollisionKey(stageName, root)
 	var walk func(string) error
 	walk = func(rel string) error {
 		if err := ctx.Err(); err != nil {
@@ -642,7 +652,7 @@ func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, 
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || isReparse(info) {
 			return ErrUnstable
 		}
-		volume, _, err := platformFile(info, absolute)
+		volume, fileID, err := platformFile(info, absolute)
 		if err != nil {
 			return err
 		}
@@ -658,7 +668,7 @@ func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, 
 				return ErrUnsupported
 			}
 		}
-		st, err := fileStamp(ctx, info, absolute)
+		st, err := stampForID(ctx, info, absolute, fileID)
 		if err != nil {
 			return err
 		}
@@ -672,7 +682,7 @@ func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, 
 		if err != nil {
 			return pathError(absolute, err)
 		}
-		keys := make(map[string]string)
+		keys := make(map[string]string, len(children))
 		for _, child := range children {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -687,7 +697,8 @@ func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, 
 			if err != nil {
 				return ErrUnstable
 			}
-			if CollisionKey(name, root) == CollisionKey(stageName, root) && rel == "" {
+			key := CollisionKey(name, root)
+			if rel == "" && key == stageKey {
 				if name != stageName {
 					return ErrStageOccupied
 				}
@@ -708,7 +719,6 @@ func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, 
 				skipped = append(skipped, Skipped{Path: sub, Reason: err.Error()})
 				continue
 			}
-			key := CollisionKey(name, root)
 			if other, ok := keys[key]; ok && other != sub {
 				skipped = append(skipped, Skipped{Path: other, Reason: ErrCollision.Error()}, Skipped{Path: sub, Reason: ErrCollision.Error()})
 			} else {
@@ -718,14 +728,14 @@ func Scan(ctx context.Context, root Identity, cache map[string]Entry) ([]Entry, 
 				skipped = append(skipped, Skipped{Path: sub, Reason: i18n.T("不支持同步此特殊文件")})
 				continue
 			}
-			volume, _, err := platformFile(childInfo, path)
+			volume, fileID, err := platformFile(childInfo, path)
 			if err != nil {
 				return err
 			}
 			if volume != root.Volume {
 				return ErrRootChanged
 			}
-			st, err := fileStamp(ctx, childInfo, path)
+			st, err := stampForID(ctx, childInfo, path, fileID)
 			if err != nil {
 				return err
 			}

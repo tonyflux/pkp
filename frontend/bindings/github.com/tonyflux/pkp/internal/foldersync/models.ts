@@ -57,6 +57,15 @@ export interface Node {
     "ancestors"?: string[] | null;
 }
 
+/**
+ * Overview is a self-contained status update. Its revision orders concurrent
+ * notifications and RPC replies, and is never part of the durable manifest.
+ */
+export interface Overview {
+    "revision": number;
+    "pairs": PairStatus[] | null;
+}
+
 export interface Pair {
     "id": string;
     "account": string;
@@ -76,6 +85,35 @@ export interface Pair {
     "activities": Activity[] | null;
     "progress": Progress;
     "deletePlan": Preview | null;
+}
+
+export interface PairDetails {
+    "version": number;
+    "issues": Issue[] | null;
+    "activities": Activity[] | null;
+    "deletePlan": Preview | null;
+}
+
+export interface PairStatus {
+    "id": string;
+    "account": string;
+    "name": string;
+    "localPath": string;
+    "cloudId": string;
+    "cloudPath": string;
+    "mode": string;
+    "deletes": { [_ in string]?: boolean } | null;
+    "state": string;
+    "phase": string;
+    "error": string;
+    "paused": boolean;
+    "lastAttempt": string;
+    "lastSuccess": string;
+    "progress": Progress;
+    "detailsVersion": number;
+    "activityCount": number;
+    "issueCount": number;
+    "hasDeletePlan": boolean;
 }
 
 export interface Preview {

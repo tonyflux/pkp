@@ -47,7 +47,7 @@ func init() {
 	application.RegisterEvent[services.IndexProgress](services.EventIndexProgress)
 	application.RegisterEvent[services.UploadTask](services.EventUploadState)
 	application.RegisterEvent[services.DownloadTask](services.EventDownloadState)
-	application.RegisterEvent[[]foldersync.Pair](services.EventSyncState)
+	application.RegisterEvent[foldersync.Overview](services.EventSyncState)
 	application.RegisterEvent[application.Void](services.EventAccounts)
 	application.RegisterEvent[services.OrganizeProgress](services.EventOrganizeProgress)
 	application.RegisterEvent[services.RemoveProgress](services.EventRemoveProgress)

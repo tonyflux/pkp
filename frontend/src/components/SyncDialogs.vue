@@ -3,13 +3,19 @@ import { computed } from "vue";
 import { accountName } from "../store";
 import { bytes, shownPath, stamp } from "../format";
 import { t } from "../i18n";
-import { confirmSyncDialog, sync, syncDialog, syncDirectionName, type SyncNode } from "../syncstore";
+import { confirmSyncDialog, dialogPair as pair, syncDetails, syncDialog, syncDirectionName, type SyncNode } from "../syncstore";
 import SyncModal from "./SyncModal.vue";
 import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
-const pair = computed(() => sync.pairs.find((p) => p.id === syncDialog.pairID));
+const latest = computed(() => pair.value && syncDetails(pair.value));
 const title = computed(() => syncDialog.kind === "remove" ? t("移除同步") : syncDialog.kind === "deletes" ? t("这次删除需要审阅") : t("保留冲突的两个版本"));
-const changed = computed(() => syncDialog.kind === "deletes" ? pair.value?.deletePlan?.id !== syncDialog.preview?.id : syncDialog.kind === "conflict" ? !pair.value?.issues.some((issue) => issue.id === syncDialog.issue?.id && issue.keepName === syncDialog.issue?.keepName) : false);
+const reviewing = computed(() => !latest.value && !!pair.value && (syncDialog.kind === "deletes" ? pair.value.hasDeletePlan : syncDialog.kind === "conflict" && pair.value.issueCount > 0));
+const changed = computed(() => {
+  if (reviewing.value) return false;
+  if (syncDialog.kind === "deletes") return !syncDialog.preview || latest.value?.deletePlan?.id !== syncDialog.preview.id;
+  if (syncDialog.kind === "conflict") return !latest.value?.issues.some(issue => issue.id === syncDialog.issue?.id && issue.keepName === syncDialog.issue?.keepName);
+  return false;
+});
 const deletions = computed(() => syncDialog.preview?.changes.filter((change) => change.action === "trash") ?? []);
 const sources = computed(() => [{ label: t("本地文件夹"), node: syncDialog.issue?.local }, { label: t("云端文件夹"), node: syncDialog.issue?.cloud }] as { label: string; node: SyncNode | null | undefined }[]);
 const mapping = computed(() => {
@@ -52,7 +58,7 @@ const mapping = computed(() => {
     <p v-if="syncDialog.error" class="error" role="alert">{{ syncDialog.error }}</p>
     <template #footer>
       <button data-autofocus :disabled="syncDialog.working" @click="syncDialog.kind = ''">{{ syncDialog.kind === 'remove' ? t("保留同步") : syncDialog.kind === 'deletes' ? t("暂不删除") : t("稍后处理") }}</button>
-      <button :class="syncDialog.kind === 'conflict' ? 'primary' : 'confirm-danger'" :disabled="syncDialog.working || changed || (syncDialog.kind === 'deletes' && !syncDialog.acknowledged) || (syncDialog.kind === 'conflict' && !syncDialog.issue?.keepName)" @click="confirmSyncDialog"><Orbit v-if="syncDialog.working" :size="16" />{{ syncDialog.working ? t("正在处理…") : syncDialog.kind === 'remove' ? t("确认移除") : syncDialog.kind === 'deletes' ? t("确认这批删除") : t("保留两者") }}</button>
+      <button :class="syncDialog.kind === 'conflict' ? 'primary' : 'confirm-danger'" :disabled="syncDialog.working || reviewing || changed || (syncDialog.kind === 'deletes' && !syncDialog.acknowledged) || (syncDialog.kind === 'conflict' && !syncDialog.issue?.keepName)" @click="confirmSyncDialog"><Orbit v-if="syncDialog.working" :size="16" />{{ syncDialog.working ? t("正在处理…") : syncDialog.kind === 'remove' ? t("确认移除") : syncDialog.kind === 'deletes' ? t("确认这批删除") : t("保留两者") }}</button>
     </template>
   </SyncModal>
 </template>

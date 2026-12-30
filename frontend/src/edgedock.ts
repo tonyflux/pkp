@@ -2,7 +2,7 @@
  * Right-edge Obsidian Liquid Status Notch: pure metric builders and preference
  * persistence for the 3-ring telemetry capsule + morphing liquid gear trigger.
  */
-import type { DownloadTask, IndexProgress, QuotaInfo, TaskSummary, UploadTask } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import type { EdgeTransfers, IndexProgress, QuotaInfo } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import { bytes } from "./format";
 import { t } from "./i18n";
 
@@ -130,10 +130,6 @@ export function computeQuotaRing(quota: QuotaInfo | null): EdgeRingMetric {
   };
 }
 
-const ACTIVE_UPLOAD_STATES = new Set(["uploading", "queued", "hashing", "preparing"]);
-const ACTIVE_DOWNLOAD_STATES = new Set(["downloading", "queued", "preparing"]);
-const FAILED_LOCAL_STATES = new Set(["failed", "error", "interrupted"]);
-
 export type EdgeDockYPreset = "top" | "middle" | "bottom" | "";
 
 export function edgeDockYPreset(yRatio: number): EdgeDockYPreset {
@@ -143,70 +139,9 @@ export function edgeDockYPreset(yRatio: number): EdgeDockYPreset {
   return "";
 }
 
-interface LocalTransferTotals {
-  activeCount: number;
-  failedCount: number;
-  progressSum: number;
-  allLocal: boolean;
-  byteTotal: number;
-  byteDone: number;
-}
-
-function collectLocalTransfers(
-  items: readonly { state: string; error?: string; size: number; done: number }[],
-  activeStates: ReadonlySet<string>,
-  acc: LocalTransferTotals,
-) {
-  for (const item of items) {
-    if (FAILED_LOCAL_STATES.has(item.state) || (!!item.error && item.state !== "done" && item.state !== "cancelled")) {
-      acc.failedCount += 1;
-      continue;
-    }
-    if (!activeStates.has(item.state)) continue;
-    acc.activeCount += 1;
-    const pct = item.size > 0 ? Math.min(100, Math.max(0, (item.done / item.size) * 100)) : 0;
-    acc.progressSum += pct;
-    if (item.size > 0) {
-      acc.byteTotal += item.size;
-      acc.byteDone += Math.min(item.size, Math.max(0, item.done));
-    } else {
-      acc.allLocal = false;
-    }
-  }
-}
-
-export function computeTransferRing(
-  uploads: readonly UploadTask[],
-  downloads: readonly DownloadTask[],
-  cloudTasks: readonly TaskSummary[],
-): EdgeRingMetric {
-  const acc: LocalTransferTotals = {
-    activeCount: 0,
-    failedCount: 0,
-    progressSum: 0,
-    allLocal: true,
-    byteTotal: 0,
-    byteDone: 0,
-  };
-  collectLocalTransfers(uploads, ACTIVE_UPLOAD_STATES, acc);
-  collectLocalTransfers(downloads, ACTIVE_DOWNLOAD_STATES, acc);
-
-  for (const tk of cloudTasks) {
-    if (tk.phase === "PHASE_TYPE_ERROR") {
-      acc.failedCount += 1;
-      continue;
-    }
-    if (tk.phase === "PHASE_TYPE_RUNNING" || tk.phase === "PHASE_TYPE_PENDING") {
-      acc.activeCount += 1;
-      acc.allLocal = false;
-      acc.progressSum += Math.min(100, Math.max(0, tk.progress));
-    }
-  }
-
+export function computeTransferRing(acc: EdgeTransfers = { activeCount: 0, failedCount: 0, percent: 0 }): EdgeRingMetric {
   if (acc.activeCount > 0) {
-    const percent = Math.round(
-      acc.allLocal && acc.byteTotal > 0 ? Math.min(100, Math.max(0, (acc.byteDone / acc.byteTotal) * 100)) : acc.progressSum / acc.activeCount,
-    );
+    const percent = Math.round(acc.percent);
     return {
       id: "transfers",
       label: t("实时传输"),

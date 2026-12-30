@@ -27,7 +27,7 @@ function pointerEvent(type: string, init: MouseEventInit & { pointerId?: number 
 describe("desktop edge island", () => {
   it("shows real values, opens ring actions, and keeps unknown progress empty", async () => {
     const trigger = vi.fn();
-    const rings = [computeQuotaRing(null), computeTransferRing([], [], []), context];
+    const rings = [computeQuotaRing(null), computeTransferRing(), context];
     const host = document.createElement("div");
     document.body.append(host);
     app = createApp({ render: () => h(EdgeStatusNotch, { rings, collapsed: false, locked: false, onTrigger: trigger }) });
@@ -44,7 +44,7 @@ describe("desktop edge island", () => {
 
   it("reflects transfer activity and failures without changing progress or actions", async () => {
     const trigger = vi.fn();
-    const transfer = reactive<EdgeRingMetric>(computeTransferRing([], [], []));
+    const transfer = reactive<EdgeRingMetric>(computeTransferRing());
     const host = document.createElement("div");
     document.body.append(host);
     app = createApp({
@@ -76,7 +76,7 @@ describe("desktop edge island", () => {
     document.body.append(host);
     app = createApp({
       render: () => h(EdgeStatusNotch, {
-        rings: [computeQuotaRing(null), computeTransferRing([], [], []), context],
+        rings: [computeQuotaRing(null), computeTransferRing(), context],
         collapsed: false, locked: false, expanded: true, onExpandBounds: expand,
       }),
     });
@@ -116,7 +116,7 @@ describe("desktop edge island", () => {
     document.body.append(host);
     app = createApp({
       render: () => h(EdgeStatusNotch, {
-        rings: [computeQuotaRing(null), computeTransferRing([], [], []), context],
+        rings: [computeQuotaRing(null), computeTransferRing(), context],
         collapsed: collapsed.value, locked: locked.value,
         expanded: true, onExpandBounds: expand, onOpen: open,
         onCollapse: (value: boolean) => { collapsed.value = value; },
@@ -149,7 +149,7 @@ describe("desktop edge island", () => {
     document.body.append(host);
     app = createApp({
       render: () => h(EdgeStatusNotch, {
-        rings: [computeQuotaRing(null), computeTransferRing([], [], []), context],
+        rings: [computeQuotaRing(null), computeTransferRing(), context],
         collapsed: false,
         locked: false,
         expanded: true,
@@ -199,7 +199,7 @@ describe("desktop edge island", () => {
     document.body.append(host);
     app = createApp({
       render: () => h(EdgeStatusNotch, {
-        rings: [computeQuotaRing(null), computeTransferRing([], [], []), context],
+        rings: [computeQuotaRing(null), computeTransferRing(), context],
         collapsed: true,
         locked: false,
         expanded: true,
@@ -265,7 +265,7 @@ describe("desktop edge island", () => {
     document.body.append(host);
     app = createApp({
       render: () => h(EdgeStatusNotch, {
-        rings: [computeQuotaRing(null), computeTransferRing([], [], []), context],
+        rings: [computeQuotaRing(null), computeTransferRing(), context],
         collapsed: false,
         locked: false,
         expanded: true,
@@ -330,7 +330,7 @@ describe("desktop edge island", () => {
     document.body.append(host);
     app = createApp({
       render: () => h(EdgeStatusNotch, {
-        rings: [computeQuotaRing(null), computeTransferRing([], [], []), context],
+        rings: [computeQuotaRing(null), computeTransferRing(), context],
         collapsed: false,
         locked: false,
         expanded: true,
@@ -397,7 +397,7 @@ describe("desktop edge island", () => {
     document.body.append(host);
     app = createApp({
       render: () => h(EdgeStatusNotch, {
-        rings: [computeQuotaRing(null), computeTransferRing([], [], []), context],
+        rings: [computeQuotaRing(null), computeTransferRing(), context],
         collapsed: collapsed.value,
         locked: false,
         expanded: true,

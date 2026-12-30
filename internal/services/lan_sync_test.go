@@ -78,7 +78,8 @@ func TestLANCloudReusesPublishedSyncOriginalWithoutNewTransfers(t *testing.T) {
 	pairID := started.Pair.ID
 	deadline := time.Now().Add(20 * time.Second)
 	for {
-		pairs, err := svc.SyncPairs()
+		state, err := svc.SyncOverview()
+		pairs := state.Pairs
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,8 +115,8 @@ func TestLANCloudReusesPublishedSyncOriginalWithoutNewTransfers(t *testing.T) {
 	if len(account.downloadQueue().List()) != 0 {
 		t.Fatal("sync/share reuse created an ordinary desktop download")
 	}
-	pairs, _ := svc.SyncPairs()
-	if len(pairs) != 1 || !pairs[0].Paused {
+	state, _ := svc.SyncOverview()
+	if len(state.Pairs) != 1 || !state.Pairs[0].Paused {
 		t.Fatal("shared access changed the owner's paused synchronization")
 	}
 	// An unchanged mtime and size must not allow a modified local original through the proof cache.

@@ -91,6 +91,15 @@ func digest(v any) string {
 	return hex.EncodeToString(h[:])
 }
 
+// Large trees use the checkpoint encoding without Marshal's extra copy.
+// The digest must match existing operation and approval IDs byte for byte.
+func treeDigest(v any) string {
+	h := sha256.New()
+	_ = json.NewEncoder(compactJSON{h}).Encode(v)
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(h.Sum(sum[:0]))
+}
+
 func atomicJSON(path string, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -198,7 +207,7 @@ func (m *Manager) removalProofLocked() string {
 		v.Pair.State, v.Pair.Error, v.Pair.Phase, v.Pair.Progress = "", "", "", Progress{}
 		records[id] = evidence{v, v.Baseline}
 	}
-	return digest(records)
+	return treeDigest(records)
 }
 
 func (m *Manager) saveLocked() error {
@@ -259,6 +268,24 @@ func (m *Manager) retryRemovalLocked(w *removalWrite) error {
 	return nil
 }
 
+// A periodic read-only pass doesn't need a new generation if both the
+// observed evidence and the durable copy still match the committed hash.
+// Missing or damaged files take the ordinary new-generation path.
+func (m *Manager) unchangedBaseline(r *pairRecord) bool {
+	if len(r.Operations) != 0 || r.Version == "" || treeDigest(baselineFile{Version: r.Version, Entries: r.Baseline}) != r.BaselineHash {
+		return false
+	}
+	path := filepath.Join(m.opts.Dir, r.Pair.ID, "baseline-"+r.Version+".json")
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	return err == nil && hex.EncodeToString(h.Sum(nil)) == r.BaselineHash
+}
+
 // Baseline generations are immutable: a crash before the manifest commit leaves
 // the previous complete generation usable, rather than half-committing evidence.
 func (m *Manager) saveBaselineLocked(r *runtimePair) error {
@@ -283,11 +310,4 @@ func (m *Manager) saveBaselineLocked(r *runtimePair) error {
 		return err
 	}
 	return nil
-}
-
-func clone[T any](v T) T {
-	b, _ := json.Marshal(v)
-	var c T
-	_ = json.Unmarshal(b, &c)
-	return c
 }

@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -30,14 +32,17 @@ type runtimePair struct {
 	completedVersion string
 	completedPaths   map[string]string
 	completedPending map[string]struct{}
+	detailsVersion   uint64
 }
 
 type pendingPreview struct {
-	plan     *plan
-	identity syncfs.Identity
-	owner    string
-	old      *runtimePair
-	starting bool
+	preview     Preview
+	fingerprint string
+	snapshot    *snapshot
+	identity    syncfs.Identity
+	owner       string
+	old         *runtimePair
+	starting    bool
 }
 
 type Manager struct {
@@ -55,6 +60,7 @@ type Manager struct {
 	cancel      context.CancelFunc
 	wg          sync.WaitGroup
 	closed      bool
+	revision    uint64
 }
 
 func New(opts Options) (*Manager, error) {
@@ -123,7 +129,7 @@ func (m *Manager) readBaseline(v *pairRecord) (map[string]baseline, error) {
 		return nil, ErrRepair
 	}
 	if err := readJSON(filepath.Join(m.opts.Dir, v.Pair.ID, "baseline-"+v.Version+".json"), &b); err != nil ||
-		b.Version != v.Version || digest(b) != v.BaselineHash || !validBaseline(b.Entries) {
+		b.Version != v.Version || treeDigest(b) != v.BaselineHash || !validBaseline(b.Entries) {
 		return nil, errors.Join(ErrRepair, err)
 	}
 	return b.Entries, nil
@@ -162,18 +168,114 @@ func containsTraversal(p string) bool {
 	return false
 }
 
+// Public snapshots outlive the lock. Strings are immutable; copy the mutable
+// containers instead of encoding and parsing the full history on every tick.
+func (p Preview) clone() Preview {
+	p.Config.Deletes = maps.Clone(p.Config.Deletes)
+	p.Changes = slices.Clone(p.Changes)
+	return p
+}
+
+func cloneNode(n *Node) *Node {
+	if n == nil {
+		return nil
+	}
+	c := *n
+	c.Ancestors = slices.Clone(n.Ancestors)
+	return &c
+}
+
+func (p Pair) clone() Pair {
+	p.Deletes = maps.Clone(p.Deletes)
+	p.Activities = slices.Clone(p.Activities)
+	p.Issues = slices.Clone(p.Issues)
+	for i := range p.Issues {
+		issue := &p.Issues[i]
+		issue.Local, issue.Cloud = cloneNode(issue.Local), cloneNode(issue.Cloud)
+	}
+	if p.DeletePlan != nil {
+		p.DeletePlan = new(p.DeletePlan.clone())
+	}
+	return p
+}
+
 func (m *Manager) List() []Pair { m.mu.Lock(); defer m.mu.Unlock(); return m.listLocked() }
 func (m *Manager) listLocked() []Pair {
 	out := make([]Pair, 0, len(m.pairs))
 	for _, r := range m.pairs {
-		out = append(out, clone(r.record.Pair))
+		out = append(out, r.record.Pair.clone())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
+
+// PairSummary is the status needed by native indicators, without the full
+// activity history, conflict evidence or pending deletion plan.
+type PairSummary struct {
+	ID, Account, State string
+	HasIssues          bool
+	Progress           Progress
+}
+
+// Summaries follows List's pair order so the dock's rings don't move.
+func (m *Manager) Summaries() []PairSummary {
+	m.mu.Lock()
+	out := make([]PairSummary, 0, len(m.pairs))
+	for _, r := range m.pairs {
+		p := &r.record.Pair
+		out = append(out, PairSummary{ID: p.ID, Account: p.Account, State: p.State, HasIssues: len(p.Issues) != 0, Progress: p.Progress})
+	}
+	m.mu.Unlock()
+	if len(out) > 1 {
+		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	}
+	return out
+}
+
+// A new configuration, scan result or committed operation can change the
+// detail pane. Byte progress cannot. Use a manager-wide version so reusing
+// a removed ID never reuses its previous details. Caller holds m.mu.
+func (m *Manager) detailsChangedLocked(r *runtimePair) {
+	m.revision++
+	r.detailsVersion = m.revision
+}
+
+func (m *Manager) Overview() Overview {
+	m.mu.Lock()
+	m.revision++
+	out := Overview{Revision: m.revision, Pairs: make([]PairStatus, 0, len(m.pairs))}
+	for _, r := range m.pairs {
+		p := &r.record.Pair
+		row := PairStatus{
+			Config: p.Config, State: p.State, Phase: p.Phase, Error: p.Error, Paused: p.Paused,
+			LastAttempt: p.LastAttempt, LastSuccess: p.LastSuccess, Progress: p.Progress,
+			DetailsVersion: r.detailsVersion, ActivityCount: len(p.Activities),
+			IssueCount: len(p.Issues), HasDeletePlan: p.DeletePlan != nil,
+		}
+		row.Deletes = maps.Clone(p.Deletes)
+		out.Pairs = append(out.Pairs, row)
+	}
+	m.mu.Unlock()
+	sort.Slice(out.Pairs, func(i, j int) bool { return out.Pairs[i].ID < out.Pairs[j].ID })
+	return out
+}
+
+// Details returns nil when the selected relationship has been removed or
+// replaced by another account while its page was opening.
+func (m *Manager) Details(account, id string) *PairDetails {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.pairs[id]
+	if r == nil || r.record.Pair.Account != account {
+		return nil
+	}
+	p := r.record.Pair.clone()
+	return &PairDetails{Version: r.detailsVersion, Issues: p.Issues, Activities: p.Activities, DeletePlan: p.DeletePlan}
+}
+
 func (m *Manager) notify() {
 	if m.opts.OnChange != nil {
-		m.opts.OnChange(m.List())
+		m.opts.OnChange(m.Overview())
 	}
 }
 func (m *Manager) StartLoop(ctx context.Context) {
@@ -257,7 +359,7 @@ func normalize(c Config) (Config, error) {
 	if c.Deletes == nil {
 		c.Deletes = map[string]bool{Bidirectional: true, Backup: false, Download: false}
 	} else {
-		c.Deletes = clone(c.Deletes)
+		c.Deletes = maps.Clone(c.Deletes)
 	}
 	if c.ID == "" {
 		c.ID = uid()
@@ -414,8 +516,10 @@ func (m *Manager) Preview(ctx context.Context, c Config) (Preview, error) {
 		r := old.record
 		owner = r.Owner
 		if !resetBaseline(r.Pair.Config, c) && !r.Repair {
-			base = clone(r.Baseline)
-			previous = clone(r.Snapshot)
+			// runMu excludes baseline/snapshot writers through planning.
+			// The pending preview only retains the newly collected snapshot.
+			base = r.Baseline
+			previous = r.Snapshot
 			oldRoot = new(r.Root)
 		}
 		m.mu.Unlock()
@@ -437,17 +541,17 @@ func (m *Manager) Preview(ctx context.Context, c Config) (Preview, error) {
 		return Preview{}, err
 	}
 	for token, prior := range m.previews {
-		if config := prior.plan.preview.Config; config.ID == c.ID && config.Account == c.Account {
+		if config := prior.preview.Config; config.ID == c.ID && config.Account == c.Account {
 			delete(m.previews, token)
 		}
 	}
 	// A content fingerprint may repeat after the same account is re-added.
 	p.preview.ID = uid()
-	m.previews[p.preview.ID] = &pendingPreview{plan: p, identity: id, owner: b.AccountID(), old: old}
+	m.previews[p.preview.ID] = &pendingPreview{preview: p.preview, fingerprint: p.fingerprint, snapshot: s, identity: id, owner: b.AccountID(), old: old}
 	if old != nil {
 		old.editing = true
 	}
-	return clone(p.preview), nil
+	return p.preview.clone(), nil
 }
 
 func (m *Manager) CancelPreview(id string) {
@@ -487,7 +591,7 @@ func (m *Manager) Start(ctx context.Context, previewID string) (Pair, *Preview, 
 	pending.starting = true
 	m.mu.Unlock()
 	defer func() { m.mu.Lock(); pending.starting = false; m.mu.Unlock() }()
-	c := pending.plan.preview.Config
+	c := pending.preview.Config
 	var base map[string]baseline
 	var oldRoot *Node
 	if pending.old != nil {
@@ -496,7 +600,8 @@ func (m *Manager) Start(ctx context.Context, previewID string) (Pair, *Preview, 
 		m.mu.Lock()
 		r := pending.old.record
 		if !resetBaseline(r.Pair.Config, c) && !r.Repair {
-			base = clone(r.Baseline)
+			// The existing pair owns this map until the checked cutover below.
+			base = r.Baseline
 			oldRoot = new(r.Root)
 		}
 		m.mu.Unlock()
@@ -504,7 +609,7 @@ func (m *Manager) Start(ctx context.Context, previewID string) (Pair, *Preview, 
 	if base == nil {
 		base = map[string]baseline{}
 	}
-	s, b, err := m.collect(ctx, c, pending.identity, pending.owner, oldRoot, pending.plan.snapshot)
+	s, b, err := m.collect(ctx, c, pending.identity, pending.owner, oldRoot, pending.snapshot)
 	if err != nil {
 		return Pair{}, nil, err
 	}
@@ -517,14 +622,14 @@ func (m *Manager) Start(ctx context.Context, previewID string) (Pair, *Preview, 
 	if err := m.editableLocked(pending.old); err != nil {
 		return Pair{}, nil, err
 	}
-	if p.fingerprint != pending.plan.fingerprint {
+	if p.fingerprint != pending.fingerprint {
 		delete(m.previews, previewID)
 		p.preview.ID = uid()
-		m.previews[p.preview.ID] = &pendingPreview{plan: p, identity: pending.identity, owner: b.AccountID(), old: pending.old}
-		return Pair{}, new(clone(p.preview)), nil
+		m.previews[p.preview.ID] = &pendingPreview{preview: p.preview, fingerprint: p.fingerprint, snapshot: s, identity: pending.identity, owner: b.AccountID(), old: pending.old}
+		return Pair{}, new(p.preview.clone()), nil
 	}
 	if p.preview.Blocked {
-		return Pair{}, new(clone(pending.plan.preview)), ErrChanged
+		return Pair{}, new(pending.preview.clone()), ErrChanged
 	}
 	for key, other := range m.pairs {
 		if key == c.ID {
@@ -542,10 +647,8 @@ func (m *Manager) Start(ctx context.Context, previewID string) (Pair, *Preview, 
 	paused := r.record.Pair.Paused
 	activities := r.record.Pair.Activities
 	r.record = pairRecord{Pair: Pair{Config: c, State: "idle", Paused: paused, Issues: p.issues, Activities: activities}, Identity: pending.identity, Owner: b.AccountID(), Root: s.Root, Baseline: base, Snapshot: s}
-	for _, o := range p.operations {
-		o.ConfigVersion = configProof(c)
-		r.record.Operations = append(r.record.Operations, o)
-	}
+	m.detailsChangedLocked(r)
+	r.record.queuePlan(p.operations)
 	r.editing = false
 	r.broken = false
 	if paused {
@@ -567,7 +670,19 @@ func (m *Manager) Start(ctx context.Context, previewID string) (Pair, *Preview, 
 	m.startLocked(r)
 	m.signal(r)
 	go m.notify()
-	return clone(r.record.Pair), nil, nil
+	return r.record.Pair.clone(), nil, nil
+}
+
+func (r *pairRecord) queuePlan(ops []*operation) {
+	if len(ops) == 0 {
+		return
+	}
+	version := configProof(r.Pair.Config)
+	for _, o := range ops {
+		o.ConfigVersion = version
+	}
+	// Commit removes entries from this slice while reconcile iterates ops.
+	r.Operations = append(r.Operations, ops...)
 }
 
 func (m *Manager) Pause(ctx context.Context, id string, paused bool) error {
@@ -681,7 +796,7 @@ func (m *Manager) RemoveAccount(ctx context.Context, account string) error {
 	}
 	m.withdrawals[account]++
 	for token, p := range m.previews {
-		if p.plan.preview.Config.Account == account {
+		if p.preview.Config.Account == account {
 			delete(m.previews, token)
 		}
 	}
@@ -764,7 +879,7 @@ func (m *Manager) reconcile(r *runtimePair) {
 	r.record.Pair.LastAttempt = stamp()
 	r.record.Pair.State = "scanning"
 	r.record.Pair.Phase = "scan"
-	c := clone(r.record.Pair.Config)
+	c := r.record.Pair.Config
 	m.mu.Unlock()
 	m.notify()
 	defer func() {
@@ -830,12 +945,15 @@ func (m *Manager) reconcile(r *runtimePair) {
 	}
 	r.record.Snapshot = s
 	r.record.Pair.CloudPath = s.Root.Path
+	if len(r.record.Pair.Issues) != 0 || len(p.issues) != 0 || r.record.Pair.DeletePlan != nil || p.preview.Error != "" {
+		m.detailsChangedLocked(r)
+	}
 	r.record.Pair.Issues = p.issues
 	r.record.Pair.Error = ""
 	guard := p.preview.Error != ""
 	if guard && r.record.Approved != p.fingerprint {
 		r.record.Pair.State = "delete-guard"
-		r.record.Pair.DeletePlan = new(clone(p.preview))
+		r.record.Pair.DeletePlan = new(p.preview)
 		_ = m.saveLocked()
 		m.mu.Unlock()
 		return
@@ -848,11 +966,12 @@ func (m *Manager) reconcile(r *runtimePair) {
 			r.record.Baseline[rel] = ob
 		}
 	}
-	for _, o := range p.operations {
-		o.ConfigVersion = configProof(c)
-		r.record.Operations = append(r.record.Operations, o)
-	}
-	if err = m.saveBaselineLocked(r); err != nil {
+	r.record.queuePlan(p.operations)
+	if m.unchangedBaseline(&r.record) {
+		// No transfer intent to checkpoint. The final save below publishes
+		// the refreshed snapshot and LastSuccess in the same manifest.
+		r.completedPaths, r.completedPending = nil, nil
+	} else if err = m.saveBaselineLocked(r); err != nil {
 		m.mu.Unlock()
 		fail(err)
 		return
@@ -873,11 +992,15 @@ func (m *Manager) reconcile(r *runtimePair) {
 		m.mu.Unlock()
 		return
 	}
+	lastSuccess := r.record.Pair.LastSuccess
 	r.record.Pair.State = "idle"
 	r.record.Pair.Error = ""
 	r.record.Pair.LastSuccess = stamp()
 	r.record.Approved = ""
-	_ = m.saveLocked()
+	if err = m.saveLocked(); err != nil {
+		r.record.Pair.LastSuccess = lastSuccess
+		r.record.Pair.State, r.record.Pair.Error = classify(err), err.Error()
+	}
 	m.mu.Unlock()
 }
 
@@ -911,7 +1034,9 @@ func (m *Manager) ApproveDeletes(ctx context.Context, id, previewID string) erro
 		return err
 	}
 	if p.preview.ID != previewID {
-		r.record.Pair.DeletePlan = new(clone(p.preview))
+		r.record.Pair.DeletePlan = new(p.preview)
+		m.detailsChangedLocked(r)
+		go m.notify()
 		return ErrChanged
 	}
 	r.record.Approved = p.fingerprint

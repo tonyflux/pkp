@@ -65,6 +65,33 @@ func TestSyncStoreEncodeFailureKeepsCommittedCheckpoint(t *testing.T) {
 	}
 }
 
+func TestUnchangedScanReusesOnlyIntactEvidence(t *testing.T) {
+	m, cloud, pair, node, _ := completedFixture(t)
+	r := m.pairs[pair.ID]
+	version := r.record.Version
+	m.reconcile(r)
+	if r.record.Version != version || r.record.Pair.LastSuccess == "" || cloud.writes != 0 {
+		t.Fatalf("unchanged scan created a new generation or skipped completion: %+v", r.record.Pair)
+	}
+	writeSyncFile(t, filepath.Join(m.opts.Dir, pair.ID), "baseline-"+version+".json", "{}")
+	m.reconcile(r)
+	loaded, err := New(m.opts)
+	if err != nil || loaded.List()[0].State != "idle" || len(loaded.CompletedFiles(pair.Account, cloud.AccountID(), node)) != 1 || cloud.writes != 0 {
+		t.Fatalf("reused damaged evidence after restart: %v", err)
+	}
+}
+
+func TestUnchangedScanCannotPublishFailedManifest(t *testing.T) {
+	m, cloud, pair, _, _ := completedFixture(t)
+	r := m.pairs[pair.ID]
+	restore := blockManifest(t, m)
+	m.reconcile(r)
+	restore()
+	if got := m.List()[0]; got.LastSuccess != pair.LastSuccess || got.Error == "" || got.State == "idle" || cloud.writes != 0 {
+		t.Fatalf("failed checkpoint advertised success: %+v", got)
+	}
+}
+
 func TestSyncStoreRemovalRetryRejectsDirtyBaseline(t *testing.T) {
 	m, _, pair, _, _ := completedFixture(t)
 	restore := blockManifest(t, m)

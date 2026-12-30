@@ -2,7 +2,6 @@ package services
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -21,6 +20,7 @@ import (
 	"github.com/tonyflux/pkp/internal/drive"
 	"github.com/tonyflux/pkp/internal/i18n"
 	"github.com/tonyflux/pkp/internal/menubar"
+	"github.com/tonyflux/pkp/internal/transferstats"
 	"github.com/tonyflux/pkp/internal/upload"
 )
 
@@ -152,6 +152,7 @@ type MenuBarService struct {
 	// lock is App Lock, nil without one: closing the window locks, and the
 	// panel's state is redacted while it holds.
 	lock *AppLockService
+	edge *EdgeDockService
 
 	app   *application.App
 	main  application.Window
@@ -170,16 +171,16 @@ type MenuBarService struct {
 	opening    atomic.Bool // external queue has not handed off its last request yet
 	// shown: the panel is up.
 	shown atomic.Bool
-	// reading: a cloud read is under way.
-	reading atomic.Bool
 	// quitting: the quit is decided; asking: its question is on screen.
 	quitting atomic.Bool
 	asking   atomic.Bool
 
 	mu sync.Mutex
-	// Requested panel geometry and visibility, including requests before Attach.
-	panelReady, wantPanel bool
-	panelHeight           int
+	// Armed at ApplicationStarted, consumed before entering the native creation pump.
+	createPanel func() application.Window
+	// Runtime readiness precedes Vue's mount and first Fit.
+	panelReady, panelMounted, wantPanel bool
+	panelHeight                         int
 	// Only the most recently served main document can claim a delivery.
 	page, delivery       uint
 	mainReady, focusMain bool
@@ -197,6 +198,7 @@ type MenuBarService struct {
 	inboxRead sync.Mutex
 	// cloudGen voids a read that was under way when the panel closed.
 	cloudGen int
+	reading  bool
 	// autoHidden is when the panel last hid itself.
 	autoHidden time.Time
 	// sent is the last state emitted; badge the item's last dot and name.
@@ -218,7 +220,7 @@ func NewMenuBarService(drive *DriveService, player *PlayerService, crashes *cras
 	}
 }
 
-// Attach creates the item and its panel and takes over main's closing. Call
+// Attach creates the item and takes over main's closing. Call
 // it before app.Run and before anything else hooks main's WindowClosing:
 // the first hook cancels a close that only hides, so later hooks — the
 // player taking its video home, the frame keeper — run only on a real quit.
@@ -260,14 +262,59 @@ func (m *MenuBarService) Attach(app *application.App, main *application.WebviewW
 		}
 	})
 	for _, name := range []string{EventUploadState, EventDownloadState, EventSyncState} {
-		app.Event.On(name, func(*application.CustomEvent) { m.mark() })
+		app.Event.On(name, func(ev *application.CustomEvent) {
+			// The hidden panel still needs badge and lock changes. Moving
+			// follows queued, so a byte update cannot change its counts.
+			if !m.shown.Load() {
+				switch t := ev.Data.(type) {
+				case UploadTask:
+					if t.State == upload.StateUploading {
+						return
+					}
+				case DownloadTask:
+					if t.State == download.StateDownloading {
+						return
+					}
+				}
+			}
+			m.mark()
+		})
 	}
 	// An account going away takes its arrivals with it.
 	for _, name := range []string{EventInboxChanged, EventArrivalSuggestionsChanged, EventAccounts} {
 		app.Event.On(name, func(*application.CustomEvent) { go m.readInbox() })
 	}
 
-	m.panel = app.Window.NewWithOptions(application.WebviewWindowOptions{
+	tray := app.SystemTray.New()
+	m.tray = tray
+	if runtime.GOOS == "darwin" {
+		tray.SetTemplateIcon(menubar.Icon)
+	} else {
+		// No template tinting here: a black glyph on a dark taskbar is all
+		// but invisible. Wails swaps the two when the taskbar's theme flips.
+		tray.SetIcon(menubar.Icon).SetDarkModeIcon(menubar.IconOnDark)
+	}
+	tray.OnClick(m.toggle)
+	tray.OnRightClick(m.toggle)
+
+	started := sync.OnceFunc(func() {
+		// A Linux tray click can arrive before GTK activation. Run must not
+		// wait for that activation on the UI thread.
+		m.mu.Lock()
+		m.createPanel = m.newPanel
+		m.mu.Unlock()
+		m.syncWindows()
+		// The item exists by now; give it its name even if nothing changes.
+		time.AfterFunc(time.Second, func() { m.badge(m.State(), true) })
+		go m.readInbox()
+	})
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { started() })
+	// The item's name was drawn in the language before a switch.
+	i18n.OnChange(func() { m.badge(m.State(), false) })
+}
+
+func (m *MenuBarService) newPanel() application.Window {
+	panel := application.NewWindow(application.WebviewWindowOptions{
 		Name:             "menubar",
 		Title:            "PKP",
 		URL:              menuBarURL,
@@ -298,10 +345,10 @@ func (m *MenuBarService) Attach(app *application.App, main *application.WebviewW
 			DisableMenu:                       true,
 		},
 	})
-	m.panel.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+	panel.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
 		m.panelWindowReady()
 	})
-	m.panel.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+	panel.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if m.quitting.Load() {
 			return
 		}
@@ -310,34 +357,16 @@ func (m *MenuBarService) Attach(app *application.App, main *application.WebviewW
 	})
 	// A click in another of PKP's windows takes the panel's focus; one in
 	// another app is caught by menubar.WatchClicks.
-	m.panel.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
-		m.hidePanel(true)
+	panel.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
+		if m.shown.Load() {
+			m.hidePanel(true)
+		}
 	})
-
-	tray := app.SystemTray.New()
-	m.tray = tray
-	if runtime.GOOS == "darwin" {
-		tray.SetTemplateIcon(menubar.Icon)
-	} else {
-		// No template tinting here: a black glyph on a dark taskbar is all
-		// but invisible. Wails swaps the two when the taskbar's theme flips.
-		tray.SetIcon(menubar.Icon).SetDarkModeIcon(menubar.IconOnDark)
-	}
-	tray.OnClick(m.toggle)
-	tray.OnRightClick(m.toggle)
-
-	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		menubar.WatchClicks(func() {
-			if m.shown.Load() {
-				m.hidePanel(true)
-			}
-		})
-		// The item exists by now; give it its name even if nothing changes.
-		time.AfterFunc(time.Second, func() { m.badge(m.State(), true) })
-		go m.readInbox()
-	})
-	// The item's name was drawn in the language before a switch.
-	i18n.OnChange(func() { m.badge(m.State(), false) })
+	// An outside click also cancels a first open while its page is loading.
+	menubar.WatchClicks(func() { m.hidePanel(true) })
+	m.app.Window.Add(panel)
+	panel.Run()
+	return panel
 }
 
 // ServiceStartup starts publishing the state.
@@ -348,37 +377,82 @@ func (m *MenuBarService) ServiceStartup(ctx context.Context, _ application.Servi
 }
 
 func (m *MenuBarService) loop(ctx context.Context) {
-	tick := time.NewTicker(menuBarCloudEvery)
-	defer tick.Stop()
+	runStatusLoop(ctx, m.dirty, menuBarSettle, menuBarCloudEvery, func() bool {
+		m.publish() // The native badge stays live even when the panel is hidden.
+		return m.shown.Load()
+	}, m.readCloud)
+}
+
+// Both utility windows mark visibility changes as well as data changes. Publish
+// reports whether to poll; progress bursts must not postpone an active tick.
+func runStatusLoop(ctx context.Context, dirty <-chan struct{}, settle, every time.Duration, publish func() bool, refresh func()) {
+	var tick *time.Ticker
+	var ticks <-chan time.Time
+	var cooldown *time.Timer
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-m.dirty:
-			m.publish()
+		case <-dirty:
+			poll := publish()
+			if poll && ticks == nil {
+				if tick == nil {
+					tick = time.NewTicker(every)
+					defer tick.Stop()
+				} else {
+					tick.Reset(every)
+				}
+				ticks = tick.C
+			} else if !poll && ticks != nil {
+				tick.Stop()
+				ticks = nil
+			}
+			if cooldown == nil {
+				cooldown = time.NewTimer(settle)
+				defer cooldown.Stop()
+			} else {
+				cooldown.Reset(settle)
+			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(menuBarSettle):
+			case <-cooldown.C:
 			}
-		case <-tick.C:
-			if m.shown.Load() {
-				go m.readCloud()
-			}
+		case <-ticks:
+			refresh()
+		}
+	}
+}
+
+// Removals (including assistant actions) have no replacement task to emit.
+func (d *DriveService) transferRemoved() {
+	if m := d.menu; m != nil {
+		m.mark()
+		if m.edge != nil {
+			m.edge.mark()
 		}
 	}
 }
 
 // mark asks for the state to be worked out and sent again.
-func (m *MenuBarService) mark() {
+func (m *MenuBarService) mark() { markStatus(m.dirty) }
+
+func markStatus(dirty chan<- struct{}) {
 	select {
-	case m.dirty <- struct{}{}:
+	case dirty <- struct{}{}:
 	default:
 	}
 }
 
 func (m *MenuBarService) publish() {
 	state := m.State()
+	m.mu.Lock()
+	ready := m.panelReady
+	m.mu.Unlock()
+	if !ready {
+		m.badge(state, false)
+		return
+	}
 	data, err := json.Marshal(state)
 	if err != nil {
 		return
@@ -414,13 +488,36 @@ func (m *MenuBarService) State() MenuBarState {
 	m.mu.Lock()
 	cloud, inbox := m.cloud, m.inbox
 	m.mu.Unlock()
-	state := summarize(m.drive.Uploads(), m.drive.Downloads(), m.drive.Accounts(), cloud, inbox)
-	if pairs, err := m.drive.SyncPairs(); err == nil {
-		for _, pair := range pairs {
+	m.drive.mu.RLock()
+	sessions, active := slices.Clone(m.drive.accounts), m.drive.current
+	m.drive.mu.RUnlock()
+	locals := menuLocals{blocked: make(map[string]bool, len(sessions))}
+	// Visit the current account first, downloads before uploads. Each queue
+	// already chose its best row; a lower-ranked row can never win globally.
+	for _, current := range []bool{true, false} {
+		for _, s := range sessions {
+			if (s == active) != current {
+				continue
+			}
+			a := s.view(current)
+			locals.account(a)
+			if q := s.downloadQueue(); q != nil {
+				running, attention, t := q.Summary()
+				locals.download(a, running, attention, t)
+			}
+			if q := s.queue(); q != nil {
+				running, attention, t := q.Summary()
+				locals.upload(a, running, attention, t)
+			}
+		}
+	}
+	state := locals.summary(cloud, inbox)
+	if manager, err := m.drive.syncManager(); err == nil {
+		for _, pair := range manager.Summaries() {
 			if pair.State == "scanning" || pair.State == "syncing" || pair.State == "pausing" {
 				state.SyncRunning++
 			}
-			if len(pair.Issues) > 0 || slices.Contains([]string{"disk", "auth", "permission", "delete-guard", "repair", "failed", "unknown"}, pair.State) {
+			if pair.HasIssues || slices.Contains([]string{"disk", "auth", "permission", "delete-guard", "repair", "failed", "unknown"}, pair.State) {
 				state.SyncAttention++
 			}
 		}
@@ -452,14 +549,18 @@ func lockedMenuBarState(s MenuBarState) MenuBarState {
 // that needs signing back in is left out: its tasks cannot be read, and
 // the transfer list already says status pending sync on them.
 func (m *MenuBarService) readCloud() {
-	if !m.reading.CompareAndSwap(false, true) {
+	m.mu.Lock()
+	if m.reading || !m.shown.Load() || m.quitting.Load() {
+		m.mu.Unlock()
 		return
 	}
-	defer m.reading.Store(false)
-	m.mu.Lock()
+	m.reading = true
 	gen := m.cloudGen
 	m.mu.Unlock()
+	go m.fetchCloud(gen)
+}
 
+func (m *MenuBarService) fetchCloud(gen int) {
 	read := cloudRead{read: true}
 	for _, a := range m.drive.Accounts() {
 		if a.NeedsPassword {
@@ -475,9 +576,14 @@ func (m *MenuBarService) readCloud() {
 	}
 
 	m.mu.Lock()
-	if gen == m.cloudGen {
-		m.cloud = read
+	m.reading = false
+	if gen != m.cloudGen {
+		m.mu.Unlock()
+		// A reopen during the old read could not start its own refresh.
+		m.readCloud()
+		return
 	}
+	m.cloud = read
 	m.mu.Unlock()
 	m.mark()
 }
@@ -556,7 +662,8 @@ func (m *MenuBarService) MainWindowReady(page uint) {
 //wails:ignore
 func (m *MenuBarService) PanelLoading() {
 	m.mu.Lock()
-	m.panelReady = false
+	m.panelReady, m.panelMounted, m.panelHeight = false, false, 0
+	m.sent = nil
 	m.mu.Unlock()
 }
 
@@ -569,7 +676,7 @@ func (m *MenuBarService) panelWindowReady() {
 
 func (m *MenuBarService) syncWindows() {
 	m.mu.Lock()
-	started := m.mainReady || m.panelReady
+	started := m.mainReady || m.panelReady || m.wantPanel && m.createPanel != nil
 	m.mu.Unlock()
 	if started && !m.quitting.Load() {
 		m.dispatch(m.applyWindows)
@@ -583,7 +690,21 @@ func (m *MenuBarService) applyWindows() {
 		return
 	}
 	m.mu.Lock()
-	panelReady, wantPanel, height := m.panelReady, m.wantPanel, m.panelHeight
+	if m.wantPanel && m.createPanel != nil {
+		create := m.createPanel
+		m.createPanel = nil
+		m.mu.Unlock()
+		// WebView2 can re-enter us during Run. Publish the panel only after
+		// it returns, then re-read visibility, sizing and quit intent.
+		panel := create()
+		m.mu.Lock()
+		m.panel = panel
+		m.mu.Unlock()
+		m.syncWindows()
+		return
+	}
+	panelReady := m.panel != nil && m.panelReady && (m.panelMounted || !m.wantPanel)
+	wantPanel, height := m.wantPanel, m.panelHeight
 	if panelReady {
 		m.panelHeight = 0
 	}
@@ -665,11 +786,14 @@ func (m *MenuBarService) setPanelVisible(show bool) {
 	if err := m.tray.PositionWindow(m.panel, menuBarGap); err != nil {
 		m.log.Warn("menubar: panel not placed", "error", err)
 	}
+	if m.lock != nil {
+		m.panel.SetContentProtection(m.lock.Locked())
+	}
 	m.crashes.Window("menubar", "show", false)
 	m.panel.Show()
 	m.crashes.Window("menubar", "focus", false)
 	m.panel.Focus()
-	go m.readCloud()
+	m.readCloud()
 	m.mark()
 }
 
@@ -677,7 +801,7 @@ func (m *MenuBarService) setPanelVisible(show bool) {
 // a click elsewhere) rather than by the item or Esc.
 func (m *MenuBarService) hidePanel(auto bool) {
 	m.mu.Lock()
-	if !m.wantPanel || (auto && !m.shown.Load()) {
+	if !m.wantPanel {
 		m.mu.Unlock()
 		return
 	}
@@ -697,7 +821,7 @@ func (m *MenuBarService) Dismiss() {
 // Fit makes the panel as tall as its page, height in points.
 func (m *MenuBarService) Fit(height int) {
 	m.mu.Lock()
-	m.panelHeight = height
+	m.panelMounted, m.panelHeight = true, height
 	m.mu.Unlock()
 	m.syncWindows()
 }
@@ -1064,7 +1188,7 @@ func (m *MenuBarService) ShouldQuit() bool {
 	m.mu.Lock()
 	unsaved := m.unsaved
 	m.mu.Unlock()
-	question := quitQuestion(m.drive.Uploads(), m.drive.Downloads(), unsaved)
+	question := quitQuestion(m.drive.uploads(false), m.drive.downloads(false), unsaved)
 	if manager, err := m.drive.syncManager(); err == nil {
 		if n := manager.ActiveCount(); n > 0 {
 			question = i18n.F("仍有 %d 组文件夹正在同步。退出将暂停本地同步，下次启动时会在重新核对后继续。", n) + question
@@ -1104,98 +1228,47 @@ func (m *MenuBarService) ask(question string) {
 
 /* ---------------- the rules ---------------- */
 
-// localTask is one upload or download in the order the panel weighs them.
-type localTask struct {
-	upload   *UploadTask
-	download *DownloadTask
-	account  string
-	// group is where the transfer list puts it: moving, waiting, paused,
-	// attention (failed or interrupted), or "" (done, cancelled).
-	group   string
+type menuLocals struct {
+	state   MenuBarState
+	blocked map[string]bool
+	group   transferstats.Priority
 	updated string
 }
 
-func uploadGroup(state string) string {
-	switch state {
-	case upload.StateUploading:
-		return "moving"
-	case upload.StateQueued:
-		return "waiting"
-	case upload.StateFailed, upload.StateInterrupted:
-		return "attention"
+func (l *menuLocals) account(a Account) {
+	l.blocked[a.ID] = a.NeedsPassword
+	if a.Current {
+		l.state.Account = a.ID
 	}
-	return ""
 }
 
-func downloadGroup(state string) string {
-	switch state {
-	case download.StateDownloading:
-		return "moving"
-	case download.StateQueued:
-		return "waiting"
-	case download.StatePaused:
-		return "paused"
-	case download.StateFailed, download.StateInterrupted:
-		return "attention"
+func (l *menuLocals) download(a Account, running, attention int, t download.Task) {
+	if l.prefer(running, attention, t.State, t.UpdatedAt) {
+		row := toDownloadTask(a.ID, t)
+		l.state.Item = MenuBarItem{Kind: "download", Download: &row, Blocked: a.NeedsPassword}
 	}
-	return ""
 }
 
-// summarize works out the panel's state from every account's uploads and
-// downloads, the accounts, the last cloud read and the new arrivals.
-func summarize(uploads []UploadTask, downloads []DownloadTask, accounts []Account, cloud cloudRead, arrivals []Arrival) MenuBarState {
-	var state MenuBarState
-	blocked := map[string]bool{}
-	order := map[string]int{}
-	for i, a := range accounts {
-		blocked[a.ID] = a.NeedsPassword
-		order[a.ID] = i + 1
-		if a.Current {
-			state.Account = a.ID
-			order[a.ID] = 0
-		}
+func (l *menuLocals) upload(a Account, running, attention int, t upload.Task) {
+	if l.prefer(running, attention, t.State, t.UpdatedAt) {
+		row := toUploadTask(a.ID, t)
+		l.state.Item = MenuBarItem{Kind: "upload", Upload: &row, Blocked: a.NeedsPassword}
 	}
+}
 
-	// The account on screen first, then the others in their order; each
-	// account's downloads, then its uploads, oldest first as the queues
-	// list them.
-	locals := make([]localTask, 0, len(uploads)+len(downloads))
-	for i := range downloads {
-		t := &downloads[i]
-		locals = append(locals, localTask{download: t, account: t.Account, group: downloadGroup(t.State), updated: t.UpdatedAt})
+func (l *menuLocals) prefer(running, attention int, state, updated string) bool {
+	l.state.Running += running
+	l.state.Attention += attention
+	group := transferstats.Group(state)
+	if group > l.group || group == transferstats.Attention && l.group == group && newer(updated, l.updated) {
+		l.group, l.updated = group, updated
+		return true
 	}
-	for i := range uploads {
-		t := &uploads[i]
-		locals = append(locals, localTask{upload: t, account: t.Account, group: uploadGroup(t.State), updated: t.UpdatedAt})
-	}
-	slices.SortStableFunc(locals, func(a, b localTask) int { return cmp.Compare(order[a.account], order[b.account]) })
+	return false
+}
 
-	var moving, attention, waiting, paused *localTask
-	for i := range locals {
-		t := &locals[i]
-		switch t.group {
-		case "moving":
-			state.Running++
-			if moving == nil {
-				moving = t
-			}
-		case "waiting":
-			state.Running++
-			if waiting == nil {
-				waiting = t
-			}
-		case "paused":
-			state.Running++
-			if paused == nil {
-				paused = t
-			}
-		case "attention":
-			state.Attention++
-			if attention == nil || newer(t.updated, attention.updated) {
-				attention = t
-			}
-		}
-	}
+func (locals *menuLocals) summary(cloud cloudRead, arrivals []Arrival) MenuBarState {
+	state, blocked := locals.state, locals.blocked
 
 	var cloudMoving, cloudWaiting *TaskSummary
 	if cloud.read {
@@ -1215,38 +1288,21 @@ func summarize(uploads []UploadTask, downloads []DownloadTask, accounts []Accoun
 		}
 	}
 
-	local := func(t *localTask) MenuBarItem {
-		item := MenuBarItem{Blocked: blocked[t.account]}
-		if t.upload != nil {
-			item.Kind, item.Upload = "upload", t.upload
-		} else {
-			item.Kind, item.Download = "download", t.download
+	if locals.group < transferstats.Attention {
+		t := cloudMoving
+		if t == nil && locals.group < transferstats.Waiting {
+			t = cloudWaiting
 		}
-		return item
-	}
-	cloudItem := func(t *TaskSummary) MenuBarItem {
-		return MenuBarItem{Kind: "cloud", Task: t, Blocked: blocked[t.Account]}
-	}
-	switch {
-	case moving != nil:
-		state.Item = local(moving)
-	case attention != nil:
-		state.Item = local(attention)
-	case cloudMoving != nil:
-		state.Item = cloudItem(cloudMoving)
-	case waiting != nil:
-		state.Item = local(waiting)
-	case cloudWaiting != nil:
-		state.Item = cloudItem(cloudWaiting)
-	case paused != nil:
-		state.Item = local(paused)
+		if t != nil {
+			state.Item = MenuBarItem{Kind: "cloud", Task: t, Blocked: blocked[t.Account]}
+		}
 	}
 
 	// Arrivals of accounts still on this computer; the on-screen
 	// account's newest first, then the newest of any other.
 	for i := range arrivals {
 		a := &arrivals[i]
-		if _, known := order[a.Account]; !known || a.State != ArrivalNew || !a.HasSuggestions {
+		if _, known := blocked[a.Account]; !known || a.State != ArrivalNew || !a.HasSuggestions {
 			continue
 		}
 		state.Inbox++

@@ -3,7 +3,10 @@ package services
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -26,6 +29,14 @@ func (w *menuWindowRecorder) ID() uint { return 1 }
 func (w *menuWindowRecorder) PositionWindow(application.Window, int) error {
 	w.calls = append(w.calls, "position")
 	return nil
+}
+func (w *menuWindowRecorder) GetScreen() (*application.Screen, error) { return nil, nil }
+func (w *menuWindowRecorder) Size() (int, int)                        { return menuBarWidth, 420 }
+func (w *menuWindowRecorder) SetContentProtection(on bool) application.Window {
+	if on {
+		w.calls = append(w.calls, "shield")
+	}
+	return w
 }
 func (w *menuWindowRecorder) NativeWindow() unsafe.Pointer { return nil }
 func (w *menuWindowRecorder) IsFocused() bool              { return w.focused }
@@ -213,6 +224,165 @@ func TestMenuBarShortcutKeepsLaterWindowIntent(t *testing.T) {
 	main.expect(t, "show", "focus")
 }
 
+func TestStatusLoopPollsOnlyWhileVisible(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		dirty := make(chan struct{}, 1)
+		var visible bool
+		var updates, reads int
+		go runStatusLoop(ctx, dirty, menuBarSettle, menuBarCloudEvery, func() bool {
+			updates++
+			return visible
+		}, func() { reads++ })
+		advance := func(d time.Duration) {
+			time.Sleep(d)
+			synctest.Wait()
+		}
+		markStatus(dirty) // A hidden panel still updates the badge.
+		advance(2 * menuBarCloudEvery)
+		if updates != 1 || reads != 0 {
+			t.Fatalf("hidden: %d updates, %d reads", updates, reads)
+		}
+		visible = true
+		markStatus(dirty)
+		synctest.Wait()
+		for range 10 {
+			markStatus(dirty)
+		}
+		advance(menuBarSettle)
+		if updates != 3 {
+			t.Fatalf("burst not coalesced: %d updates", updates)
+		}
+		advance(menuBarCloudEvery - menuBarSettle)
+		if reads != 1 {
+			t.Fatal("transfer events postponed the cloud refresh")
+		}
+		visible = false
+		markStatus(dirty)
+		advance(2 * menuBarCloudEvery)
+		if reads != 1 {
+			t.Fatal("refresh continued after hide")
+		}
+		visible = true
+		markStatus(dirty)
+		advance(menuBarCloudEvery)
+		if reads != 2 {
+			t.Fatal("refresh did not resume on reopen")
+		}
+		markStatus(dirty)
+		synctest.Wait()
+		cancel()
+		advance(2 * menuBarCloudEvery)
+		if reads != 2 {
+			t.Fatal("refresh continued after shutdown during coalescing")
+		}
+	})
+}
+
+func TestMenuBarReopenDuringCloudRead(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var reads atomic.Int32
+	d := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if authAndTokenRoutes(w, r) {
+			return
+		}
+		if reads.Add(1) == 1 {
+			close(started)
+			<-release
+			io.WriteString(w, `{"tasks":[{"id":"old","phase":"PHASE_TYPE_RUNNING"}]}`)
+			return
+		}
+		io.WriteString(w, `{"tasks":[{"id":"new","phase":"PHASE_TYPE_RUNNING"}]}`)
+	})
+	t.Cleanup(func() { _ = d.ServiceShutdown() })
+	m := NewMenuBarService(d, nil, nil)
+	panel := &menuWindowRecorder{}
+	m.panel, m.tray = panel, panel
+	m.setPanelVisible(true)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("opening did not request cloud tasks")
+	}
+	m.setPanelVisible(false)
+	m.setPanelVisible(true)
+	<-m.dirty // Discard the visibility changes before releasing the old response.
+	close(release)
+	select {
+	case <-m.dirty:
+		if state := m.State(); state.Item.Task == nil || state.Item.Task.ID != "new" {
+			t.Fatalf("reopened with stale cloud state: %+v", state)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reopening had to wait for the next poll")
+	}
+	m.setPanelVisible(false)
+	m.readCloud() // A tick already dispatched when the panel closed.
+	if state := m.State(); state.Cloud != "" || reads.Load() != 2 {
+		t.Fatalf("hidden cloud state %q, %d requests", state.Cloud, reads.Load())
+	}
+}
+
+func TestMenuBarPanelCreatedAtFirstClick(t *testing.T) {
+	m := NewMenuBarService(&DriveService{}, nil, nil)
+	panel := &menuWindowRecorder{}
+	m.tray, m.lock = panel, &AppLockService{locked: true}
+	m.dispatch = func(fn func()) { fn() }
+	starts := 0
+	m.createPanel = func() application.Window {
+		starts++
+		m.panelWindowReady()
+		m.syncWindows() // a reentrant callback must not create or touch a second panel
+		return panel
+	}
+	m.syncWindows()
+	if starts != 0 {
+		t.Fatal("created a panel before the first click")
+	}
+	m.toggle()
+	panel.expect(t)
+	m.Fit(420)
+	panel.expect(t, "position", "shield", "show", "focus")
+	m.Dismiss()
+	m.PanelLoading()
+	m.toggle()
+	m.Fit(420)
+	panel.expect(t, "hide")
+	m.panelWindowReady()
+	panel.expect(t, "position", "shield", "show", "focus")
+	if starts != 1 {
+		t.Fatalf("created %d panels across reload", starts)
+	}
+}
+
+func TestMenuBarPanelCancelledDuringCreation(t *testing.T) {
+	for _, quit := range []bool{false, true} {
+		m := NewMenuBarService(&DriveService{}, nil, nil)
+		panel := &menuWindowRecorder{}
+		m.tray = panel
+		m.dispatch = func(fn func()) { fn() }
+		m.toggle() // tray click before application activation
+		m.createPanel = func() application.Window {
+			m.panelWindowReady()
+			m.Fit(420)
+			if quit {
+				m.approveQuit()
+			} else {
+				m.toggle()
+			}
+			return panel
+		}
+		m.syncWindows()
+		panel.expect(t)
+		if !quit {
+			m.toggle()
+			panel.expect(t, "position", "show", "focus")
+		}
+	}
+}
+
 func TestMenuBarColdLaunchBeforeAttach(t *testing.T) {
 	m := NewMenuBarService(&DriveService{}, nil, nil)
 	m.dispatch = func(fn func()) { fn() }
@@ -221,6 +391,7 @@ func TestMenuBarColdLaunchBeforeAttach(t *testing.T) {
 	main, panel := &menuWindowRecorder{}, &menuWindowRecorder{}
 	m.main, m.panel, m.tray = main, panel, panel
 	m.toggle()
+	m.Fit(420)
 	m.panelWindowReady()
 	panel.expect(t, "position", "show", "focus")
 	main.expect(t)
@@ -279,6 +450,7 @@ func TestMenuBarPendingActionsAndQuit(t *testing.T) {
 	initialWakes := main.wakes
 	m.toggle()
 	m.Dismiss()
+	m.Fit(420)
 	m.panelWindowReady()
 	flush()
 	main.expect(t, "show")

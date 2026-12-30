@@ -97,6 +97,7 @@ export type {
     EdgeDockPosition,
     EdgeDockState,
     EdgeDockSync,
+    EdgeTransfers,
     EmptyFolder,
     EmptyFolderPage,
     Entry,

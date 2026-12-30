@@ -7,7 +7,10 @@ export type {
     Config,
     Issue,
     Node,
+    Overview,
     Pair,
+    PairDetails,
+    PairStatus,
     Preview,
     Progress
 } from "./models.js";

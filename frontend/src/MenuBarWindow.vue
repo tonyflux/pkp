@@ -6,16 +6,16 @@
 // buttons bring the main window back on a page, or quit. Nothing here
 // pauses, retries or switches accounts. Its state comes from Go
 // (MenuBarService) and the account names from DriveService.Accounts.
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { Events } from "@wailsio/runtime";
 import { DriveService, MenuBarService } from "../bindings/github.com/tonyflux/pkp/internal/services";
-import type { Account, MenuBarState } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import type { Account, AppLockState, MenuBarState } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import Icon from "./components/Icon.vue";
 import Logo from "./components/Logo.vue";
 import { onMac } from "./dom";
 import { t } from "./i18n";
 import { countLine, inboxCard, panelCard, windowLine } from "./menubar";
-import { accountLabel } from "./store";
+import { accountLabel } from "./format";
 
 const state = ref<MenuBarState | null>(null);
 const accounts = ref<Account[]>([]);
@@ -27,7 +27,7 @@ function name(id: string): string {
 const current = computed(() => accounts.value.find((a) => a.id === state.value?.account) ?? null);
 const accountName = computed(() => (current.value ? accountLabel(current.value) : t("未登录")));
 // App Lock: Go sends counts only; the panel names nothing.
-const locked = computed(() => !!state.value?.locked);
+const locked = computed(() => state.value?.locked ?? true);
 const card = computed(() => (state.value ? panelCard(state.value, name) : null));
 const count = computed(() => (state.value ? countLine(state.value) : ""));
 // countLine joins its parts with " · "; a line may break only between them,
@@ -52,8 +52,38 @@ const kindIcon = computed(() => {
   return ICON[c.tone];
 });
 
+// Account reads wait at LockGate. Never wait for one to mount the locked
+// panel, or let a late reply put a previous owner's name back after a lock.
+let accountRead = 0;
+let stateRead = 0;
+let lockHeld = false;
 async function loadAccounts() {
-  accounts.value = (await DriveService.Accounts().catch(() => null)) ?? [];
+  if (locked.value) return;
+  const read = ++accountRead;
+  const list = await DriveService.Accounts().catch(() => null);
+  if (read !== accountRead) return;
+  accounts.value = list ?? [];
+  if (sized < 0) void nextTick(firstFit);
+}
+
+function updateState(next: MenuBarState | null) {
+  if (lockHeld && next && !next.locked) return;
+  ++stateRead;
+  const wasLocked = locked.value;
+  state.value = next;
+  if (locked.value) {
+    ++accountRead;
+    if (accounts.value.length) accounts.value = [];
+    if (sized < 0) void nextTick(firstFit);
+  } else if (wasLocked) {
+    void loadAccounts();
+  }
+}
+
+async function loadState() {
+  const read = ++stateRead;
+  const initial = await MenuBarService.State().catch(() => null);
+  if (read === stateRead) updateState(initial);
 }
 
 function open(target: "app" | "files" | "transfers" | "cloudAdd" | "sync") {
@@ -75,14 +105,22 @@ function quit() {
 // item (top edge under the macOS menu bar, bottom edge above a Windows
 // taskbar) and caps it on a short screen, where the panel scrolls.
 const body = ref<HTMLElement | null>(null);
-let sized = 0;
-const resize = new ResizeObserver(() => {
+let sized = -1;
+function fit() {
   const h = Math.ceil(body.value?.getBoundingClientRect().height ?? 0);
-  if (h > 0 && h !== sized) {
+  if (sized < 0 || (h > 0 && h !== sized)) {
     sized = h;
     void MenuBarService.Fit(h);
   }
-});
+}
+const resize = new ResizeObserver(fit);
+// Go waits for the first Fit before showing. Hidden webviews may throttle
+// ResizeObserver until visible, so measure the mounted document explicitly.
+function firstFit() {
+  if (!body.value || sized >= 0) return;
+  fit();
+  resize.observe(body.value);
+}
 
 const panel = ref<HTMLElement | null>(null);
 function onKeydown(event: KeyboardEvent) {
@@ -103,23 +141,27 @@ function applyTheme() {
 }
 
 const offs: (() => void)[] = [];
-onMounted(async () => {
+onMounted(() => {
   document.documentElement.dataset.window = "menubar";
   applyTheme();
   dark.addEventListener("change", applyTheme);
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("focus", onFocus);
-  if (body.value) resize.observe(body.value);
   offs.push(
-    Events.On("menubar:state", (event: { data: MenuBarState }) => {
-      state.value = event.data;
+    Events.On("menubar:state", (event: { data: MenuBarState }) => updateState(event.data)),
+    Events.On("applock:state", ({ data }: { data: AppLockState }) => {
+      if (lockHeld === data.locked && state.value?.locked === data.locked) return;
+      lockHeld = data.locked;
+      if (lockHeld && !state.value?.locked) updateState(null);
+      void loadState();
     }),
     Events.On("drive:accounts", () => void loadAccounts()),
   );
-  await loadAccounts();
-  state.value = await MenuBarService.State().catch(() => state.value);
+  void loadState();
 });
 onBeforeUnmount(() => {
+  ++stateRead;
+  ++accountRead;
   dark.removeEventListener("change", applyTheme);
   window.removeEventListener("keydown", onKeydown);
   window.removeEventListener("focus", onFocus);

@@ -43,9 +43,9 @@ func (d *DriveService) syncManager() (*foldersync.Manager, error) {
 			Backend: func(account string) (foldersync.Backend, error) {
 				return d.syncBackend(account)
 			},
-			OnChange: func(pairs []foldersync.Pair) {
+			OnChange: func(state foldersync.Overview) {
 				if app := application.Get(); app != nil {
-					app.Event.Emit(EventSyncState, pairs)
+					app.Event.Emit(EventSyncState, state)
 				}
 			},
 		})
@@ -53,13 +53,21 @@ func (d *DriveService) syncManager() (*foldersync.Manager, error) {
 	return d.folderSync, d.folderSyncErr
 }
 
-// SyncPairs lists all locally owned relationships, including signed-out accounts.
-func (d *DriveService) SyncPairs() ([]foldersync.Pair, error) {
+// SyncOverview includes signed-out accounts, without copying any history.
+func (d *DriveService) SyncOverview() (foldersync.Overview, error) {
+	manager, err := d.syncManager()
+	if err != nil {
+		return foldersync.Overview{}, err
+	}
+	return manager.Overview(), nil
+}
+
+func (d *DriveService) SyncDetails(account, id string) (*foldersync.PairDetails, error) {
 	manager, err := d.syncManager()
 	if err != nil {
 		return nil, err
 	}
-	return manager.List(), nil
+	return manager.Details(account, id), nil
 }
 
 // SyncPreview reads both roots without authorizing writes. requestID also

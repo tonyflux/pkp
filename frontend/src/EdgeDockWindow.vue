@@ -85,11 +85,11 @@ function syncBounds() {
 const rings = computed<EdgeRingMetric[]>(() => {
   const s = state.value;
   if (!s) {
-    return [computeQuotaRing(null), computeTransferRing([], [], []), computeContextRing(DEFAULT_CONTEXT_INPUT)];
+    return [computeQuotaRing(null), computeTransferRing(), computeContextRing(DEFAULT_CONTEXT_INPUT)];
   }
   return [
     computeQuotaRing(s.quota),
-    computeTransferRing(s.uploads ?? [], s.downloads ?? [], s.cloudTasks ?? []),
+    computeTransferRing(s.transfers),
     computeContextRing({
       playing: s.playing,
       position: s.playPosition,

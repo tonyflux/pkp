@@ -1643,6 +1643,10 @@ export function SyncCancelPreview(id: string): $CancellablePromise<void> {
     return $Call.ByID(1022108060, id);
 }
 
+export function SyncDetails(account: string, id: string): $CancellablePromise<foldersync$0.PairDetails | null> {
+    return $Call.ByID(3225776280, account, id);
+}
+
 export function SyncFolderTrail(account: string, id: string): $CancellablePromise<$models.Crumb[] | null> {
     return $Call.ByID(2452382246, account, id);
 }
@@ -1675,10 +1679,10 @@ export function SyncLocalFolder(path: string): $CancellablePromise<string> {
 }
 
 /**
- * SyncPairs lists all locally owned relationships, including signed-out accounts.
+ * SyncOverview includes signed-out accounts, without copying any history.
  */
-export function SyncPairs(): $CancellablePromise<foldersync$0.Pair[] | null> {
-    return $Call.ByID(464041787);
+export function SyncOverview(): $CancellablePromise<foldersync$0.Overview> {
+    return $Call.ByID(284030441);
 }
 
 export function SyncPause(id: string, paused: boolean): $CancellablePromise<void> {

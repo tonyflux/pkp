@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { DownloadTask, IndexProgress, QuotaInfo, TaskSummary, UploadTask } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import type { IndexProgress, QuotaInfo } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import { clampEdgeDockYRatio, computeContextRing, computeQuotaRing, computeTransferRing, loadEdgeDockPref, normalizeEdgeDockSide, saveEdgeDockPref } from "./edgedock";
 
 const quotaOf = (over: Partial<QuotaInfo>): QuotaInfo => ({
@@ -10,55 +10,6 @@ const quotaOf = (over: Partial<QuotaInfo>): QuotaInfo => ({
   breakdown: null,
   ...over,
 });
-
-const uploadOf = (over: Partial<UploadTask>): UploadTask => ({
-  id: "u1",
-  name: "video.mp4",
-  path: "/tmp/video.mp4",
-  parentId: "p1",
-  dir: "",
-  size: 1000,
-  state: "uploading",
-  done: 250,
-  speed: 100,
-  error: "",
-  fileId: "",
-  resumable: false,
-  account: "a1",
-  createdAt: "",
-  updatedAt: "",
-  ...over,
-} as UploadTask);
-
-const downloadOf = (over: Partial<DownloadTask>): DownloadTask => ({
-  id: "d1",
-  fileId: "f1",
-  name: "movie.mkv",
-  path: "/tmp/movie.mkv",
-  origin: "",
-  size: 2000,
-  state: "downloading",
-  done: 1000,
-  speed: 200,
-  threads: 4,
-  error: "",
-  resumable: true,
-  updatedAt: "",
-  category: "video",
-  ...over,
-} as DownloadTask);
-
-const cloudTaskOf = (over: Partial<TaskSummary>): TaskSummary => ({
-  id: "c1",
-  name: "iso.tar",
-  phase: "PHASE_TYPE_RUNNING",
-  progress: 60,
-  fileId: "",
-  fileSize: 0,
-  message: "",
-  errorDetail: "",
-  ...over,
-} as TaskSummary);
 
 describe("edgedock", () => {
   afterEach(() => {
@@ -87,16 +38,11 @@ describe("edgedock", () => {
     }
   });
 
-  it("computes transfer progress across uploads, downloads, cloud tasks and attention states", () => {
-    expect(computeTransferRing([], [], [])).toMatchObject({ percent: 0, display: "0%", active: false, alert: false });
-
-    const weighted = computeTransferRing([uploadOf({ done: 200, size: 1000 })], [downloadOf({ done: 800, size: 1000 })], []);
-    expect(weighted).toMatchObject({ percent: 50, display: "50%", active: true, tone: "emerald" });
-
-    const mixed = computeTransferRing([uploadOf({ done: 200, size: 1000 })], [], [cloudTaskOf({ progress: 60 })]);
-    expect(mixed).toMatchObject({ percent: 40, display: "40%", active: true });
-
-    const failedOnly = computeTransferRing([], [downloadOf({ state: "failed", error: "network" })], []);
+  it("displays rounded transfer progress and independent attention counts", () => {
+    expect(computeTransferRing()).toMatchObject({ percent: 0, display: "0%", active: false, alert: false });
+    const mixed = computeTransferRing({ activeCount: 2, failedCount: 1, percent: 49.5 });
+    expect(mixed).toMatchObject({ percent: 50, display: "50%", active: true, alert: true, tone: "emerald", detail: "2 项进行中 · 1 项待处理" });
+    const failedOnly = computeTransferRing({ activeCount: 0, failedCount: 1, percent: 0 });
     expect(failedOnly).toMatchObject({ active: false, alert: true, display: "!", tone: "danger" });
   });
 
@@ -157,13 +103,5 @@ describe("edgedock", () => {
     expect(normalizeEdgeDockSide("unknown")).toBe("right");
     expect(clampEdgeDockYRatio(Number.NaN)).toBe(0.5);
     expect(clampEdgeDockYRatio(-0.5)).toBe(0);
-
-    const interrupted = computeTransferRing(
-      [],
-      [{ id: "d1", name: "a.mp4", state: "interrupted", error: "", size: 100, done: 20 } as unknown as import("../bindings/github.com/tonyflux/pkp/internal/services").DownloadTask],
-      [],
-    );
-    expect(interrupted.alert).toBe(true);
-    expect(interrupted.tone).toBe("danger");
   });
 });

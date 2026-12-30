@@ -1,6 +1,7 @@
 package foldersync
 
 import (
+	"iter"
 	"path"
 	"runtime"
 	"sort"
@@ -13,7 +14,6 @@ import (
 
 type plan struct {
 	preview     Preview
-	snapshot    *snapshot
 	operations  []*operation
 	observed    map[string]baseline
 	issues      []Issue
@@ -53,37 +53,96 @@ func versionSame(a, b *Node) bool {
 	return a.ID == b.ID && a.Modified == b.Modified && a.Version == b.Version
 }
 func under(p, parent string) bool { return p == parent || strings.HasPrefix(p, parent+"/") }
-func orderedKeys(a, b map[string]Node, base map[string]baseline) []string {
-	set := map[string]bool{}
+
+// One sorted union keeps the order of previews, conflicts and moves stable.
+// Test the root separately: "a.txt" sorts between "a" and "a/b".
+type planPaths []string
+
+func orderedKeys(a, b map[string]Node, base map[string]baseline) planPaths {
+	out := make(planPaths, 0, max(len(a), len(b), len(base)))
 	for p := range a {
-		set[p] = true
+		out = append(out, p)
 	}
 	for p := range b {
-		set[p] = true
+		if _, ok := a[p]; !ok {
+			out = append(out, p)
+		}
 	}
 	for p := range base {
-		set[p] = true
-	}
-	out := make([]string, 0, len(set))
-	for p := range set {
-		out = append(out, p)
+		if _, ok := a[p]; ok {
+			continue
+		}
+		if _, ok := b[p]; !ok {
+			out = append(out, p)
+		}
 	}
 	sort.Strings(out)
 	return out
 }
 
+func (paths planPaths) tree(root string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if !yield(root) {
+			return
+		}
+		prefix := root + "/"
+		for _, rel := range paths[sort.SearchStrings(paths, prefix):] {
+			if !strings.HasPrefix(rel, prefix) || !yield(rel) {
+				return
+			}
+		}
+	}
+}
+
+type pathSet map[string]bool
+
+func (set pathSet) covers(rel string) bool {
+	if len(set) == 0 {
+		return false
+	}
+	for !set[rel] {
+		slash := strings.LastIndexByte(rel, '/')
+		if slash < 0 {
+			return false
+		}
+		rel = rel[:slash]
+	}
+	return true
+}
+
+// Build an identity index only if a tracked path disappeared. A duplicate
+// (e.g. a hard link) is ambiguous, even if its content matches.
+type renameIndex map[string]string
+
+func (idx *renameIndex) find(nodes map[string]Node, id string) string {
+	if *idx == nil {
+		paths := make(renameIndex, len(nodes))
+		for rel, n := range nodes {
+			if _, exists := paths[n.ID]; exists {
+				rel = ""
+			}
+			paths[n.ID] = rel
+		}
+		*idx = paths
+	}
+	return (*idx)[id]
+}
+
 func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baseline) *plan {
-	p := &plan{preview: Preview{Config: c, Changes: []Change{}}, snapshot: s, observed: map[string]baseline{}, issues: []Issue{}}
+	p := &plan{preview: Preview{Config: c, Changes: []Change{}}, observed: make(map[string]baseline, min(len(s.Local), len(s.Cloud))), issues: []Issue{}}
+	paths := orderedKeys(s.Local, s.Cloud, base)
 	for _, b := range base {
 		if (b.Local != nil && !b.Local.Directory) || (b.Cloud != nil && !b.Cloud.Directory) {
 			p.preview.Tracked++
 		}
 	}
-	blocked := map[string]bool{}
+	blocked := pathSet{}
+	keys := make(map[string]string, max(len(s.Local), len(s.Cloud)))
 	issue := func(rel, kind, reason string, l, r *Node) {
 		i := Issue{ID: digest([]string{rel, kind, nodeProof(l), nodeProof(r)})[:24], Path: rel, Kind: kind, Reason: reason, Local: l, Cloud: r}
 		if kind == "conflict" || kind == "target-edited" {
-			i.KeepName = keepName(rel, i.ID, s, id)
+			// Conflicts are planned after the full name collision pass.
+			i.KeepName = keepName(rel, i.ID, keys, id)
 		}
 		p.issues = append(p.issues, i)
 		blocked[rel] = true
@@ -101,9 +160,12 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 		p.preview.Changes = append(p.preview.Changes, Change{ID: i.ID, Path: i.Path, Action: "blocked", Reason: i.Reason})
 	}
 	// Collision checks use actual destination volume semantics without rewriting names.
-	keys := map[string]string{}
-	for _, rel := range orderedKeys(s.Local, s.Cloud, nil) {
-		for _, n := range []*Node{nodeAt(s.Local, rel), nodeAt(s.Cloud, rel)} {
+	for _, rel := range paths {
+		l, r := nodeAt(s.Local, rel), nodeAt(s.Cloud, rel)
+		if l == nil && r == nil {
+			continue
+		}
+		for _, n := range []*Node{l, r} {
 			if n == nil {
 				continue
 			}
@@ -151,52 +213,38 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 		} else if r != nil {
 			ch.Directory = r.Directory
 		}
-		if action == "upload" {
-			p.preview.Uploads++
-			if l != nil {
-				ch.Size = l.Size
-			}
+		if action == "upload" && l != nil {
+			ch.Size = l.Size
+		} else if action == "download" && r != nil {
+			ch.Size = r.Size
 		}
-		if action == "download" {
-			p.preview.Downloads++
-			if r != nil {
-				ch.Size = r.Size
-			}
-		}
-		if action == "mkdir" {
-			p.preview.Directories++
-		}
-		p.preview.Bytes += ch.Size
 		p.preview.Changes = append(p.preview.Changes, ch)
 	}
-	handled := map[string]bool{}
+	handled := pathSet{}
+	var localIDs, cloudIDs renameIndex
 	// Identity alone is only a hint: require a unique identity AND unchanged content/subtree.
-	for _, old := range orderedKeys(nil, nil, base) {
-		b := base[old]
+	for _, old := range paths {
+		b, tracked := base[old]
+		if !tracked || handled.covers(old) {
+			continue
+		}
 		for _, direction := range []string{"upload", "download"} {
 			if c.Mode == Backup && direction == "download" || c.Mode == Download && direction == "upload" {
 				continue
 			}
 			before, current, other := b.Local, s.Local, s.Cloud
-			target := b.Cloud
+			target, ids := b.Cloud, &localIDs
 			if direction == "download" {
-				before, current, other, target = b.Cloud, s.Cloud, s.Local, b.Local
+				before, current, other, target, ids = b.Cloud, s.Cloud, s.Local, b.Local, &cloudIDs
 			}
-			if before == nil || nodeAt(current, old) != nil || before.ID == "" {
+			if _, present := current[old]; before == nil || present || before.ID == "" {
 				continue
 			}
-			found := ""
-			count := 0
-			for rel, n := range current {
-				if n.ID == before.ID {
-					found = rel
-					count++
-				}
-			}
-			if count != 1 || found == old || !same(before, nodeAt(current, found)) || nodeAt(other, found) != nil || handled[old] || handled[found] {
+			found := ids.find(current, before.ID)
+			if found == "" || handled.covers(found) || !same(before, nodeAt(current, found)) || nodeAt(other, found) != nil {
 				continue
 			}
-			if !sameIdentity(target, nodeAt(other, old)) || before.Directory && !renameTreeProof(old, found, s, base, direction) {
+			if !sameIdentity(target, nodeAt(other, old)) || before.Directory && !paths.renameTreeProof(old, found, s, base, direction) {
 				// A replacement is neither the target of this move nor a copy
 				// that can safely be deleted as a fallback.
 				if nodeAt(other, old) != nil {
@@ -210,25 +258,12 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 				l, r = nodeAt(s.Local, old), nodeAt(s.Cloud, found)
 			}
 			add(found, "rename", direction, old, l, r)
-			for _, rel := range orderedKeys(s.Local, s.Cloud, base) {
-				if under(rel, old) || under(rel, found) {
-					handled[rel] = true
-				}
-			}
+			handled[old], handled[found] = true, true
+			break
 		}
 	}
-	for _, rel := range orderedKeys(s.Local, s.Cloud, base) {
-		if handled[rel] {
-			continue
-		}
-		isBlocked := false
-		for b := range blocked {
-			if under(rel, b) {
-				isBlocked = true
-				break
-			}
-		}
-		if isBlocked {
+	for _, rel := range paths {
+		if handled.covers(rel) || blocked.covers(rel) {
 			continue
 		}
 		l, r := nodeAt(s.Local, rel), nodeAt(s.Cloud, rel)
@@ -237,7 +272,7 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 			issue(rel, "name", i18n.T("同一路径同时存在文件和文件夹"), l, r)
 			continue
 		}
-		if tracked && l == nil && r != nil && r.Directory && subtreeChanged(rel, s.Cloud, base, "cloud") || tracked && r == nil && l != nil && l.Directory && subtreeChanged(rel, s.Local, base, "local") {
+		if tracked && l == nil && r != nil && r.Directory && paths.subtreeChanged(rel, s.Cloud, base, "cloud") || tracked && r == nil && l != nil && l.Directory && paths.subtreeChanged(rel, s.Local, base, "local") {
 			issue(rel, "conflict", i18n.T("两端均有变化，或删除与编辑冲突"), l, r)
 			continue
 		}
@@ -335,51 +370,38 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 		}
 	}
 	// A blocked child must not be removed by a parent's directory operation.
+	var parents map[string]bool
 	kept := p.operations[:0]
+	rejected := map[string]bool{}
 	for _, o := range p.operations {
-		bad := false
-		for b := range blocked {
-			if o.Action == "rename" && metadata[b] && b != o.From && b != o.Path &&
-				(under(b, o.From) || under(b, o.Path)) {
-				// Only regular local metadata is allowed by the final tree check.
-				continue
-			}
-			if under(o.Path, b) || o.Action == "trash" && under(b, o.Path) || o.Action == "rename" && (under(b, o.From) || under(o.From, b) || under(b, o.Path)) {
-				bad = true
-				break
-			}
+		if parents == nil && len(blocked) != 0 && (o.Action == "trash" || o.Action == "rename") {
+			parents = blocked.parents(metadata)
 		}
-		if !bad {
-			kept = append(kept, o)
+		if blocked.rejects(o, parents) {
+			rejected[o.ID] = true
+			continue
 		}
+		kept = append(kept, o)
 	}
+	clear(p.operations[len(kept):])
 	p.operations = kept
-	validOps := map[string]bool{}
-	for _, o := range p.operations {
-		validOps[o.ID] = true
-	}
 	changes := p.preview.Changes[:0]
-	p.preview.Uploads = 0
-	p.preview.Downloads = 0
-	p.preview.Directories = 0
-	p.preview.Bytes = 0
 	for _, ch := range p.preview.Changes {
-		if ch.Action == "upload" || ch.Action == "download" || ch.Action == "mkdir" || ch.Action == "rename" || ch.Action == "trash" {
-			if !validOps[ch.ID] {
-				continue
-			}
-			switch ch.Action {
-			case "upload":
-				p.preview.Uploads++
-			case "download":
-				p.preview.Downloads++
-			case "mkdir":
-				p.preview.Directories++
-			}
-			p.preview.Bytes += ch.Size
+		if rejected[ch.ID] {
+			continue
 		}
+		switch ch.Action {
+		case "upload":
+			p.preview.Uploads++
+		case "download":
+			p.preview.Downloads++
+		case "mkdir":
+			p.preview.Directories++
+		}
+		p.preview.Bytes += ch.Size
 		changes = append(changes, ch)
 	}
+	clear(p.preview.Changes[len(changes):])
 	p.preview.Changes = changes
 	sort.SliceStable(p.operations, func(i, j int) bool {
 		a, b := p.operations[i], p.operations[j]
@@ -403,59 +425,13 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 		}
 		return strings.Count(a.Path, "/") < strings.Count(b.Path, "/")
 	})
-	deleted := map[string]bool{}
-	deletedDirs := map[string]bool{}
-	for _, o := range p.operations {
-		if o.Action != "trash" {
-			continue
-		}
-		for rel, b := range base {
-			if !under(rel, o.Path) {
-				continue
-			}
-			n := b.Cloud
-			if o.Direction == "download" {
-				n = b.Local
-			}
-			if n != nil {
-				if n.Directory {
-					deletedDirs[rel] = true
-				} else {
-					deleted[rel] = true
-				}
-			}
-		}
-	}
-	p.preview.Deletes = len(deleted)
-	p.preview.DeleteDirectories = len(deletedDirs)
-	rootEmpty := false
-	for _, direction := range []string{"upload", "download"} {
-		total, removed := 0, 0
-		for rel, b := range base {
-			n := b.Cloud
-			if direction == "download" {
-				n = b.Local
-			}
-			if n == nil {
-				continue
-			}
-			total++
-			for _, o := range p.operations {
-				if o.Action == "trash" && o.Direction == direction && under(rel, o.Path) {
-					removed++
-					break
-				}
-			}
-		}
-		if total > 0 && removed == total {
-			rootEmpty = true
-		}
-	}
-	if deleteGuard(len(deleted), p.preview.Tracked, rootEmpty) {
+	files, dirs, rootEmpty := deletionCounts(p.operations, base)
+	p.preview.Deletes, p.preview.DeleteDirectories = files, dirs
+	if deleteGuard(files, p.preview.Tracked, rootEmpty) {
 		p.preview.Blocked = true
 		p.preview.Error = i18n.T("本次删除数量较多，已触发防误删保护，请确认后继续")
 	}
-	p.fingerprint = digest(struct {
+	p.fingerprint = treeDigest(struct {
 		Config       Config
 		Local, Cloud map[string]Node
 		Base         map[string]baseline
@@ -463,6 +439,86 @@ func makePlan(c Config, id syncfs.Identity, s *snapshot, base map[string]baselin
 	}{c, s.Local, s.Cloud, base, p.issues})
 	p.preview.ID = p.fingerprint[:32]
 	return p
+}
+
+// All blocked children veto trash. Only regular local metadata can travel
+// with a rename, so record whether a parent has any other blocked child.
+func (blocked pathSet) parents(metadata map[string]bool) map[string]bool {
+	parents := make(map[string]bool)
+	for rel := range blocked {
+		other := !metadata[rel]
+		for {
+			slash := strings.LastIndexByte(rel, '/')
+			if slash < 0 {
+				break
+			}
+			rel = rel[:slash]
+			if parents[rel] {
+				break
+			}
+			parents[rel] = other
+		}
+	}
+	return parents
+}
+
+func (blocked pathSet) rejects(o *operation, parents map[string]bool) bool {
+	if blocked.covers(o.Path) {
+		return true
+	}
+	switch o.Action {
+	case "trash":
+		_, hasBlockedChild := parents[o.Path]
+		return hasBlockedChild
+	case "rename":
+		return blocked.covers(o.From) || parents[o.From] || parents[o.Path]
+	}
+	return false
+}
+
+// A folder and its children may all have trash operations. Count each path
+// once, but check for an emptied root independently on each side.
+func deletionCounts(ops []*operation, base map[string]baseline) (files, dirs int, rootEmpty bool) {
+	local, cloud := pathSet{}, pathSet{}
+	for _, o := range ops {
+		if o.Action == "trash" {
+			if o.Direction == "download" {
+				local[o.Path] = true
+			} else {
+				cloud[o.Path] = true
+			}
+		}
+	}
+	if len(local)+len(cloud) == 0 {
+		return 0, 0, false
+	}
+	var localTotal, cloudTotal, localGone, cloudGone int
+	for rel, b := range base {
+		l, r := b.Local, b.Cloud
+		if l != nil {
+			localTotal++
+			if local.covers(rel) {
+				localGone++
+			} else {
+				l = nil
+			}
+		}
+		if r != nil {
+			cloudTotal++
+			if cloud.covers(rel) {
+				cloudGone++
+			} else {
+				r = nil
+			}
+		}
+		if l != nil && !l.Directory || r != nil && !r.Directory {
+			files++
+		}
+		if l != nil && l.Directory || r != nil && r.Directory {
+			dirs++
+		}
+	}
+	return files, dirs, localTotal > 0 && localTotal == localGone || cloudTotal > 0 && cloudTotal == cloudGone
 }
 
 func deleteGuard(d, n int, rootEmpty bool) bool {
@@ -481,7 +537,7 @@ func collisionPath(rel string, id syncfs.Identity) string {
 	}
 	return strings.Join(parts, "/")
 }
-func keepName(rel, id string, s *snapshot, root syncfs.Identity) string {
+func keepName(rel, id string, keys map[string]string, root syncfs.Identity) string {
 	ext := path.Ext(rel)
 	stem := strings.TrimSuffix(path.Base(rel), ext)
 	if len([]rune(stem)) > 100 {
@@ -497,30 +553,20 @@ func keepName(rel, id string, s *snapshot, root syncfs.Identity) string {
 		}
 		name := stem + " (PKP conflict " + id[:10] + suffix + ")" + ext
 		candidate := path.Join(path.Dir(rel), name)
-		taken := false
-		for p := range s.Local {
-			if collisionPath(p, root) == collisionPath(candidate, root) {
-				taken = true
-			}
-		}
-		for p := range s.Cloud {
-			if collisionPath(p, root) == collisionPath(candidate, root) {
-				taken = true
-			}
-		}
-		if !taken && syncfs.NameError(name, runtime.GOOS) == nil {
+		if _, taken := keys[collisionPath(candidate, root)]; !taken && syncfs.NameError(name, runtime.GOOS) == nil {
 			return name
 		}
 	}
 }
-func renameTreeProof(old, moved string, s *snapshot, base map[string]baseline, direction string) bool {
+func (paths planPaths) renameTreeProof(old, moved string, s *snapshot, base map[string]baseline, direction string) bool {
 	local, cloud := moved, old
 	if direction == "download" {
 		local, cloud = old, moved
 	}
 	count := 0
-	for rel, b := range base {
-		if !under(rel, old) {
+	for rel := range paths.tree(old) {
+		b, ok := base[rel]
+		if !ok {
 			continue
 		}
 		suffix := strings.TrimPrefix(rel, old)
@@ -529,16 +575,16 @@ func renameTreeProof(old, moved string, s *snapshot, base map[string]baseline, d
 		}
 		count++
 	}
-	for rel := range s.Local {
-		if under(rel, local) {
+	for rel := range paths.tree(local) {
+		if _, ok := s.Local[rel]; ok {
 			count--
 		}
 	}
 	if count != 0 {
 		return false
 	}
-	for rel := range s.Cloud {
-		if under(rel, cloud) && base[old+strings.TrimPrefix(rel, cloud)].Cloud == nil {
+	for rel := range paths.tree(cloud) {
+		if _, ok := s.Cloud[rel]; ok && base[old+strings.TrimPrefix(rel, cloud)].Cloud == nil {
 			return false
 		}
 	}
@@ -565,29 +611,14 @@ func caseRenameProof(old, newPath string, s *snapshot, base map[string]baseline)
 	return false
 }
 
-func subtreeChanged(root string, current map[string]Node, base map[string]baseline, side string) bool {
-	for rel, n := range current {
-		if !under(rel, root) {
-			continue
-		}
-		b, ok := base[rel]
+func (paths planPaths) subtreeChanged(root string, current map[string]Node, base map[string]baseline, side string) bool {
+	for rel := range paths.tree(root) {
+		b := base[rel]
 		before := b.Cloud
 		if side == "local" {
 			before = b.Local
 		}
-		if !ok || !same(new(n), before) {
-			return true
-		}
-	}
-	for rel, b := range base {
-		if !under(rel, root) {
-			continue
-		}
-		before := b.Cloud
-		if side == "local" {
-			before = b.Local
-		}
-		if before != nil && nodeAt(current, rel) == nil {
+		if !same(nodeAt(current, rel), before) {
 			return true
 		}
 	}
