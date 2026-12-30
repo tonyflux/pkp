@@ -1,6 +1,12 @@
 import { Dialogs } from "@wailsio/runtime";
 import { onWindows } from "./dom";
 import { t } from "./i18n";
+import type { FolderChoice } from "../bindings/github.com/tonyflux/pkp/internal/services/models";
+
+// Search trails are hints only. The backend checks the live path on use.
+export function outsideCredentials(folder: FolderChoice): boolean {
+  return folder.trail?.[0]?.name !== ".pkp";
+}
 
 export async function pickLocalDirectory(options: Pick<Dialogs.OpenFileDialogOptions, "Title" | "Directory" | "ShowHiddenFiles">): Promise<string> {
   try {

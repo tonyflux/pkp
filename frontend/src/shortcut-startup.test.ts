@@ -8,7 +8,10 @@ const backend = vi.hoisted(() => {
   const service = new Proxy({}, { get: (_, key: string) => async (...args: unknown[]) => {
     calls.push(key);
     if (key === "Status") return { accountId: "a", configured: true };
-    if (key === "Accounts") return [{ id: "a" }];
+    if (key === "Accounts") return [{ id: "a", roaming: true }];
+    if (key === "SyncPlaybackHistory") return { historyChanged: true };
+    if (key === "PlaybackPosition") return { available: true, position: 43, duration: 100, playedAt: "2026-10-22T08:00:00Z" };
+    if (key === "PlayShortcut") { expect(args[4]).toBe(43); return 1; }
     if (key === "OpenWindow") return 42;
     if (key === "List") return { entries: [], total: 0 };
     if (key === "IncompleteTasks") return incomplete(...args);
@@ -32,9 +35,17 @@ it("wakes once without history and ignores a late overview response after progre
   document.documentElement.dataset.pkpPage = "1";
   const { bootstrap, currentTasks, workspaceActive, loadIncompleteTasks, loadTasks, play, player } = await import("./store");
   delete document.documentElement.dataset.pkpPage;
-  await bootstrap();
+  let unlock!: () => void;
+  const startup = bootstrap(new Promise<void>(resolve => { unlock = resolve; }));
+  await Promise.resolve();
+  expect(backend.calls).not.toContain("Accounts");
+  unlock();
+  await startup;
   const movie = { id: "movie", account: "a", category: "video", name: "Movie.mp4", parentId: "", shortcut: true } as Parameters<typeof play>[0];
   expect(await play(movie)).toBe("opened");
+  expect(backend.calls).toContain("SyncPlaybackHistory");
+  expect(backend.calls.indexOf("SyncPlaybackHistory")).toBeLessThan(backend.calls.indexOf("PlaybackPosition"));
+  expect(backend.calls).not.toContain("SyncPersonal");
   backend.events.get("player:window-closed")!({ data: 42 });
   await vi.waitFor(() => expect(player.presentation).toBe("off"));
   expect(backend.calls).toContain("StopPlayback");
@@ -50,8 +61,8 @@ it("wakes once without history and ignores a late overview response after progre
   const starter = defer();
   backend.incomplete.mockReturnValueOnce(starter.promise);
   const wake = backend.events.get("menubar:open")!;
-  wake();
-  wake();
+  wake({ data: 0 });
+  wake({ data: 0 });
   await vi.waitFor(() => expect(backend.incomplete).toHaveBeenCalledWith("a"));
   const overview = loadIncompleteTasks();
   expect(backend.tasks).not.toHaveBeenCalled();
@@ -61,7 +72,7 @@ it("wakes once without history and ignores a late overview response after progre
   const history = loadTasks();
   await vi.waitFor(() => expect(backend.tasks).toHaveBeenCalledWith("a", "p2"));
   expect(currentTasks.value.map(t => t.id)).toEqual(["one"]);
-  wake();
+  wake({ data: 0 });
   second.resolve({ tasks: [{ id: "two", phase: "PHASE_TYPE_ERROR" }], nextPageToken: "" });
   await history;
   starter.resolve({ tasks: [{ id: "stale", phase: "PHASE_TYPE_RUNNING" }] });

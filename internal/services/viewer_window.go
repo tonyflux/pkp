@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tonyflux/pkp/internal/i18n"
@@ -176,6 +177,10 @@ func awaitWindow(w *application.WebviewWindow, ready <-chan bool, stop <-chan st
 // OpenViewerWindow keeps the source account even if the main page changes
 // before the native window is created. A detached caller cannot change owners.
 func (d *DriveService) OpenViewerWindow(ctx context.Context, account string, state ViewerWindowState) error {
+	return d.openViewerWindow(ctx, account, state, nil)
+}
+
+func (d *DriveService) openViewerWindow(ctx context.Context, account string, state ViewerWindowState, delivery *shortcutDelivery) error {
 	s := d.byKey(account)
 	if s == nil || account == "" {
 		return errNoSuchAccount
@@ -211,7 +216,12 @@ func (d *DriveService) OpenViewerWindow(ctx context.Context, account string, sta
 		},
 	})
 	view.window = window
+	var aborted atomic.Bool
+	abort := func() { aborted.Store(true); window.Close() }
 	window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
+		if !aborted.Load() {
+			delivery.viewerClosed()
+		}
 		if d.viewerClosing(window.ID()) {
 			event.Cancel()
 		}
@@ -226,13 +236,17 @@ func (d *DriveService) OpenViewerWindow(ctx context.Context, account string, sta
 	mounted := beginWindow(window)
 	created := make(chan error, 1)
 	d.viewerDispatch(func() {
+		if !delivery.current() {
+			created <- context.Canceled
+			return
+		}
 		created <- d.createViewer(view, func() {
 			app.Window.Add(window)
 			window.Run()
 		}, func() {
 			window.Show()
 			ApplyWindowTheme(window)
-		}, window.Close)
+		}, abort)
 	})
 	select {
 	case err := <-created:
@@ -252,7 +266,7 @@ func (d *DriveService) OpenViewerWindow(ctx context.Context, account string, sta
 		return context.Canceled
 	}
 	if !ok {
-		d.queueViewerClose(window.Close)
+		d.queueViewerClose(abort)
 		return i18n.New("无法打开查看窗口")
 	}
 	return nil

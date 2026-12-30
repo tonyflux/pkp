@@ -659,7 +659,7 @@ func (q *Queue) Close() {
 // Purge stops the queue for good and deletes every unfinished download's
 // partial file, for an account leaving this computer. Finished files stay;
 // the journal is left for the caller to delete and never written again.
-func (q *Queue) Purge() {
+func (q *Queue) Purge() error {
 	q.mu.Lock()
 	q.closing, q.purging = true, true
 	for _, j := range q.jobs {
@@ -683,14 +683,18 @@ func (q *Queue) Purge() {
 		}
 	}
 	q.mu.Unlock()
+	var err error
 	for _, path := range partials {
-		removePartial(path)
+		if e := os.Remove(path + PartialExt); e != nil && !errors.Is(e, os.ErrNotExist) {
+			err = errors.Join(err, e)
+		}
 	}
 	q.jmu.Lock()
 	if q.journal != nil {
 		q.journal.closed = true
 	}
 	q.jmu.Unlock()
+	return err
 }
 
 // settle waits up to closeGrace for the job goroutines to finish.

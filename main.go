@@ -24,13 +24,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"github.com/tonyflux/pkp/internal/crashlog"
 	"github.com/tonyflux/pkp/internal/foldersync"
-	"github.com/tonyflux/pkp/internal/i18n"
 	"github.com/tonyflux/pkp/internal/services"
 	"github.com/tonyflux/pkp/internal/update"
 	"github.com/tonyflux/pkp/internal/winframe"
@@ -49,6 +49,8 @@ func init() {
 	application.RegisterEvent[services.DownloadTask](services.EventDownloadState)
 	application.RegisterEvent[foldersync.Overview](services.EventSyncState)
 	application.RegisterEvent[application.Void](services.EventAccounts)
+	application.RegisterEvent[uint64](services.EventSignInClosed)
+	application.RegisterEvent[uint64](services.EventPasswordCommitting)
 	application.RegisterEvent[services.OrganizeProgress](services.EventOrganizeProgress)
 	application.RegisterEvent[services.RemoveProgress](services.EventRemoveProgress)
 	application.RegisterEvent[services.FileBatchProgress](services.EventFileBatchProgress)
@@ -65,7 +67,7 @@ func init() {
 	application.RegisterEvent[uint](services.EventPlayerWindowClosed)
 	// The menu bar panel's state, the desktop edge dock's state, and the main window brought back from them.
 	application.RegisterEvent[services.MenuBarState](services.EventMenuBarState)
-	application.RegisterEvent[application.Void](services.EventMenuBarOpen)
+	application.RegisterEvent[uint64](services.EventMenuBarOpen)
 	application.RegisterEvent[uint](services.EventMenuBarWithdraw)
 	application.RegisterEvent[services.EdgeDockState](services.EventEdgeDockState)
 	// App Lock: locked, unlocked, switched on or off.
@@ -100,6 +102,16 @@ var version string
 // licensePublicKey is the base64-encoded 32-byte Ed25519 public key used to
 // verify signed /.pkp/license.json roaming documents (-X main.licensePublicKey=…).
 var licensePublicKey string
+
+func identityAPI() string {
+	if api, ok := os.LookupEnv("PKP_IDENTITY_API"); ok {
+		return api
+	}
+	if releaseBuild {
+		return defaultTelemetryAPI
+	}
+	return ""
+}
 
 func licenseAPI() string {
 	if api, ok := os.LookupEnv("PKP_LICENSE_API"); ok {
@@ -172,6 +184,7 @@ func acquireUpdateInstallLock(hold func() (func(), error), notify func(), record
 }
 
 func main() {
+	waitForRestartParent()
 	if crashlog.RunMonitor() {
 		return
 	}
@@ -218,6 +231,8 @@ func main() {
 		APIBaseURL:       os.Getenv("PKP_DRIVE_API"),
 		AuthBaseURL:      os.Getenv("PKP_AUTH_API"),
 		SubsrelayURL:     subsrelayAPI(),
+		IdentityAPIURL:   identityAPI(),
+		PersonalAPIURL:   "https://personal.pkpapp.cc",
 		LicenseAPIURL:    licenseAPI(),
 		LicensePublicKey: parseLicensePublicKey(),
 	}, player)
@@ -260,15 +275,18 @@ func main() {
 		log.Fatal(err)
 	}
 	var frame *winframe.Keeper
-	app := application.New(application.Options{
+	app := newApplication(application.Options{
 		Name:        "pkp",
 		Description: "High-performance PikPak desktop client",
 		RawMessageHandler: func(window application.Window, message string, _ *application.OriginInfo) {
 			if window.Name() == "main" {
-				frame.Mounted(message)
+				frame.StartupMessage(message)
 			}
 		},
 		ErrorHandler: func(err error) {
+			if runtime.GOOS == "windows" && frame != nil {
+				checkWindowRecovery(frame, err.Error())
+			}
 			recordWindowError(crashes, err)
 			slog.Error("wails", "error", err)
 		},
@@ -288,23 +306,23 @@ func main() {
 			application.NewService(edgeDock),
 		},
 		Assets: application.AssetOptions{
-			Handler: pageAssets(application.AssetFileServerFS(dist), func(name string) uint {
+			Handler: pageAssets(application.AssetFileServerFS(dist), func() mainDocument { return frame }, func(name string, page uint) {
 				crashes.Window(name, "loading", false)
 				switch name {
-				case "main":
-					page := frame.PageLoading()
-					menu.MainPageLoading(page)
-					return page
 				case "menubar":
 					menu.PanelLoading()
 				case "edgedock":
 					edgeDock.PageLoading()
 				}
-				return 0
 			}),
 			Middleware: services.LockGate(lock),
 		},
 		ShouldQuit: menu.ShouldQuit,
+		PostShutdown: func() {
+			if menu.RestartRequested() {
+				restartPKP()
+			}
+		},
 		// Opening PKP again while it runs brings the running one's window
 		// back instead of a second process over the same journals. One per
 		// config dir: PKP_CONFIG_DIR keeps a test profile apart.
@@ -372,18 +390,33 @@ func main() {
 	} else {
 		slog.Warn("window: frame will not be remembered", "error", configErr)
 	}
-	frame = winframe.Attach(app, window, framePath, slog.Default(), menu.MainWindowReady, func() {
-		crashes.Record("startup", errors.New("main window did not become ready after reloading"))
-		dialog := app.Dialog.Error().SetTitle(i18n.T("PKP 主窗口加载失败")).SetMessage(i18n.T("重新加载后主窗口仍未就绪。请退出 PKP 后重新打开。"))
-		if runtime.GOOS == "windows" {
-			// The native error box has only a system OK button on Windows.
-			dialog.Show()
-			go app.Quit()
-			return
-		}
-		dialog.AddButton(i18n.T("退出 PKP")).SetAsDefault().SetAsCancel().OnClick(func() { go app.Quit() })
-		dialog.Show()
+	var usable atomic.Uint64
+	frame = winframe.Attach(app, window, framePath, slog.Default(), winframe.PageHooks{
+		Loading: func(page uint) {
+			usable.Store(0)
+			menu.MainPageLoading(page)
+			external.PageLoading(page)
+		},
+		Placed: menu.MainWindowReady, Hidden: menu.MainHidden, Locked: lock.Locked,
+		Suspended: external.PageSuspended,
+		Usable: func(page uint, surface string) {
+			crashes.Window("main", "ready", false)
+			if surface != "locked" {
+				external.PageReady(page)
+			}
+			if surface == "visible" {
+				usable.Store(uint64(page))
+				go menu.ResumeMainOpens(page)
+			}
+		},
+		Failed: func(diagnostic string) {
+			crashes.StartupFailure(diagnostic)
+			recoverMainWindow(app, menu, frame, diagnostic)
+		},
 	})
+	menu.SetPageUsable(func(page uint) bool { return page != 0 && usable.Load() == uint64(page) })
+	menu.SetMainWake(frame.Wake)
+	app.Event.On(services.EventAppLockState, func(*application.CustomEvent) { frame.Wake(0) })
 
 	// A drop on the file list uploads into the folder the list shows, of the
 	// account it shows. The target element names them in data-upload-parent

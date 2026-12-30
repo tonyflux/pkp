@@ -57,6 +57,30 @@ describe("music window metadata", () => {
     expect(host.querySelectorAll(".queue-track").length).toBeLessThan(50);
     expect(host.querySelector(".queue-track.active")?.getAttribute("title")).toBe("Track 9730.mp3");
   });
+  it("ignores late tags for the same file ID after switching playback owners", async () => {
+    // @ts-expect-error TypeScript 4.9 lacks ES2024 Promise declarations; tests run on Node 24.
+    const old = Promise.withResolvers<AudioDetails>();
+    const current: AudioDetails = { fileId: "music", title: "Current", date: "", artist: "", album: "", cover: "" };
+    backend.details.mockReturnValueOnce(old.promise).mockResolvedValue(current);
+    player.owner = "a";
+    player.playlist = [{ ...player.playlist[0], account: "a" }];
+    app = createApp(MusicPlayer);
+    app.mount(host);
+    try {
+      player.owner = "b";
+      player.playlist = [{ ...player.playlist[0], account: "b" }];
+      player.state.playId++;
+      await vi.waitFor(() => expect(host.querySelector("h1")?.textContent).toBe("Current"));
+      old.resolve({ ...current, title: "Previous" });
+      await old.promise;
+      await nextTick(); await nextTick();
+      expect(host.querySelector("h1")?.textContent).toBe("Current");
+    } finally {
+      player.owner = "";
+      player.state.playId--;
+    }
+  });
+
   it("retains complete embedded title and artist text while displaying a cover", async () => {
     const details: AudioDetails = { fileId: "music", title: "很长的歌曲标题", artist: "很长的艺术家名称", album: "专辑名称", date: "2024", cover: "data:image/png;base64,AA==" };
     backend.details.mockResolvedValue(details);

@@ -596,6 +596,14 @@ export interface Account {
     "needsPassword": boolean;
 
     /**
+     * Only the public identity and its state cross the webview boundary.
+     */
+    "pkpId"?: string;
+    "pkpState"?: string;
+    "roaming"?: boolean;
+    "roamingEpoch"?: string;
+
+    /**
      * UsedAt is when the account was last on screen, RFC 3339.
      */
     "usedAt": string;
@@ -670,7 +678,17 @@ export interface AppLockState {
     "locked": boolean;
 
     /**
-     * Method is the way in: "system" or "password".
+     * Orders lock and unlock snapshots from independent RPCs and events.
+     */
+    "revision"?: number;
+
+    /**
+     * Changes only when this lock releases after a full or partial account reset.
+     */
+    "reset"?: number;
+
+    /**
+     * Method is "system" or "password"; SettingsUnreadable blocks both.
      */
     "method": string;
 
@@ -692,6 +710,7 @@ export interface AppLockState {
      */
     "available": boolean;
     "unavailable": string;
+    "settingsUnreadable"?: boolean;
 
     /**
      * ScreenshotProtectionAvailable is false where the compositor cannot
@@ -947,6 +966,7 @@ export interface CrashFeedbackReport {
     "text": string;
     "path": string;
     "truncated": boolean;
+    "startup": boolean;
 }
 
 /**
@@ -1073,6 +1093,8 @@ export interface DownloadTask {
  * has to ask for its password, or has no account to show at all.
  */
 export interface DriveStatus {
+    "signInEpoch"?: number;
+
     /**
      * AccountID is the account on screen (Account.ID), "" when this
      * computer has none: the UI then shows the sign-in page.
@@ -1097,6 +1119,8 @@ export interface DriveStatus {
      */
     "needsPassword": boolean;
     "licenseConfigured"?: boolean;
+    "identityEndpoint"?: string;
+    "sessionGeneration"?: number;
 }
 
 /**
@@ -1391,6 +1415,19 @@ export interface ExternalOpen {
     "value": string;
     "windowId"?: number;
     "parentId"?: string;
+    "delivered"?: boolean;
+    "playback"?: ExternalPlayback | null;
+}
+
+/**
+ * ExternalPlayback lets a replacement coordinator adopt the native session
+ * without starting mpv again. The playlist can be fetched from the live folder.
+ */
+export interface ExternalPlayback {
+    "windowId": number;
+    "playId": number;
+    "account": string;
+    "entry": Entry;
 }
 
 /**
@@ -1776,6 +1813,7 @@ export interface LicenseStatus {
     "verifiedMode": string;
     "cloudSaved": boolean;
     "cloudError"?: string;
+    "localSaveFailed"?: boolean;
     "deviceCount": number;
     "maxDevices": number;
 }
@@ -1895,6 +1933,12 @@ export interface LocalSettings {
      * "auto", "origin" or a tier such as "720". Every video starts in it.
      */
     "playbackQuality": string;
+
+    /**
+     * Only explicit native track choices roam, never a file's track IDs or names.
+     */
+    "audioLanguage"?: string;
+    "subtitleLanguage"?: string;
 
     /**
      * SubtitleStyle is how subtitles are drawn: size, height and colour.
@@ -2483,6 +2527,36 @@ export interface OrganizeUndo {
 }
 
 /**
+ * PersonalPreferences is an allowlist, not a snapshot of local settings.
+ */
+export interface PersonalPreferences {
+    "theme": string;
+    "layout": string;
+}
+
+/**
+ * PersonalStatus contains no PikPak credentials, login keys or bearer tokens.
+ */
+export interface PersonalStatus {
+    "accountId": string;
+    "choice": string;
+    "signedIn": boolean;
+    "expiresAt"?: number;
+    "backedUpAt": string;
+    "disableWarning"?: string;
+    "roaming"?: boolean;
+    "roamingEpoch"?: string;
+}
+
+export interface PersonalSyncResult {
+    "status": PersonalStatus;
+    "preferences": { [_ in string]?: string } | null;
+    "historyChanged": boolean;
+    "clearedAt"?: string;
+    "forgotten"?: string[] | null;
+}
+
+/**
  * PlayHistoryPage is one cloud history page merged with current local records.
  */
 export interface PlayHistoryPage {
@@ -2497,6 +2571,22 @@ export interface PlayHistoryPage {
 }
 
 /**
+ * PlaybackResumeNotice offers a restart only for the play that actually resumed.
+ */
+export interface PlaybackResumeNotice {
+    /**
+     * PlayerState.PlayID, including on replay of the same file
+     */
+    "id": number;
+    "position": number;
+
+    /**
+     * Unix milliseconds, shared by both windows
+     */
+    "expiresAt": number;
+}
+
+/**
  * PlaybackResumePrompt mirrors the pending decision into the active player window.
  */
 export interface PlaybackResumePrompt {
@@ -2504,6 +2594,12 @@ export interface PlaybackResumePrompt {
     "name": string;
     "position": number;
     "error": boolean;
+}
+
+export interface PlaybackSyncResult {
+    "historyChanged": boolean;
+    "clearedAt"?: string;
+    "forgotten"?: string[] | null;
 }
 
 /**
@@ -2526,7 +2622,7 @@ export interface PlayerCommand {
     "mode"?: string;
 
     /**
-     * PromptID identifies the resume question answered by the player window.
+     * PromptID identifies the resume question or restart notice in the player window.
      */
     "promptId"?: number;
 }
@@ -2565,6 +2661,7 @@ export interface PlayerSession {
     "stopOnClose": boolean;
     "resumePrompt": PlaybackResumePrompt | null;
     "resumePromptInPlayer": boolean;
+    "resumeNotice": PlaybackResumeNotice | null;
 }
 
 /**
@@ -2572,6 +2669,16 @@ export interface PlayerSession {
  */
 export interface PlayerState {
     "sequence": number;
+
+    /**
+     * PlayID changes on each open or stop, never on a rendition switch.
+     */
+    "playId": number;
+
+    /**
+     * LoadID identifies the current rendition, zero while tracks are unavailable.
+     */
+    "loadId": number;
     "running": boolean;
     "idle": boolean;
     "source": string;
@@ -2759,6 +2866,9 @@ export interface ProxyTestResult {
  * QRSignInRequest adds an account, or restores exactly Account when it is set.
  */
 export interface QRSignInRequest {
+    "seq": number;
+    "epoch": number;
+    "provider"?: string;
     "account": string;
     "label": string;
     "keepCurrent"?: boolean;
@@ -2769,12 +2879,11 @@ export interface QRSignInRequest {
  */
 export interface QRSignInState {
     "id": string;
-    "url": string;
+    "url"?: string;
     "expiresAt": string;
     "interval": number;
     "state": string;
     "message": string;
-    "result": SignInResult | null;
 }
 
 /**
@@ -2879,6 +2988,18 @@ export interface RecentPlay {
      * by another client.
      */
     "playedAt": string;
+
+    /**
+     * Revision orders PKP progress, not official events. Expose it as an
+     * RFC 3339 stamp so the webview can compare it without rounding nanos.
+     */
+    "revision"?: string;
+
+    /**
+     * SeenClear is the clear a slow-clock device replayed after, if its
+     * real playback time alone would still be covered by that clear.
+     */
+    "seenClear"?: string;
 
     /**
      * Available is false when the file is known to be gone or in the
@@ -3170,6 +3291,8 @@ export interface ShortcutTarget {
  * sign in again.
  */
 export interface SignInRequest {
+    "seq": number;
+    "epoch": number;
     "login": string;
 
     /**
@@ -3223,6 +3346,10 @@ export interface SignInResult {
      * "other".
      */
     "failure": string;
+
+    /**
+     * Message can also report a vault warning after a successful sign-in.
+     */
     "message": string;
 
     /**
@@ -3505,6 +3632,15 @@ export interface Track {
      * subtitles on a transcode (extsubs.go).
      */
     "external": boolean;
+}
+
+/**
+ * TrackList binds mpv's reusable track numbers to the load that supplied them.
+ */
+export interface TrackList {
+    "playId": number;
+    "loadId": number;
+    "tracks": Track[] | null;
 }
 
 /**

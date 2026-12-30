@@ -6,6 +6,7 @@ import (
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/w32"
 	"golang.org/x/sys/windows"
 )
 
@@ -51,8 +52,8 @@ func Activate() {}
 // Badge does nothing on Windows; the tray tooltip tracks status.
 func Badge(bool, string) {}
 
-// QuitBySystem is false on Windows; quits flow through WindowClosing/menu actions.
-func QuitBySystem() bool { return false }
+// Wails routes WM_ENDSESSION through the same quit hook as a user request.
+func QuitBySystem() bool { return w32.GetSystemMetrics(w32.SM_SHUTTINGDOWN) != 0 }
 
 // WatchClicks is a no-op on Windows; WindowLostFocus closes the popup panel.
 func WatchClicks(func()) {}

@@ -131,33 +131,13 @@ func matchTrack(tracks []Track, kind string, ref trackRef) int {
 			}
 		}
 	}
-	if base := baseLanguage(ref.lang); base != "" {
-		for _, t := range same {
-			if baseLanguage(t.Lang) == base {
-				return t.ID
-			}
-		}
+	if id := preferredTrack(same, kind, trackLanguage(ref.lang)); id > 0 {
+		return id
 	}
 	if ref.index < len(same) {
 		return same[ref.index].ID
 	}
 	return 0
-}
-
-// baseLanguage is a language code without what follows it — "chi" for
-// "chiSimplified", "zh" for "zh-Hans" — or "" when lang is not a code.
-func baseLanguage(lang string) string {
-	n := 0
-	for n < len(lang) && lang[n] >= 'a' && lang[n] <= 'z' {
-		n++
-	}
-	if n < 2 || n > 3 {
-		return ""
-	}
-	if n < len(lang) && !(lang[n] >= 'A' && lang[n] <= 'Z') && lang[n] != '-' && lang[n] != '_' {
-		return ""
-	}
-	return lang[:n]
 }
 
 // stallWatch measures how long playback has been waiting for data.
@@ -226,9 +206,15 @@ func later(a, b time.Time) time.Time {
 func (p *PlayerService) checkStall() bool {
 	p.mu.Lock()
 	q := p.state.Quality
-	if p.onStall == nil || p.fileID == "" || q.Choice != AutoQuality || q.Switching != "" || p.swap != nil || p.stall.fired {
+	if p.onStall == nil || p.fileID == "" || q.Choice != AutoQuality || p.stall.fired {
 		p.mu.Unlock()
 		return false
+	}
+	if p.qualityBusyLocked() {
+		// A failed preference write releases its slot without a state change.
+		watching := p.savingQuality
+		p.mu.Unlock()
+		return watching
 	}
 	now := time.Now()
 	stalled := p.stall.stalled(now, p.state.Paused) >= stallLimit
@@ -256,40 +242,31 @@ func (p *PlayerService) qualityNow() (account, fileID string, q QualityState) {
 	return p.account, p.fileID, q
 }
 
-// setQualityChoice records a preference that needs no reload.
-func (p *PlayerService) setQualityChoice(fileID, choice string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.fileID != fileID {
-		return
-	}
-	q := &p.state.Quality
-	q.Choice = choice
-	q.Lowered = false
-	q.Failed, q.Error = "", ""
-	p.markDirtyLocked()
+func (p *PlayerService) qualityBusyLocked() bool {
+	return p.savingQuality || p.state.Quality.Switching != "" || p.swap != nil || p.restoring != 0
 }
 
-// beginSwitch claims the one switch slot for fileID's video and says so, so
-// the UI shows switching while the link is fetched. The ticket ties the rest of
-// the switch to this video: opening another file or stopping voids it.
-func (p *PlayerService) beginSwitch(fileID, choice, key string, lowered bool) (uint64, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.fileID == "" || p.fileID != fileID {
-		return 0, i18n.New("这个视频已经不在播放了")
-	}
+// A ticket binds the link lookup to the exact play that accepted it.
+type qualitySwitch struct {
+	ticket               uint64
+	account, fileID, key string
+	lowered              bool
+}
+
+// Caller holds mu and owns the switch slot. An empty ticket needs no reload.
+func (p *PlayerService) beginSwitchLocked(choice, key string, lowered bool) qualitySwitch {
 	q := &p.state.Quality
-	if q.Switching != "" || p.swap != nil || p.restoring != 0 {
-		return 0, errSwitchBusy
+	q.Choice = choice
+	q.Failed, q.Error = "", ""
+	p.markDirtyLocked()
+	if key == q.Current {
+		q.Lowered = false
+		return qualitySwitch{}
 	}
 	p.gen++
 	p.pendingLowered = lowered
-	q.Choice = choice
 	q.Switching = key
-	q.Failed, q.Error = "", ""
-	p.markDirtyLocked()
-	return p.gen, nil
+	return qualitySwitch{ticket: p.gen, account: p.account, fileID: p.fileID, key: key, lowered: lowered}
 }
 
 // failSwitch ends a switch that failed before mpv was involved; the
@@ -326,16 +303,6 @@ func (p *PlayerService) switchTo(ticket uint64, rawURL string, headers map[strin
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
 
-	// From mpv itself, not the last emitted state, which may be 200ms old.
-	var position float64
-	positionErr := p.mpv.GetProperty(ctx, "time-pos", &position)
-	var paused bool
-	_ = p.mpv.GetProperty(ctx, "pause", &paused)
-	var audio, sub trackRef
-	if tracks, err := p.Tracks(); err == nil {
-		audio, sub = selectedTrack(tracks, "audio"), selectedTrack(tracks, "sub")
-	}
-
 	handle, err := p.stream.Publish(stream.Source{URL: rawURL, Headers: headers})
 	if err != nil {
 		p.failSwitch(ticket, key, err)
@@ -346,6 +313,15 @@ func (p *PlayerService) switchTo(ticket uint64, rawURL string, headers map[strin
 	// file opened in between would be replaced by this video's rendition.
 	p.loadMu.Lock()
 	defer p.loadMu.Unlock()
+	// Order the snapshot with seeks, manual choices and late extracted subtitles.
+	var position float64
+	positionErr := p.mpv.GetProperty(ctx, "time-pos", &position)
+	var paused bool
+	_ = p.mpv.GetProperty(ctx, "pause", &paused)
+	var audio, sub trackRef
+	if tracks, err := p.readTracks(); err == nil {
+		audio, sub = selectedTrack(tracks, "audio"), selectedTrack(tracks, "sub")
+	}
 	p.mu.Lock()
 	if ticket != p.gen {
 		p.mu.Unlock()
@@ -353,7 +329,7 @@ func (p *PlayerService) switchTo(ticket uint64, rawURL string, headers map[strin
 		return i18n.New("切换时视频已经换了")
 	}
 	switch {
-	case p.seek.pending:
+	case p.seek.pending || p.seek.awaitingPosition:
 		position = p.seek.target
 	case positionErr != nil:
 		if p.state.Loading {
@@ -369,7 +345,8 @@ func (p *PlayerService) switchTo(ticket uint64, rawURL string, headers map[strin
 	p.swap = s
 	p.held = heldFigures{duration: p.state.Duration, width: p.state.Width, height: p.state.Height}
 	p.state.Quality.Options = options
-	p.seek = seekHold{pending: true, target: position, since: time.Now(), limit: switchHoldLimit}
+	previousSeek := p.seek
+	p.seek = seekHold{pending: true, target: position, since: time.Now(), limit: switchHoldLimit, awaitingPosition: !p.seekSaveAt.IsZero()}
 	p.markDirtyLocked()
 	p.mu.Unlock()
 
@@ -378,16 +355,14 @@ func (p *PlayerService) switchTo(ticket uint64, rawURL string, headers map[strin
 		if p.swap == s {
 			p.swap = nil
 			p.held = heldFigures{}
-			p.seek.pending = false
+			p.seek = previousSeek
 		}
 		p.mu.Unlock()
 		p.stream.Unpublish(handle.ID)
 		p.failSwitch(ticket, key, err)
 		return err
 	}
-	if err := p.mpv.SetProperty(ctx, "pause", paused); err != nil {
-		p.log.Warn("player: keep pause across a quality switch", "error", err)
-	}
+	p.setLoadPause(ctx, paused)
 	return nil
 }
 
@@ -425,8 +400,12 @@ func (p *PlayerService) settleSwapLocked() {
 		current := p.loads == load && p.gen == gen
 		p.mu.Unlock()
 		if current {
-			p.attachExtracted()
-			p.restoreTracks(s.audio, s.sub)
+			// A rendition with no subtitle tracks has no new choice to carry.
+			if s.sub.known && !p.subs.carried.off {
+				p.subs.carried = s.sub
+			}
+			p.subs.manual = false
+			p.applyTracks(s.audio, false)
 		}
 		p.mu.Lock()
 		if p.restoring == load {
@@ -455,7 +434,8 @@ func (p *PlayerService) swapFailedLocked() bool {
 	}
 	s.reverting = true
 	q := &p.state.Quality
-	q.Switching = ""
+	// Keep retry disabled until the fallback's tracks are restored too.
+	q.Switching = q.Current
 	if !s.lowered {
 		q.Failed, q.Error = s.key, i18n.T("无法打开")
 	}
@@ -485,9 +465,7 @@ func (p *PlayerService) revert(s *swap, url string, position float64, paused boo
 		err = p.mpv.LoadFile(ctx, url, position)
 	}
 	if err == nil {
-		err = p.mpv.SetProperty(ctx, "pause", paused)
-	}
-	if err == nil {
+		p.setLoadPause(ctx, paused)
 		return
 	}
 	p.log.Warn("player: could not return to the previous rendition", "error", err)
@@ -515,28 +493,35 @@ func (p *PlayerService) dropSwapLocked() {
 // that were on before a switch; mpv picks its defaults afresh for every file.
 // Subtitles switched off stay off. Audio is only ever re-pointed, never
 // silenced: the UI offers no "audio off", so none before means none existed.
-func (p *PlayerService) restoreTracks(audio, sub trackRef) {
-	tracks, err := p.Tracks()
+func (p *PlayerService) restoreTracks(audio, sub trackRef, prefs trackLanguages) bool {
+	if !audio.known && !sub.known && prefs == (trackLanguages{}) {
+		return false
+	}
+	// Off needs no track IDs and must survive a failed track-list read.
+	changed := sub.off && p.selectTrack("subtitle", 0) == nil
+	if sub.off && !audio.known && prefs.audio == "" {
+		return changed
+	}
+	tracks, err := p.readTracks()
 	if err != nil {
-		return
+		return changed
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
-	defer cancel()
-	if audio.known && !audio.off {
-		if id := matchTrack(tracks, "audio", audio); id > 0 && id != selectedID(tracks, "audio") {
-			_ = p.mpv.SetProperty(ctx, "aid", id)
-		}
+	if id := restoredID(tracks, "audio", audio, prefs.audio); id > 0 && id != selectedID(tracks, "audio") {
+		changed = p.selectTrack("audio", id) == nil || changed
 	}
-	if !sub.known {
-		return
+	id := restoredID(tracks, "sub", sub, prefs.subtitle)
+	if id > 0 && id != selectedID(tracks, "sub") {
+		changed = p.selectTrack("subtitle", id) == nil || changed
 	}
-	if sub.off {
-		if selectedID(tracks, "sub") > 0 {
-			_ = p.mpv.SetProperty(ctx, "sid", "no")
-		}
-		return
+	return changed
+}
+
+func restoredID(tracks []Track, kind string, ref trackRef, language string) int {
+	if ref.off {
+		return 0
 	}
-	if id := matchTrack(tracks, "sub", sub); id > 0 && id != selectedID(tracks, "sub") {
-		_ = p.mpv.SetProperty(ctx, "sid", id)
+	if ref.known {
+		return matchTrack(tracks, kind, ref)
 	}
+	return preferredTrack(tracks, kind, language)
 }

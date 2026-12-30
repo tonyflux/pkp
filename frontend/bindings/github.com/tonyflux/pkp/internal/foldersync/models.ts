@@ -85,6 +85,7 @@ export interface Pair {
     "activities": Activity[] | null;
     "progress": Progress;
     "deletePlan": Preview | null;
+    "removalReview"?: RemovalReview | null;
 }
 
 export interface PairDetails {
@@ -92,6 +93,7 @@ export interface PairDetails {
     "issues": Issue[] | null;
     "activities": Activity[] | null;
     "deletePlan": Preview | null;
+    "removalReview": RemovalReview | null;
 }
 
 export interface PairStatus {
@@ -114,6 +116,7 @@ export interface PairStatus {
     "activityCount": number;
     "issueCount": number;
     "hasDeletePlan": boolean;
+    "removalReviewId": string;
 }
 
 export interface Preview {
@@ -140,4 +143,21 @@ export interface Progress {
     "total": number;
     "completed": number;
     "files": number;
+}
+
+export interface RemovalItem {
+    "path": string;
+    "action": string;
+    "direction": string;
+    "from": string;
+    "temp": string;
+    "oldName": string;
+}
+
+/**
+ * Only the names needed for manual recovery leave the operation journal.
+ */
+export interface RemovalReview {
+    "id": string;
+    "items": RemovalItem[] | null;
 }

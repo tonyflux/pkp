@@ -2,6 +2,81 @@
 <html lang="zh-CN" data-pkp-page="0">
   <head>
     <meta charset="UTF-8" />
+    <!-- Run before the module graph: a broken entry cannot report its own failure. -->
+    <script>
+      (() => {
+        const page = Number(document.documentElement.dataset.pkpPage);
+        if (!page || new URLSearchParams(location.search).has("window")) return;
+        let entered = false, failed = false, invoke;
+        // Mirror the transports captured once by Wails System.invoke. A missing
+        // transport returns normally; it must not look like a dropped message.
+        const hasBridge = () => {
+          try {
+            return typeof (window.chrome?.webview?.postMessage || window.webkit?.messageHandlers?.external?.postMessage || window.wails?.invoke) === "function";
+          } catch { return false; }
+        };
+        let bridge = false;
+        const listeners = new AbortController();
+        const options = { capture: true, signal: listeners.signal };
+        const probe = async (event) => {
+          try {
+            const response = await fetch("/pkp/startup", {
+              method: "POST", headers: { "X-PKP-Startup": `${page}:${event}` },
+            });
+            return response.status === 204;
+          } catch { return false; } // Diagnostics must never prevent a mount.
+        };
+        const report = (stage, error, line, column) => {
+          // A stylesheet error does not prevent Vue from mounting. A raw
+          // mount message could otherwise overtake the failed asset report.
+          if (stage !== "promise" && stage !== "error") failed = true;
+          // Never forward raw messages, filenames, URLs or stack traces.
+          let kind = "Error";
+          try {
+            const name = error?.name;
+            if (["TypeError", "SyntaxError", "RangeError", "ReferenceError", "SecurityError", "ResourceError"].includes(name)) kind = name;
+            if (!line && typeof error?.stack === "string") {
+              const pos = /\.js:(\d+):(\d+)/.exec(error.stack);
+              if (pos) [, line, column] = pos;
+            }
+          } catch { /* a rejection can contain an arbitrary object */ }
+          void probe(`${stage}:${kind}:${line >>> 0}:${column >>> 0}`);
+        };
+        addEventListener("error", event => {
+          const tag = event.target;
+          if (tag instanceof HTMLScriptElement && tag.type === "module") report("script", { name: "ResourceError" });
+          else if (tag instanceof HTMLLinkElement && tag.rel === "stylesheet") report("style", { name: "ResourceError" });
+          else if (event instanceof ErrorEvent) {
+            // Wails sets _wails.invoke immediately before sending runtime:ready;
+            // a throwing transport can prevent our first module from running.
+            const stage = entered ? "error" : !invoke && window._wails?.invoke ? "bridge" : "entry";
+            report(stage, event.error, event.lineno, event.colno);
+          }
+        }, options);
+        addEventListener("unhandledrejection", event => report("promise", event.reason), options);
+        const progress = stage => {
+          if (stage === "entry") entered = true;
+          if (invoke && bridge) {
+            try { invoke(`pkp:startup:${page}:${stage}`); return; }
+            catch { if (stage === "runtime") void probe("bridge-wait"); }
+          }
+          if (stage !== "runtime") void probe(stage);
+        };
+        void probe("js");
+        window.pkpStartup = {
+          probe, report, progress,
+          get bridge() { return bridge; },
+          get failed() { return failed; },
+          runtime: send => {
+            invoke = send;
+            bridge = hasBridge();
+            if (bridge) progress("runtime");
+            else void probe("bridge-missing");
+          },
+          finish: () => listeners.abort(),
+        };
+      })();
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>PKP</title>
   </head>

@@ -33,8 +33,10 @@ import { PRESETS, previewPath, templateError, type NamingStyle } from "../templa
 import { AI_PRESETS, CUSTOM_PRESET_ID, presetOf } from "../aipresets";
 import tmdbLogo from "../assets/tmdb.svg";
 import { i18n, LOCALES, N_, t, type LanguagePref } from "../i18n";
+import { accountLabel, stamp } from "../format";
+import { personal, personalOwner, personalBusy, personalAction, openPersonal } from "../personal";
+import { cancelPersonalRecovery, roaming, syncPersonalNow } from "../roaming";
 import { edgeDockYPreset } from "../edgedock";
-import { accountLabel } from "../format";
 import { vSlide } from "../slide";
 import {
   DOWNLOAD_THREAD_CHOICES,
@@ -669,7 +671,7 @@ onBeforeUnmount(() => {
         <!-- ---------- General ---------- -->
         <template v-if="tab === 'basic'">
           <h2>{{ t("基本") }}</h2>
-          <p class="lead">{{ t("以下选项仅在本机生效，不会同步至其他设备。") }}</p>
+          <p class="lead">{{ t("在「账号管理」中开启自动同步，可跨设备使用界面偏好。壁纸和桌面浮窗仅在本机生效。") }}</p>
 
           <div class="card">
             <div class="card-text">
@@ -962,6 +964,15 @@ onBeforeUnmount(() => {
             <li v-for="a in accounts.list" :key="a.id" class="account-row">
               <AccountIdentity :account="a" class="who">
                 <MembershipBadge v-if="!a.needsPassword" :account="a.id" class="membership" />
+                <small v-if="!a.needsPassword && a.pkpState" class="pkp-state" :title="a.pkpId" role="status">
+                  <template v-if="a.pkpState === 'ready'">{{ t("PKP 已登录") }} · {{ a.pkpId?.slice(-8) }}</template>
+                  <template v-else-if="a.pkpState === 'pending'">{{ t("PKP 登录中…") }}</template>
+                  <template v-else-if="a.pkpState === 'conflict'">{{ t("PKP 凭证异常，请检查云盘 /.pkp/identity.json 后重启。") }}</template>
+                  <template v-else-if="a.pkpState === 'config'">{{ t("PKP 登录服务地址无效，请检查 PKP_IDENTITY_API。") }}</template>
+                  <template v-else-if="a.pkpState === 'refused'">{{ t("PKP 登录被拒绝，将自动重试") }}</template>
+                  <template v-else-if="a.pkpState === 'service'">{{ t("PKP 响应异常，请检查系统时间。将自动重试。") }}</template>
+                  <template v-else>{{ t("PKP 暂未连接，将自动重试") }}</template>
+                </small>
               </AccountIdentity>
               <div class="row-side">
                 <span class="row-state" :class="accountState(a).tone">{{ accountState(a).text }}</span>
@@ -1041,7 +1052,8 @@ onBeforeUnmount(() => {
                     <span>{{ accountLicenses[a.id].value?.verifiedMode === "online" ? t("在线验证") : t("离线签名验证") }}</span>
                     <span>{{ accountLicenses[a.id].value?.cloudSaved ? t("已启用云端漫游") : t("仅本机保存") }}</span>
                     <span v-if="accountLicenses[a.id].value?.expiresAt">{{ t("有效期至：{date}", { date: accountLicenses[a.id].value?.expiresAt ?? "" }) }}</span>
-                    <span v-if="accountLicenses[a.id].value?.cloudError" role="alert">{{ accountLicenses[a.id].value?.cloudError }}</span>
+                    <p v-if="accountLicenses[a.id].value?.localSaveFailed" role="alert">{{ t("许可证当前有效，但未能在本机保存验证结果。请检查存储空间和权限后刷新状态，否则重启后可能需要联网验证。") }}</p>
+                    <p v-if="accountLicenses[a.id].value?.cloudError" role="alert">{{ t("云端漫游：{error}", { error: accountLicenses[a.id].value?.cloudError ?? "" }) }}</p>
                     <button v-if="!accountLicenses[a.id].value?.cloudSaved" class="pill" @click="syncLicenseToCloud(a.id)">{{ t("同步到云盘") }}</button>
                     <button class="pill" @click="checkLicense(a.id)">{{ t("刷新状态") }}</button>
                   </template>
@@ -1075,10 +1087,57 @@ onBeforeUnmount(() => {
                     </form>
                   </template>
                 </template>
-                <p>{{ t("免费用户不会在云盘创建 .pkp 目录。激活后若勾选云端漫游，将写入带 Ed25519 签名与当前 PikPak 用户 ID 绑定的 /.pkp/license.json，用于其他设备无感恢复。") }}</p>
+                <p>{{ t("启用许可证漫游后，其他设备可通过云盘 /.pkp/license.json 恢复付费权益。请勿分享此文件。") }}</p>
               </div>
             </li>
           </ul>
+
+          <template v-if="personalOwner">
+            <h3 class="group" id="personal-title">{{ t("PKP 免密登录") }}</h3>
+            <p class="scope">{{ t("手动备份仅包含主题模式和文件视图。停用 PKP 登录不会退出 PikPak 或删除云盘文件。") }}</p>
+            <section class="card personal" aria-labelledby="personal-title" :aria-busy="personalBusy">
+              <div class="card-text">
+                <strong><bdi>{{ personalOwner }}</bdi></strong>
+                <span role="status">{{ personalBusy ? t("正在处理…") : personal.status?.signedIn ? t("偏好服务已登录") : t("偏好服务未登录") }}</span>
+                <span v-if="personal.status?.signedIn && personal.status.backedUpAt">{{ t("上次备份：{time}", { time: stamp(personal.status.backedUpAt) }) }}</span>
+              </div>
+              <div class="row-actions">
+                <template v-if="personal.status?.choice === 'on'">
+                  <template v-if="personal.status.signedIn">
+                    <button class="pill" :disabled="personalBusy || roaming.busy" @click="personalAction('backup')">{{ t("备份偏好") }}</button>
+                    <button class="pill" :disabled="personalBusy || roaming.busy" @click="openPersonal('restore')">{{ t("恢复最新备份") }}</button>
+                  </template>
+                  <button v-else-if="!personal.status.roaming" class="pill" :disabled="personalBusy" @click="personalAction('resume')">{{ t("重试") }}</button>
+                  <button class="pill" :disabled="personalBusy" @click="personalAction('logout')">{{ t("停用免密登录") }}</button>
+                </template>
+                <template v-else-if="personal.status">
+                  <button v-if="personal.status.disableWarning" class="pill" :disabled="personalBusy" @click="personalAction('logout')">{{ t("重试") }}</button>
+                  <button class="pill" :disabled="personalBusy" @click="openPersonal('login')">{{ t("登录 PKP") }}</button>
+                </template>
+                <button v-else-if="personal.error" class="pill" :disabled="personalBusy" @click="personalAction('read')">{{ t("重试") }}</button>
+              </div>
+              <div v-if="personal.status?.signedIn || personal.status?.disableWarning || personal.error" class="cloud-config">
+                <p v-if="personal.status?.signedIn">{{ t("每次手动备份都会新增一个 /.pkp/preferences-*.json 文件。保留旧版本，仅支持恢复最新一份。") }}</p>
+                <p v-if="personal.error || personal.status?.disableWarning" role="alert">{{ personal.error || personal.status?.disableWarning }}</p>
+                <p v-if="personal.error && personal.status?.choice === 'on' && !personal.status.signedIn">{{ t("若登录凭据已丢失，请先停用，再手动启用以创建新身份。") }}</p>
+              </div>
+            </section>
+            <section v-if="personal.status?.choice === 'on'" class="card personal" aria-labelledby="roaming-title">
+              <div class="card-text">
+                <strong id="roaming-title">{{ t("自动同步偏好与播放历史") }}</strong>
+                <span>{{ t("同步语言、外观、文件视图、倍速、清晰度、字幕和音轨语言等偏好，以及此账号最近 50 条 PKP 播放记录与进度。") }}</span>
+              </div>
+              <Toggle :model-value="!!personal.status.roaming" :label="t('自动同步偏好与播放历史')" :disabled="personalBusy"
+                @update:model-value="$event ? openPersonal('roaming') : personalAction('disableSync')" />
+              <div v-if="personal.status.roaming" class="cloud-config">
+                <span role="status">{{ roaming.manual ? t("正在核对云端记录，积压较多时可能需要几分钟。") : roaming.busy ? t("正在同步") : roaming.error ? t("同步未完成，将自动重试") : roaming.syncedAt ? t("上次同步：{time}", { time: stamp(roaming.syncedAt) }) : t("等待同步") }}</span>
+                <button v-if="roaming.manual" class="pill" @click="cancelPersonalRecovery">{{ t("取消") }}</button>
+                <button v-else class="pill" :disabled="roaming.busy || personalBusy" @click="syncPersonalNow">{{ t("立即同步") }}</button>
+                <p v-if="!roaming.busy && roaming.error" role="alert">{{ roaming.error }}</p>
+              </div>
+              <button v-else-if="personal.status.disableWarning" class="pill" :disabled="personalBusy" @click="personalAction('disableSync')">{{ t("重试") }}</button>
+            </section>
+          </template>
 
           <h3 class="group">{{ t("播放偏好") }}</h3>
           <div class="card">
@@ -2310,6 +2369,13 @@ onBeforeUnmount(() => {
   margin-top: 3px;
 }
 
+.account-row .pkp-state {
+  margin-top: 3px;
+  color: var(--fg-dim);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .row-side {
   display: flex;
   flex-wrap: wrap;
@@ -2360,11 +2426,18 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
+.personal { overflow-wrap: anywhere; }
+.personal [role="alert"] { color: var(--danger); }
+.personal .row-actions { min-width: 0; margin-left: auto; }
+.personal .pill { max-width: 100%; white-space: normal; }
+
 .cloud-config p {
   flex-basis: 100%;
   margin: 0;
   line-height: 1.6;
 }
+
+.license-panel p[role="alert"] { color: var(--warning); }
 
 .license-form {
   display: flex;

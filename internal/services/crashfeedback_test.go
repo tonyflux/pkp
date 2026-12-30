@@ -5,11 +5,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/tonyflux/pkp/internal/crashlog"
 )
 
 func feedbackForTest(t *testing.T, endpoint string) (*CrashFeedbackService, string) {
@@ -101,6 +105,47 @@ func TestCrashFeedbackDismissSurvivesRestartAndDoesNotSend(t *testing.T) {
 	}
 	if report, err := next.Pending(); err != nil || report == nil || report.Text != "new crash in same name" {
 		t.Fatalf("changed report missed: %+v %v", report, err)
+	}
+}
+
+func TestCrashFeedbackDefersOnlyCurrentStartupReport(t *testing.T) {
+	const endpoint = "https://telemetry.pkpapp.cc"
+	if current := os.Getenv("PKP_TEST_DEFERRED_STARTUP"); current != "" {
+		dir := filepath.Dir(current)
+		next := &CrashFeedbackService{endpoint: endpoint, dirs: []string{dir}, state: filepath.Join(dir, "crash-feedback.json")}
+		if report, err := next.Pending(); err != nil || report == nil || report.Path != current || !report.Startup {
+			t.Fatalf("missing deferred report after restart: %+v, %v", report, err)
+		}
+		return
+	}
+	s, fatal := feedbackForTest(t, endpoint)
+	dir := filepath.Dir(fatal)
+	s.state = filepath.Join(dir, "crash-feedback.json")
+	current := filepath.Join(dir, "PKP-Crash-z"+crashlog.StartupReportSuffix())
+	previous := filepath.Join(dir, "PKP-Crash-y-startup-other.log")
+	// Both helpers can publish after service construction, even with the same PID.
+	text := "PKP crash report\nProcess: " + strconv.Itoa(os.Getpid()) + "\n\nstartup: main window not ready\n"
+	for _, path := range []string{current, previous} {
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{previous, fatal} {
+		report, err := s.Pending()
+		if err != nil || report == nil || report.Path != want || report.Startup != (want == previous) {
+			t.Fatalf("wanted %s, pending = %+v, %v", want, report, err)
+		}
+		if err := s.Dismiss(report.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if report, err := s.Pending(); err != nil || report != nil {
+		t.Fatalf("prompted during recovery: %+v, %v", report, err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCrashFeedbackDefersOnlyCurrentStartupReport$")
+	cmd.Env = append(os.Environ(), "PKP_TEST_DEFERRED_STARTUP="+current)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("restart: %v: %s", err, output)
 	}
 }
 

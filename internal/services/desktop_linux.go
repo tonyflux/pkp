@@ -88,6 +88,20 @@ func openLinuxPortalFile(conn *dbus.Conn, path, method string) error {
 	defer file.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	return openLinuxPortal(ctx, conn, method, dbus.UnixFD(file.Fd()))
+}
+
+// The portal reports dispatch separately from the lifetime of the browser.
+func openSignInPage(ctx context.Context, page string) error {
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return openLinuxPortal(ctx, conn, "OpenURI", page)
+}
+
+func openLinuxPortal(ctx context.Context, conn *dbus.Conn, method string, target any) error {
 	matches := []dbus.MatchOption{
 		dbus.WithMatchSender("org.freedesktop.portal.Desktop"),
 		dbus.WithMatchInterface("org.freedesktop.portal.Request"),
@@ -105,17 +119,22 @@ func openLinuxPortalFile(conn *dbus.Conn, path, method string) error {
 	}
 	var handle dbus.ObjectPath
 	if err := conn.Object("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop").CallWithContext(ctx,
-		"org.freedesktop.portal.OpenURI."+method, 0, "", dbus.UnixFD(file.Fd()), options).Store(&handle); err != nil {
+		"org.freedesktop.portal.OpenURI."+method, 0, "", target, options).Store(&handle); err != nil {
+		// A lost method reply may also mean a lost request handle.
+		var reply dbus.Error
+		if !errors.As(err, &reply) || reply.Name == "org.freedesktop.DBus.Error.NoReply" || reply.Name == "org.freedesktop.DBus.Error.Disconnected" {
+			return fmt.Errorf("%w: %w", errPortalUnconfirmed, err)
+		}
 		return fmt.Errorf("open through host desktop portal: %w", err)
 	}
 	for {
 		select {
 		case <-ctx.Done():
 			conn.Object("org.freedesktop.portal.Desktop", handle).Call("org.freedesktop.portal.Request.Close", dbus.FlagNoReplyExpected)
-			return fmt.Errorf("waiting for host desktop portal: %w", ctx.Err())
+			return fmt.Errorf("%w: %w", errPortalUnconfirmed, ctx.Err())
 		case signal, ok := <-signals:
 			if !ok {
-				return errors.New("desktop portal disconnected before responding")
+				return errPortalUnconfirmed
 			}
 			if signal == nil || signal.Path != handle {
 				continue
@@ -127,21 +146,21 @@ func openLinuxPortalFile(conn *dbus.Conn, path, method string) error {
 
 func linuxPortalResponse(body []any) error {
 	if len(body) != 2 {
-		return errors.New("desktop portal returned an invalid response")
+		return errPortalUnconfirmed
 	}
-	response, ok := body[0].(uint32)
-	if !ok {
-		return errors.New("desktop portal returned an invalid response")
-	}
-	if _, ok := body[1].(map[string]dbus.Variant); !ok {
-		return errors.New("desktop portal returned invalid results")
+	response, codeOK := body[0].(uint32)
+	_, resultsOK := body[1].(map[string]dbus.Variant)
+	if !codeOK || !resultsOK {
+		return errPortalUnconfirmed
 	}
 	switch response {
 	case 0:
 		return nil
 	case 1:
 		return errors.New("opening through the host desktop was cancelled")
-	default:
+	case 2:
 		return errors.New("the host desktop portal could not open the path")
+	default:
+		return errPortalUnconfirmed
 	}
 }

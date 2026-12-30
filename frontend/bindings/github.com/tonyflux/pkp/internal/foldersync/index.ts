@@ -12,5 +12,7 @@ export type {
     PairDetails,
     PairStatus,
     Preview,
-    Progress
+    Progress,
+    RemovalItem,
+    RemovalReview
 } from "./models.js";

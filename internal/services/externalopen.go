@@ -26,20 +26,26 @@ const EventExternalOpen = "external:open"
 // Folder windows use the same acknowledged queue as OS opens. Only IDs cross
 // the window boundary; the main page resolves them against the live sender.
 type ExternalOpen struct {
-	ID       uint   `json:"id"`
-	Kind     string `json:"kind"`
-	Value    string `json:"value"`
-	WindowID uint   `json:"windowId,omitempty"`
-	ParentID string `json:"parentId,omitempty"`
+	ID        uint              `json:"id"`
+	Kind      string            `json:"kind"`
+	Value     string            `json:"value"`
+	WindowID  uint              `json:"windowId,omitempty"`
+	ParentID  string            `json:"parentId,omitempty"`
+	Delivered bool              `json:"delivered,omitempty"`
+	Playback  *ExternalPlayback `json:"playback,omitempty"`
 
 	mainIntent uint
 }
 
 // ExternalOpenService retains requests until the page has safely staged them.
-// It never reads files or creates downloads, including while signed out or locked.
 type ExternalOpenService struct {
 	mu        sync.Mutex
 	nextID    uint
+	page      uint
+	ready     bool
+	offered   uint
+	offerLock int
+	shortcut  *shortcutDelivery
 	pending   []ExternalOpen
 	menu      *MenuBarService
 	notify    func(shortcut bool)
@@ -57,6 +63,9 @@ func NewExternalOpenService() *ExternalOpenService {
 //wails:ignore
 func (s *ExternalOpenService) Attach(app *application.App, menu *MenuBarService, workingDir string) {
 	s.clipboard = app.Clipboard.Text
+	if menu.player != nil {
+		menu.player.shortcutClosed = s.playerClosed
+	}
 	if runtime.GOOS == "darwin" {
 		app.Event.OnApplicationEvent(events.Common.ApplicationLaunchedWithUrl, func(e *application.ApplicationEvent) {
 			s.OpenURL(e.Context().URL())
@@ -88,24 +97,150 @@ func (s *ExternalOpenService) start(menu *MenuBarService, notify func(bool)) {
 	}
 }
 
-// Pending is a snapshot, not a drain: a page that is not ready loses nothing.
-func (s *ExternalOpenService) Pending() []ExternalOpen {
+// PageLoading invalidates the previous coordinator even before a replacement GET.
+//
+//wails:ignore
+func (s *ExternalOpenService) PageLoading(page uint) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]ExternalOpen{}, s.pending...)
+	if page > s.page {
+		s.page, s.ready, s.offered = page, false, 0
+	}
+	s.mu.Unlock()
 }
 
-// Ack removes only the request safely staged by the page, never a newer arrival.
-func (s *ExternalOpenService) Ack(id uint, contentOpened bool) {
+// PageSuspended stops new deliveries while a hidden coordinator mounts its workspace.
+//
+//wails:ignore
+func (s *ExternalOpenService) PageSuspended(page uint) {
 	s.mu.Lock()
-	var intent uint
-	for i, item := range s.pending {
-		if item.ID == id {
-			intent = item.mainIntent
-			s.pending = slices.Delete(s.pending, i, i+1)
-			break
+	if page == s.page {
+		s.ready, s.offered = false, 0
+	}
+	s.mu.Unlock()
+}
+
+// PageReady may run under the host's lifecycle lock. Only wake the consumer;
+// replaying the OS notification here would raise the workspace a second time.
+//
+//wails:ignore
+func (s *ExternalOpenService) PageReady(page uint) {
+	s.mu.Lock()
+	if page != 0 && page == s.page && !s.ready {
+		s.ready = true
+		s.wakeLocked()
+	}
+	s.mu.Unlock()
+}
+
+func (s *ExternalOpenService) wakeLocked() {
+	if s.menu != nil && s.menu.main != nil {
+		go s.menu.main.EmitEvent(EventExternalOpen)
+	}
+}
+
+// Page zero is only for an unhosted Go queue or a server without a native document.
+func (s *ExternalOpenService) consumerLocked(ctx context.Context, page uint) bool {
+	if page != s.page {
+		return false
+	}
+	if s.menu == nil {
+		return page == 0 && callerWindow(ctx) == nil
+	}
+	if page == 0 {
+		return application.System.IsServer() && !s.menu.quitting.Load()
+	}
+	return s.ready && s.menu.mainCaller(ctx)
+}
+
+// LockGate can release an old document's outstanding RPC after unlock. A
+// newly unlocked coordinator must take a fresh snapshot before consuming it.
+func (s *ExternalOpenService) unlockedAt(generation int) bool {
+	if s.menu == nil || s.menu.lock == nil {
+		return true
+	}
+	l := s.menu.lock
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.locked && generation == l.lockGen
+}
+
+// Pending returns null while unavailable, [] for an empty confirmed snapshot.
+func (s *ExternalOpenService) Pending(ctx context.Context, page uint) []ExternalOpen {
+	s.mu.Lock()
+	a := s.shortcut
+	// A replacement coordinator must not overtake an outstanding native open.
+	if !s.consumerLocked(ctx, page) || a != nil && a.busy && a.page != page {
+		s.mu.Unlock()
+		return nil
+	}
+	if s.menu != nil && s.menu.lock != nil {
+		l := s.menu.lock
+		l.mu.Lock()
+		locked := l.locked
+		s.offerLock = l.lockGen
+		l.mu.Unlock()
+		if locked {
+			s.offered = 0
+			s.mu.Unlock()
+			return nil
 		}
 	}
+	s.offered = s.nextID
+	items := append([]ExternalOpen{}, s.pending...)
+	if a == nil || !a.done {
+		s.mu.Unlock()
+		return items
+	}
+	i := slices.IndexFunc(items, func(item ExternalOpen) bool { return item.ID == a.id })
+	items[i].Delivered = true
+	if a.closed || a.playID == 0 {
+		s.mu.Unlock()
+		return items
+	}
+	play := &ExternalPlayback{WindowID: a.window, PlayID: a.playID, Account: a.target.Account, Entry: a.target.Entry}
+	p, generation := s.menu.player, s.offerLock
+	s.mu.Unlock()
+
+	// Take the player's locks outside the lifecycle lock, then recheck ownership.
+	p.mu.Lock()
+	live := p.state.PlayID == play.PlayID && p.account == play.Account && p.fileID == play.Entry.ID
+	p.mu.Unlock()
+	if live && p.hasPopout(play.WindowID) {
+		items[i].Playback = play
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.shortcut != a || !s.consumerLocked(ctx, page) || !s.unlockedAt(generation) {
+		return nil
+	}
+	if a.closed {
+		items[i].Playback = nil
+	}
+	return items
+}
+
+// Ack removes only a request staged by the still-current, confirmed document.
+func (s *ExternalOpenService) Ack(ctx context.Context, page, id uint, contentOpened bool) bool {
+	s.mu.Lock()
+	if id > s.offered || !s.consumerLocked(ctx, page) || !s.unlockedAt(s.offerLock) {
+		s.mu.Unlock()
+		return false
+	}
+	i := slices.IndexFunc(s.pending, func(item ExternalOpen) bool { return item.ID == id })
+	if i < 0 {
+		s.mu.Unlock()
+		return false
+	}
+	if a := s.shortcut; a != nil && a.id == id {
+		if a.busy || !a.done && (a.page != page || !a.unlocked()) {
+			s.mu.Unlock()
+			return false
+		}
+		contentOpened = contentOpened && a.done && !a.closed
+		s.shortcut = nil
+	}
+	intent := s.pending[i].mainIntent
+	s.pending = slices.Delete(s.pending, i, i+1)
 	menu := s.menu
 	if menu != nil {
 		menu.opening.Store(len(s.pending) != 0)
@@ -122,6 +257,7 @@ func (s *ExternalOpenService) Ack(id uint, contentOpened bool) {
 			menu.recoverUnhosted()
 		}
 	}
+	return true
 }
 
 // ClipboardShare returns only a validated share, never arbitrary clipboard text.
@@ -256,17 +392,25 @@ func (s *ExternalOpenService) OpenFolderFile(ctx context.Context, parent, id str
 
 func (s *ExternalOpenService) enqueue(item ExternalOpen) {
 	s.mu.Lock()
+	var intent uint
+	// Snapshot intent without nesting the host's lifecycle and queue locks.
+	if menu := s.menu; item.Kind == "shortcut" && item.WindowID == 0 && menu != nil {
+		s.mu.Unlock()
+		menu.mu.Lock()
+		intent = menu.mainIntent
+		menu.mu.Unlock()
+		s.mu.Lock()
+	}
 	if !slices.ContainsFunc(s.pending, func(p ExternalOpen) bool {
+		// A new explicit launch after closing the window is not a duplicate
+		// of its unacknowledged close receipt.
+		if a := s.shortcut; a != nil && a.id == p.ID && a.closed {
+			return false
+		}
 		p.ID, p.mainIntent = 0, 0
 		return p == item
 	}) {
-		// Only desktop opens may put away the main window, never a file
-		// selected inside an existing folder window.
-		if item.Kind == "shortcut" && item.WindowID == 0 && s.menu != nil {
-			s.menu.mu.Lock()
-			item.mainIntent = s.menu.mainIntent
-			s.menu.mu.Unlock()
-		}
+		item.mainIntent = intent
 		s.nextID++
 		item.ID = s.nextID
 		s.pending = append(s.pending, item)

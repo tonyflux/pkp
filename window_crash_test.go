@@ -9,6 +9,38 @@ import (
 	"testing"
 )
 
+type recoveryCheck struct {
+	checks                int
+	rebuilding, exhausted bool
+}
+
+func (c *recoveryCheck) CheckWebView(rebuilding, exhausted bool) {
+	c.checks++
+	c.rebuilding, c.exhausted = rebuilding, exhausted
+}
+
+func TestWebViewRecoveryDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		message               string
+		checks                int
+		rebuilding, exhausted bool
+	}{
+		{"webview2: process failed (kind=0); recovery attempt 1 of 3", 1, true, false},
+		{"webview2: process failed (kind=2); recovery attempt 2 of 3", 1, false, false},
+		{"webview2: controller rebuild failed; recovery attempt 3 of 3", 1, true, false},
+		{"webview2: 3 consecutive recovery attempts have not restored the webview; giving up, the window will stay blank until the application restarts", 1, false, true},
+		{"webview2: process failed (kind=1) and 3 consecutive recovery attempts have not restored the webview; giving up, the window will stay blank until the application restarts", 1, false, true},
+		{"webview2: no navigation available for renderer recovery", 1, false, true},
+		{"webview2: query monitor scale detection: failed", 0, false, false},
+	} {
+		var check recoveryCheck
+		checkWindowRecovery(&check, tc.message)
+		if check != (recoveryCheck{tc.checks, tc.rebuilding, tc.exhausted}) {
+			t.Errorf("%s: %+v", tc.message, check)
+		}
+	}
+}
+
 func TestWebViewFatalOrigin(t *testing.T) {
 	const api = "github.com/wailsapp/wails/v3/internal/webview2/pkg/edge.(*Chromium)."
 	for _, tc := range []struct {

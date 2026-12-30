@@ -365,6 +365,37 @@ func TestRemoveAccountDeletesDownloads(t *testing.T) {
 	}
 }
 
+func TestRemoveAccountRetriesBlockedPartial(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	svc, s := newDownloadDrive(t)
+	useDownloadDir(t, svc, home)
+	added, err := svc.DownloadFiles(s.key, []DownloadItem{{ID: "held1", Name: "big.bin"}})
+	if err != nil || len(added) != 1 {
+		t.Fatalf("queue: %v", err)
+	}
+	s.downloadQueue().Close()
+	partial := added[0].Path + download.PartialExt
+	if err := os.Remove(partial); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(partial, "busy"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RemoveAccount(s.key); err == nil || svc.byKey(s.key) == nil {
+		t.Fatal("blocked partial was not reported")
+	}
+	if err := os.Remove(filepath.Join(partial, "busy")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RemoveAccount(s.key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(partial); !os.IsNotExist(err) {
+		t.Fatal("partial was not retried")
+	}
+}
+
 func TestOpenAndRevealDownload(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

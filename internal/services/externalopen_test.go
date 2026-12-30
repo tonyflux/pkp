@@ -3,12 +3,16 @@ package services
 import (
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/tonyflux/pkp/internal/drive"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -101,35 +105,35 @@ func TestExternalOpenColdStartRetainsUntilAcknowledged(t *testing.T) {
 	cwd := t.TempDir()
 	// No file is created: OS ingress must not open or parse torrent contents.
 	s.OpenArgs([]string{"pkp", externalTestMagnet, "missing.torrent", "https://example.com/ignored.torrent"}, cwd)
-	before := s.Pending()
+	before := s.Pending(t.Context(), 0)
 	if len(before) != 2 || before[0].Kind != "magnet" || before[1].Kind != "torrent" || before[1].Value != filepath.Join(cwd, "missing.torrent") {
 		t.Fatalf("cold-start queue = %+v", before)
 	}
 	var raised int
 	s.start(nil, func(bool) { raised++ })
-	if raised != 1 || len(s.Pending()) != 2 {
-		t.Fatalf("startup did not notify retained requests: raised=%d, pending=%+v", raised, s.Pending())
+	if raised != 1 || len(s.Pending(t.Context(), 0)) != 2 {
+		t.Fatalf("startup did not notify retained requests: raised=%d, pending=%+v", raised, s.Pending(t.Context(), 0))
 	}
 	before[0].Value = "mutated page snapshot"
-	if got := s.Pending()[0].Value; got != externalTestMagnet {
+	if got := s.Pending(t.Context(), 0)[0].Value; got != externalTestMagnet {
 		t.Fatalf("page snapshot mutated queue: %q", got)
 	}
 	// The page may be signed out or locked and read again without draining it.
-	if got := s.Pending(); len(got) != 2 || got[0].ID != before[0].ID {
+	if got := s.Pending(t.Context(), 0); len(got) != 2 || got[0].ID != before[0].ID {
 		t.Fatalf("Pending drained or renumbered requests: %+v", got)
 	}
-	s.Ack(before[1].ID, false)
-	if got := s.Pending(); len(got) != 1 || got[0].ID != before[0].ID {
+	s.Ack(t.Context(), 0, before[1].ID, false)
+	if got := s.Pending(t.Context(), 0); len(got) != 1 || got[0].ID != before[0].ID {
 		t.Fatalf("Ack removed another request: %+v", got)
 	}
-	s.Ack(before[1].ID, false)
-	s.Ack(999999, false)
-	s.Ack(before[0].ID, false)
-	if got := s.Pending(); got == nil || len(got) != 0 {
+	s.Ack(t.Context(), 0, before[1].ID, false)
+	s.Ack(t.Context(), 0, 999999, false)
+	s.Ack(t.Context(), 0, before[0].ID, false)
+	if got := s.Pending(t.Context(), 0); got == nil || len(got) != 0 {
 		t.Fatalf("empty queue must serialize as [], got %+v", got)
 	}
-	if !s.OpenURL(strings.Replace(externalTestMagnet, "magnet:", "MAGNET:", 1)) || s.Pending()[0].Value != externalTestMagnet || raised != 2 {
-		t.Fatalf("running URL was not normalized and notified: %+v, raised=%d", s.Pending(), raised)
+	if !s.OpenURL(strings.Replace(externalTestMagnet, "magnet:", "MAGNET:", 1)) || s.Pending(t.Context(), 0)[0].Value != externalTestMagnet || raised != 2 {
+		t.Fatalf("running URL was not normalized and notified: %+v, raised=%d", s.Pending(t.Context(), 0), raised)
 	}
 }
 
@@ -146,19 +150,291 @@ func TestExternalShortcutIsLocalAndSurvivesColdStart(t *testing.T) {
 	}
 	var shortcut bool
 	s.start(nil, func(direct bool) { shortcut = direct })
-	got := s.Pending()
+	got := s.Pending(t.Context(), 0)
 	if len(got) != 1 || got[0].Kind != "shortcut" || got[0].Value != path || !shortcut {
 		t.Fatalf("cold start: %+v", got)
 	}
 	s.OpenArgs([]string{"pkp", path}, cwd)
-	if !shortcut || len(s.Pending()) != 1 {
+	if !shortcut || len(s.Pending(t.Context(), 0)) != 1 {
 		t.Fatal("running shortcut raised the file browser or queued a duplicate")
 	}
-	s.Ack(got[0].ID, true)
+	s.Ack(t.Context(), 0, got[0].ID, true)
 	s.OpenArgs([]string{"pkp", path, "new.torrent"}, cwd)
-	if shortcut || len(s.Pending()) != 2 || s.Pending()[0].ID == got[0].ID {
+	if shortcut || len(s.Pending(t.Context(), 0)) != 2 || s.Pending(t.Context(), 0)[0].ID == got[0].ID {
 		t.Fatal("explicit reopen or torrent wake was lost")
 	}
+}
+
+type externalMain struct {
+	menuWindowRecorder
+	wakes chan string
+}
+
+func (w *externalMain) EmitEvent(name string, _ ...any) bool {
+	w.wakes <- name
+	return true
+}
+
+func TestExternalOpenPageHandoff(t *testing.T) {
+	main := &externalMain{wakes: make(chan string, 4)}
+	ctx := previewTestContext(main)
+	other := previewTestContext(viewerCaller{id: 2, name: "viewer-folder"})
+	s := NewExternalOpenService()
+	lock := &AppLockService{}
+	menu := &MenuBarService{main: main, lock: lock}
+	s.start(menu, func(bool) {})
+	s.OpenArgs([]string{"pkp", externalTestMagnet, "one.torrent", "https://mypikpak.com/s/Share_123", "pkp://activate?code=PKP-EXAMPLE"}, t.TempDir())
+	if !application.System.IsServer() && (s.Pending(ctx, 0) != nil || s.Ack(ctx, 0, 1, false)) {
+		t.Fatal("desktop page zero claimed the launch before the first document")
+	}
+	if application.System.IsServer() && len(s.Pending(ctx, 0)) != 4 {
+		t.Fatal("server page zero lost its snapshot")
+	}
+	s.PageLoading(2)
+	s.PageReady(1)
+	if s.Pending(ctx, 2) != nil || s.Ack(ctx, 2, 1, false) {
+		t.Fatal("late ready released a reserved replacement")
+	}
+	s.PageReady(2)
+	select {
+	case name := <-main.wakes:
+		if name != EventExternalOpen {
+			t.Fatal(name)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ready coordinator was not woken")
+	}
+	before := s.Pending(ctx, 2)
+	if len(before) != 4 || s.Pending(other, 2) != nil || s.Ack(other, 2, before[0].ID, false) {
+		t.Fatal("wrong window could claim a private launch")
+	}
+	s.PageSuspended(2)
+	if s.Pending(ctx, 2) != nil || s.Ack(ctx, 2, before[0].ID, false) {
+		t.Fatal("workspace was still mounting")
+	}
+	s.PageReady(2)
+	s.PageLoading(3)
+	s.PageLoading(2)
+	s.PageReady(2)
+	for _, item := range before {
+		if s.Ack(ctx, 2, item.ID, false) {
+			t.Fatal("retired document consumed a draft")
+		}
+	}
+	s.PageReady(3)
+	s.PageSuspended(2)
+	if s.Ack(ctx, 3, before[0].ID, false) {
+		t.Fatal("draft was never offered to the new page")
+	}
+	lock.locked = true
+	if s.Pending(ctx, 3) != nil || s.Ack(ctx, 3, before[0].ID, false) {
+		t.Fatal("locked page consumed a draft")
+	}
+	lock.locked = false
+	after := s.Pending(ctx, 3)
+	if len(after) != len(before) {
+		t.Fatalf("missing drafts: %+v", after)
+	}
+	for i, item := range after {
+		if item != before[i] || s.Ack(ctx, 2, item.ID, false) || !s.Ack(ctx, 3, item.ID, false) {
+			t.Fatalf("handoff failed for %+v", item)
+		}
+	}
+}
+
+func TestExternalViewerReceiptAcrossReload(t *testing.T) {
+	for _, scenario := range []string{"late mount", "closed", "failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			d, owner := shortcutFixture(t, func(id string) drive.File {
+				return drive.File{ID: id, UserID: "u", Kind: drive.KindFolder, Name: "Folder"}
+			})
+			dir := t.TempDir()
+			name, err := exportOne(t.Context(), d, owner.key, "folder", dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			main := &menuWindowRecorder{}
+			ctx := previewTestContext(main)
+			s := NewExternalOpenService()
+			s.start(&MenuBarService{main: main, drive: d}, func(bool) {})
+			s.OpenFile(name, dir)
+			s.PageLoading(1)
+			s.PageReady(1)
+			id := s.Pending(ctx, 1)[0].ID
+			target, err := s.ResolveOpen(ctx, 1, id, "")
+			if err != nil || target == nil || !target.Entry.Folder {
+				t.Fatalf("folder resolution: %+v %v", target, err)
+			}
+			s.PageSuspended(1)
+			opening := s.beginOpen(ctx, 1, id, false)
+			if opening == nil {
+				t.Fatal("suspension cancelled an active open")
+			}
+			s.PageLoading(2)
+			s.PageReady(2)
+			if s.Pending(ctx, 2) != nil || s.Ack(ctx, 2, id, false) {
+				t.Fatal("new coordinator overtook native mount")
+			}
+			if scenario == "closed" {
+				opening.viewerClosed()
+			}
+			if scenario != "late mount" {
+				err = errShortcutInvalid
+			}
+			if ok, _ := opening.finishViewer(err); ok {
+				t.Fatal("retired document retained ownership")
+			}
+			item := s.Pending(ctx, 2)[0]
+			if item.Delivered != (scenario != "failed") {
+				t.Fatalf("unexpected receipt: %+v", item)
+			}
+			if target, err = s.ResolveOpen(ctx, 2, id, ""); err != nil || (target != nil) != (scenario == "failed") {
+				t.Fatalf("duplicate or missing retry: %+v %v", target, err)
+			}
+			if s.Ack(ctx, 1, id, true) || !s.Ack(ctx, 2, id, false) {
+				t.Fatal("wrong owner acknowledged the viewer")
+			}
+		})
+	}
+}
+
+func TestExternalLatePlayCannotReplaceCurrentSession(t *testing.T) {
+	for _, action := range []string{"reload", "lock", "close"} {
+		t.Run(action, func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			d, p := playingDrive(t, func() string {
+				close(entered)
+				<-release
+				return videoJSON("http://127.0.0.1/origin", "http://127.0.0.1/t480")
+			})
+			owner, _ := d.active()
+			main := &menuWindowRecorder{}
+			ctx := previewTestContext(main)
+			lock := &AppLockService{}
+			s := NewExternalOpenService()
+			s.start(&MenuBarService{main: main, drive: d, player: p, lock: lock}, func(bool) {})
+			window := application.NewWindow(application.WebviewWindowOptions{Name: "player"})
+			p.popoutMu.Lock()
+			p.popout = window
+			p.popoutMu.Unlock()
+			p.shortcutClosed = s.playerClosed
+			s.PageLoading(1)
+			s.PageReady(1)
+			s.OpenFile("clip.pkp", t.TempDir())
+			id := s.Pending(ctx, 1)[0].ID
+			s.shortcut = &shortcutDelivery{queue: s, id: id, page: 1, window: window.ID(), target: ShortcutTarget{Account: owner.key, Entry: Entry{ID: "f1", Category: "video", Playable: true}}}
+			initial := p.State().PlayID
+			result := make(chan int64, 1)
+			go func() {
+				got, _ := s.PlayOpen(ctx, 1, id, 0, 1, false)
+				result <- got
+			}()
+			select {
+			case <-entered:
+			case <-result:
+				t.Fatal("shortcut did not reach the live lookup")
+			}
+			page := uint(1)
+			switch action {
+			case "reload":
+				page++
+				s.PageLoading(page)
+				s.PageReady(page)
+			case "lock":
+				lock.mu.Lock()
+				lock.lockGen++ // fully locked and unlocked during the lookup
+				lock.mu.Unlock()
+			case "close":
+				if err := p.closePopout(window); err != nil {
+					t.Error(err)
+				}
+			}
+			close(release)
+			if got := <-result; got != 0 || p.State().PlayID != initial {
+				t.Fatal("late lookup started playback")
+			}
+			if item := s.Pending(ctx, page)[0]; item.Delivered != (action == "close") {
+				t.Fatalf("wrong retry after %s: %+v", action, item)
+			}
+			if action != "close" && s.Ack(ctx, 1, id, false) {
+				t.Fatal("invalid attempt discarded the request")
+			}
+		})
+	}
+}
+
+func TestExternalPlayerReceiptAndCloseAcrossReload(t *testing.T) {
+	clip, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media, _ := serveClip(t, clip)
+	var calls atomic.Int32
+	d, p := playingDrive(t, func() string {
+		calls.Add(1)
+		return videoJSON(media.URL+"/origin", media.URL+"/t480")
+	})
+	owner, _ := d.active()
+	main := &menuWindowRecorder{}
+	ctx := previewTestContext(main)
+	lock := &AppLockService{}
+	s := NewExternalOpenService()
+	s.start(&MenuBarService{main: main, drive: d, player: p, lock: lock}, func(bool) {})
+	window := application.NewWindow(application.WebviewWindowOptions{Name: "player"})
+	p.popoutMu.Lock()
+	p.popout = window
+	p.popoutMu.Unlock()
+	p.shortcutClosed = s.playerClosed
+	s.PageLoading(1)
+	s.PageReady(1)
+	s.OpenFile("clip.pkp", t.TempDir())
+	id := s.Pending(ctx, 1)[0].ID
+	s.shortcut = &shortcutDelivery{queue: s, id: id, page: 1, target: ShortcutTarget{Account: owner.key, Entry: Entry{ID: "f1", Category: "video", Playable: true}}}
+	if w, err := s.OpenPlayer(ctx, 1, id, false); err != nil || w != window.ID() {
+		t.Fatalf("open player: %v %v", w, err)
+	}
+	s.PageSuspended(1)
+	playID, err := s.PlayOpen(ctx, 1, id, 0, 1, false)
+	if err != nil || playID == 0 || s.Ack(ctx, 1, id, true) {
+		t.Fatalf("suspended open: %v %v", playID, err)
+	}
+	s.PageLoading(2)
+	s.PageReady(2)
+	lock.locked = true
+	lock.lockGen++
+	if s.Pending(ctx, 2) != nil {
+		t.Fatal("locked coordinator received a track")
+	}
+	lock.locked = false
+	item := s.Pending(ctx, 2)[0]
+	if !item.Delivered || item.Playback == nil || item.Playback.PlayID != playID || item.Playback.WindowID != window.ID() || item.Playback.Account != owner.key {
+		t.Fatalf("replacement did not adopt playback: %+v", item)
+	}
+	for _, page := range []uint{1, 2} {
+		if got, err := s.PlayOpen(ctx, page, id, 0, 1, false); err != nil || got != 0 {
+			t.Fatalf("replayed shortcut: %v %v", got, err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("PLAY requests = %d", calls.Load())
+	}
+	if err := p.closePopout(window); err != nil {
+		t.Fatal(err)
+	}
+	s.PageLoading(3)
+	s.PageReady(3)
+	if item := s.Pending(ctx, 3)[0]; !item.Delivered || item.Playback != nil {
+		t.Fatalf("closed player would reopen: %+v", item)
+	}
+	path := s.Pending(ctx, 3)[0].Value
+	s.OpenFile(path, "")
+	if pending := s.Pending(ctx, 3); len(pending) != 2 || pending[1].ID == id || pending[1].Delivered {
+		t.Fatalf("explicit reopen was swallowed by the close receipt: %+v", pending)
+	}
+	if s.Ack(ctx, 1, id, true) || !s.Ack(ctx, 3, id, false) {
+		t.Fatal("wrong player receipt owner")
+	}
+	waitFor(t, time.Second, "unhosted shortcut stop", func() bool { return p.State().PlayID != playID })
 }
 
 func TestExternalOpenRejectsWithoutRaising(t *testing.T) {
@@ -172,8 +448,8 @@ func TestExternalOpenRejectsWithoutRaising(t *testing.T) {
 	s.OpenArgs(nil, cwd)
 	s.OpenArgs([]string{"pkp"}, cwd)
 	s.OpenArgs([]string{"pkp", "--unrecognized", "https://example.com/a.torrent", "magnet:?xt=broken", "pkp://open/a.torrent"}, cwd)
-	if raised != 0 || len(s.Pending()) != 0 {
-		t.Fatalf("unsupported launch raised app or enqueued input: raised=%d, pending=%+v", raised, s.Pending())
+	if raised != 0 || len(s.Pending(t.Context(), 0)) != 0 {
+		t.Fatalf("unsupported launch raised app or enqueued input: raised=%d, pending=%+v", raised, s.Pending(t.Context(), 0))
 	}
 }
 
@@ -184,7 +460,7 @@ func TestExternalShareURLsStageOnlyTrustedShareLinks(t *testing.T) {
 		t.Fatal("explicit share deeplink was rejected")
 	}
 	s.OpenURL("https://www.mypikpak.com/s/Share_123-abc/nested?password=Ab12")
-	pending := s.Pending()
+	pending := s.Pending(t.Context(), 0)
 	if len(pending) != 1 || pending[0].Kind != "share" || pending[0].Value != link {
 		t.Fatalf("share identity or access code was lost: %+v", pending)
 	}
@@ -205,12 +481,12 @@ func TestExternalShareURLsStageOnlyTrustedShareLinks(t *testing.T) {
 			t.Errorf("unsafe URL accepted: %q", bad)
 		}
 	}
-	if len(s.Pending()) != 1 {
+	if len(s.Pending(t.Context(), 0)) != 1 {
 		t.Fatal("rejected URLs changed the retained share")
 	}
-	s.Ack(pending[0].ID, false)
+	s.Ack(t.Context(), 0, pending[0].ID, false)
 	s.OpenArgs([]string{"pkp", link, externalTestMagnet}, t.TempDir())
-	again := s.Pending()
+	again := s.Pending(t.Context(), 0)
 	if len(again) != 2 || again[0].Kind != "share" || again[0].ID <= pending[0].ID || again[1].Kind != "magnet" {
 		t.Fatalf("share reopen or existing magnet route was lost: %+v", again)
 	}
@@ -223,13 +499,13 @@ func TestExternalOpenCoalescesPendingDuplicatesButAllowsReopening(t *testing.T) 
 	s.OpenURL(strings.Replace(externalTestMagnet, "magnet:", "MAGNET:", 1))
 	s.OpenFile("sample.torrent", cwd)
 	s.OpenArgs([]string{"pkp", externalTestMagnet, "sample.torrent"}, cwd)
-	pending := s.Pending()
+	pending := s.Pending(t.Context(), 0)
 	if len(pending) != 2 || pending[0].Kind != "magnet" || pending[1].Kind != "torrent" {
 		t.Fatalf("duplicate OS deliveries were queued again: %+v", pending)
 	}
-	s.Ack(pending[0].ID, false)
+	s.Ack(t.Context(), 0, pending[0].ID, false)
 	s.OpenURL(externalTestMagnet)
-	reopened := s.Pending()
+	reopened := s.Pending(t.Context(), 0)
 	if len(reopened) != 2 || reopened[0] != pending[1] || reopened[1].Value != externalTestMagnet || reopened[1].ID <= pending[1].ID {
 		t.Fatalf("deliberately reopening an acknowledged link was lost: %+v", reopened)
 	}
@@ -238,7 +514,7 @@ func TestExternalOpenCoalescesPendingDuplicatesButAllowsReopening(t *testing.T) 
 func TestExternalOpenAckDoesNotLoseConcurrentArrivals(t *testing.T) {
 	s := NewExternalOpenService()
 	s.OpenURL(externalTestMagnet)
-	staged := s.Pending()[0]
+	staged := s.Pending(t.Context(), 0)[0]
 	var wg sync.WaitGroup
 	for i := range 64 {
 		wg.Add(1)
@@ -250,11 +526,11 @@ func TestExternalOpenAckDoesNotLoseConcurrentArrivals(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		s.Ack(staged.ID, false)
-		s.Ack(staged.ID, false)
+		s.Ack(t.Context(), 0, staged.ID, false)
+		s.Ack(t.Context(), 0, staged.ID, false)
 	}()
 	wg.Wait()
-	pending := s.Pending()
+	pending := s.Pending(t.Context(), 0)
 	if len(pending) != 64 {
 		t.Fatalf("stale page acknowledgement lost newer arrivals: %d pending", len(pending))
 	}
@@ -286,7 +562,7 @@ func TestClipboardShareFiltersPrivateTextWithoutEnqueuing(t *testing.T) {
 		if got := s.ClipboardShare(); got != tc.want {
 			t.Errorf("clipboard %q = %q, want %q", tc.text, got, tc.want)
 		}
-		if len(s.Pending()) != 0 {
+		if len(s.Pending(t.Context(), 0)) != 0 {
 			t.Fatal("sampling the clipboard enqueued an external launch")
 		}
 	}
@@ -316,7 +592,7 @@ func TestExternalActivateURLValidation(t *testing.T) {
 	if !s.OpenURL("pkp://activate?code=PKP-ABCD1234-EFGH5678") {
 		t.Fatal("valid activate deeplink was rejected")
 	}
-	pending := s.Pending()
+	pending := s.Pending(t.Context(), 0)
 	if len(pending) != 1 || pending[0].Kind != "activate" || pending[0].Value != "PKP-ABCD1234-EFGH5678" {
 		t.Fatalf("unexpected pending activate = %+v", pending)
 	}
@@ -332,7 +608,7 @@ func TestExternalActivateURLValidation(t *testing.T) {
 			t.Errorf("unsafe activate URL accepted: %q", bad)
 		}
 	}
-	if len(s.Pending()) != 1 {
-		t.Fatalf("rejected URLs altered pending items: %+v", s.Pending())
+	if len(s.Pending(t.Context(), 0)) != 1 {
+		t.Fatalf("rejected URLs altered pending items: %+v", s.Pending(t.Context(), 0))
 	}
 }

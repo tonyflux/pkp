@@ -197,8 +197,8 @@ describe("desktop status navigation", () => {
   it("opens transfers for an account that needs to sign in again", async () => {
     drive.status = { accountId: "a", configured: false, needsPassword: true } as DriveStatus;
     backend.destinations.push({ id: 41, target: "transfers", source: "edgedock", key: "" });
-    emit("menubar:open", null);
-    emit("menubar:open", null);
+    emit("menubar:open", 0);
+    emit("menubar:open", 0);
     await settle();
     expect(ui.route).toBe("transfers");
     expect(backend.finished).toEqual([41]);
@@ -209,10 +209,10 @@ describe("desktop status navigation", () => {
     openSavedSearch(saveSearch("a", "Videos", "Ocean", null, "all").id);
     ui.query = "unsaved";
     backend.destinations.push({ id: 51, target: "settings", source: "", key: "" });
-    emit("menubar:open", null);
+    emit("menubar:open", 0);
     await settle();
     backend.destinations.push({ id: 52, target: "transfers", source: "", key: "" });
-    emit("menubar:open", null);
+    emit("menubar:open", 0);
     await settle();
     expect(savedHistory.dialog?.kind).toBe("leave");
     expect(backend.finished).toEqual([]);
@@ -236,7 +236,7 @@ describe("desktop status navigation", () => {
     openSavedSearch(saveSearch("a", "Videos", "Ocean", null, "all").id);
     ui.query = "keep this edit";
     backend.destinations.push({ id: 55, target: "viewer", source: "", key: "", viewer: { account: "b", state: { windowId: 15 } } as ViewerReturnRequest });
-    emit("menubar:open", null);
+    emit("menubar:open", 0);
     await settle();
     expect(savedHistory.dialog?.kind).toBe("leave");
     const decision = resolveSavedHistoryLeave("discard");
@@ -255,7 +255,7 @@ describe("desktop status navigation", () => {
   it("withdraws only the matching switch prompt and releases the next destination", async () => {
     cloudAdd.draft = "keep editing";
     backend.destinations.push({ id: 53, target: "viewer", source: "", key: "", viewer: { account: "b", state: { windowId: 15 } } as ViewerReturnRequest });
-    emit("menubar:open", null);
+    emit("menubar:open", 0);
     await settle();
     const stale = accounts.dialog;
     if (stale?.kind !== "leave") throw new Error("expected viewer confirmation");
@@ -264,7 +264,7 @@ describe("desktop status navigation", () => {
     backend.destinations.shift();
     backend.destinations.push({ id: 54, target: "settings", source: "", key: "" });
     emit("menubar:withdraw", 53);
-    emit("menubar:open", null);
+    emit("menubar:open", 0);
     await settle();
     expect(accounts.dialog).toBeNull();
     expect(ui.route).toBe("settings");

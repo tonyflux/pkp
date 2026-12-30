@@ -12,20 +12,37 @@ import (
 	"github.com/tonyflux/pkp/internal/drive"
 )
 
+func TestRestoreRejectsIncompleteAccountLists(t *testing.T) {
+	for _, key := range []string{"", "first"} {
+		d := NewDriveService(DriveOptions{ConfigDir: t.TempDir(), Passwords: &memoryVault{}, Logger: quiet(), NoIndexSync: true}, nil)
+		file := accountsFile{Version: accountsVersion, Accounts: []accountRecord{{Key: "first"}, {Key: key}}}
+		if err := d.writeAccounts(file); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.restore(); !errors.Is(err, errAccountsUnreadable) || len(d.Accounts()) != 0 {
+			t.Fatalf("restored a partial list with second key %q: %v", key, err)
+		}
+		if err := d.saveAccounts(); !errors.Is(err, errAccountsUnreadable) {
+			t.Fatalf("allowed replacing an incomplete account list: %v", err)
+		}
+	}
+}
+
 func TestRestoreImmediateAccessAndRemoval(t *testing.T) {
 	opts := restoreFixture(t, 6, 10)
 	d := NewDriveService(opts, nil)
-	file := d.loadAccounts()
+	file, found, err := readAccounts(d.accountsPath())
+	if err != nil || !found {
+		t.Fatalf("read account fixture: found=%t, err=%v", found, err)
+	}
 	stale := file.Accounts[3].Key
 	if err := os.Remove(d.credentialsPath(stale)); err != nil {
 		t.Fatal(err)
 	}
-	// Duplicate and empty entries must not open a second writer. With the
-	// selected account missing, choose the newest usable one, not a parked one.
+	// With the selected account missing, choose the newest usable one, not a parked one.
 	file.Accounts[3].UsedAt = "2026-07-03T01:00:00Z"
 	file.Accounts[1].UsedAt = "2026-07-01T01:00:00Z"
 	file.Current = "missing"
-	file.Accounts = append(file.Accounts, accountRecord{}, file.Accounts[1])
 	if err := d.writeAccounts(file); err != nil {
 		t.Fatal(err)
 	}

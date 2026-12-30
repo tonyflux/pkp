@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/tonyflux/pkp/internal/mpv"
+	"github.com/tonyflux/pkp/internal/stream"
 )
 
 func TestPlayerProgressKeepsMetadataAndTrackBoundaries(t *testing.T) {
@@ -54,6 +55,24 @@ func TestPlayerProgressKeepsMetadataAndTrackBoundaries(t *testing.T) {
 	if got := tick(true); !got.EOF || got.BufferPercent != 0 {
 		t.Fatalf("EOF lost during progress: %+v", got)
 	}
+	previous := p.State()
+	p.loadMu.Lock()
+	_, _, err := p.replaceFile(stream.Handle{}, "next", QualityState{}, trackLanguages{}, 0, func() error { return nil })
+	p.loadMu.Unlock()
+	if got := p.State(); err != nil || got.PlayID <= previous.PlayID || got.Sequence <= previous.Sequence {
+		t.Fatalf("replacement tied the outgoing snapshot: %+v -> %+v, %v", previous, got, err)
+	}
+	property("time-pos", "0")
+	if got := tick(true); got.Source != "next" || got.EOF {
+		t.Fatalf("new play did not replace old metadata: %+v", got)
+	}
+	if err := p.StopPlayback(); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.State(); got.Sequence <= base || got.Source != "" {
+		t.Fatalf("stop tied the previous event: %+v", got)
+	}
+	tick(true)
 }
 
 func BenchmarkPlayerEventJSON(b *testing.B) {

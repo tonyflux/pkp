@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,6 +38,8 @@ var (
 	errShortcutLogin   = i18n.New("请重新登录创建快捷方式的账号")
 	errShortcutSave    = i18n.New("无法创建快捷方式，请选择可写的本地文件夹并检查磁盘空间")
 	errShortcutMoved   = i18n.New("保存目录已移动或不可用，请重新选择")
+	errShortcutVolume  = i18n.New("无法读取快捷方式所在磁盘的信息，请检查磁盘连接后重试")
+	errShortcutBind    = i18n.New("无法保存原件记录，请检查本机存储空间和写入权限后重试")
 	errShortcutBusy    = i18n.New("请求过于频繁，请稍后再试")
 	errShortcutTimeout = i18n.New("请求超时")
 )
@@ -173,16 +176,10 @@ func (d *DriveService) liveShortcut(ctx context.Context, a lanAccount, id, root 
 		if !drive.ValidShareID(nodeID) || cloud.current(a) != nil || d.shortcutLocked() {
 			return nil, errShortcutCloud
 		}
-		page, err := a.client.ListFiles(ctx, drive.ListFilesParams{
-			ParentID: drive.WholeTree, Filters: drive.OnlyLive().Eq("id", nodeID), Limit: 1,
-		})
+		node, err := exactCloudEntry(ctx, a.client, a.user, nodeID, "")
 		if err != nil {
 			return nil, d.classify(s, a.client, err)
 		}
-		if len(page.Files) != 1 || page.Files[0].ID != nodeID || !liveCloudEntry(&page.Files[0], a.user) {
-			return nil, errShortcutCloud
-		}
-		node := &page.Files[0]
 		if parents != nil && node.IsFolder() && len(parents) < 4096 {
 			parents[key] = shortcutProof{node.ParentID, time.Now().Add(10 * time.Second)}
 		}
@@ -273,35 +270,39 @@ type ShortcutReport struct {
 }
 
 // Write privately; a failed write may only clean up its own staging name.
-func writeShortcut(root *os.Root, name string, data []byte, directory string) (string, error) {
+func writeShortcut(root *os.Root, name string, data []byte, batch *shortcutBatch) (string, error) {
 	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return "", err
+		return "", errShortcutSave
 	}
 	_, err = f.Write(data)
-	var origin string
-	if err == nil && directory != "" {
+	var identity shortcutIdentity
+	if err == nil && batch != nil {
 		// Publication renames this file, preserving its identity.
-		origin = shortcutOrigin(directory, f)
+		identity, err = identifyShortcut(batch.directory, f, &batch.volume)
 	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		_ = root.Remove(name)
+		if err != errShortcutVolume && err != errShortcutMoved {
+			err = errShortcutSave
+		}
 	}
-	return origin, err
+	return identity.origin, err
 }
 
-func readShortcut(path string, limit int64, origin *string) ([]byte, error) {
+func readShortcut(path string, limit int64, identity *shortcutIdentity) ([]byte, error) {
 	f, err := lanshare.OpenNoFollow(path, false)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	data, err := readShortcutFile(f, limit)
-	if err == nil && origin != nil {
-		*origin = shortcutOrigin(filepath.Dir(path), f)
+	if err == nil && identity != nil {
+		var volume shortcutVolume
+		*identity, err = identifyShortcut(filepath.Dir(path), f, &volume)
 	}
 	return data, err
 }
@@ -319,11 +320,10 @@ func readShortcutFile(f *os.File, limit int64) ([]byte, error) {
 	return data[:n], nil
 }
 
-func validShortcutKey(key string) bool {
-	if len(key) != 32 {
-		return false
-	}
-	for _, c := range key {
+func validShortcutKey(key string) bool { return len(key) == 32 && lowerHex(key) }
+
+func lowerHex(s string) bool {
+	for _, c := range s {
 		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
 			return false
 		}
@@ -331,30 +331,34 @@ func validShortcutKey(key string) bool {
 	return true
 }
 
-func (d *DriveService) localShortcut(path string) (*accountSession, shortcutRecord, string, error) {
+func (d *DriveService) localShortcut(path string) (*accountSession, shortcutRecord, shortcutIdentity, error) {
 	var record shortcutRecord
+	var identity shortcutIdentity
 	config := shortcutPath(d.configDir)
 	if application.System.IsServer() || d.configErr != nil || config == "" {
-		return nil, record, "", errShortcutInvalid
+		return nil, record, identity, errShortcutInvalid
 	}
-	var key, origin string
+	var key string
 	switch {
 	case runtime.GOOS == "windows" && strings.HasPrefix(path, shortcutArg):
 		// A launcher without STARTF_TITLEISLINKNAME must always ask for confirmation.
 		key = path[len(shortcutArg):]
 	case runtime.GOOS == "windows" && strings.EqualFold(filepath.Ext(path), ".lnk"):
-		data, err := readShortcut(path, maxLinkSize, &origin)
+		data, err := readShortcut(path, maxLinkSize, &identity)
 		if err == nil {
 			key = shellLinkKey(data)
 		}
 	case strings.EqualFold(filepath.Ext(path), ".pkp"):
-		data, err := readShortcut(path, int64(len(shortcutMagic)+32), &origin)
+		data, err := readShortcut(path, int64(len(shortcutMagic)+32), &identity)
+		if err == errShortcutVolume {
+			return nil, record, identity, err
+		}
 		if err == nil && len(data) == len(shortcutMagic)+32 && string(data[:len(shortcutMagic)]) == shortcutMagic {
 			key = string(data[len(shortcutMagic):])
 		}
 	}
 	if !validShortcutKey(key) {
-		return nil, record, "", errShortcutInvalid
+		return nil, record, identity, errShortcutInvalid
 	}
 	for _, s := range d.sessions() {
 		if !drive.ValidShareID(s.key) {
@@ -367,28 +371,32 @@ func (d *DriveService) localShortcut(path string) (*accountSession, shortcutReco
 		if err != nil || json.Unmarshal(body, &record) != nil || record.Key != key || record.Account != s.key ||
 			record.Owner == "" || !drive.ValidShareID(record.ID) || len(record.Location) != 64 ||
 			(record.Kind != drive.KindFile && record.Kind != drive.KindFolder) {
-			return nil, record, "", errShortcutInvalid
+			return nil, record, identity, errShortcutInvalid
 		}
-		return s, record, origin, nil
+		return s, record, identity, nil
 	}
-	return nil, record, "", errShortcutInvalid
+	return nil, record, identity, errShortcutInvalid
 }
 
 // ResolveShortcut rechecks the live cloud object on every open. An empty entry
 // with an account asks the UI to restore just that account, then resolve again.
+//
+//wails:ignore
 func (d *DriveService) ResolveShortcut(ctx context.Context, path string) (ShortcutTarget, error) {
-	return d.resolveShortcut(ctx, path, "")
+	return d.resolveShortcut(ctx, path, "", nil)
 }
 
 // RememberShortcut revalidates a legacy shortcut the user explicitly chose as the original.
+//
+//wails:ignore
 func (d *DriveService) RememberShortcut(ctx context.Context, path, approval string) (ShortcutTarget, error) {
 	if approval == "" {
 		return ShortcutTarget{}, errShortcutInvalid
 	}
-	return d.resolveShortcut(ctx, path, approval)
+	return d.resolveShortcut(ctx, path, approval, nil)
 }
 
-func (d *DriveService) resolveShortcut(ctx context.Context, path, approval string) (ShortcutTarget, error) {
+func (d *DriveService) resolveShortcut(ctx context.Context, path, approval string, delivery *shortcutDelivery) (ShortcutTarget, error) {
 	if d.shortcutLocked() {
 		return ShortcutTarget{}, errAppLocked
 	}
@@ -396,73 +404,111 @@ func (d *DriveService) resolveShortcut(ctx context.Context, path, approval strin
 	if !unknownSource {
 		path = shortcutPath(path)
 	}
-	s, record, origin, err := d.localShortcut(path)
+	s, record, identity, err := d.localShortcut(path)
 	if err != nil {
 		return ShortcutTarget{}, err
 	}
-	a := shortcutAccount(s)
+	s.mu.RLock()
+	a := lanAccount{s, s.client, s.rec.UserID}
+	generation := s.cloudGeneration
+	s.mu.RUnlock()
 	if a.user != record.Owner {
 		return ShortcutTarget{}, errShortcutInvalid
 	}
 	entry, err := d.liveShortcut(ctx, a, record.ID, "", nil)
-	if err != nil && err != errShortcutLogin {
+	if err == errShortcutLogin {
+		return ShortcutTarget{Account: s.key}, nil
+	}
+	if err != nil {
 		return ShortcutTarget{}, err
 	}
-	if err == nil && entry.Kind != record.Kind {
+	if !delivery.current() {
+		return ShortcutTarget{}, context.Canceled
+	}
+	if entry.Kind != record.Kind {
 		return ShortcutTarget{}, errShortcutInvalid
 	}
 	target := ShortcutTarget{Account: s.key, Entry: entry, Confirm: true}
+	origin := identity.origin
 	if record.Origin != "" {
-		target.Confirm = origin != record.Origin
+		target.Confirm = !identity.matches(record.Origin)
 	} else if !unknownSource {
 		target.Confirm = !originalShortcut(path, record.Location)
-		if err == nil && origin != "" && target.Confirm {
-			// Old records cannot distinguish a rename from a copy. Bind consent
-			// to this file and the live item shown in the review, not just its path.
-			target.Remember = shortcutLocation(strings.Join([]string{record.Key, origin, path, record.Account, record.Owner, entry.ID, entry.Name}, "\x00"))
-		}
+	}
+	if target.Confirm && origin != "" && (record.Origin == "" || identity.legacyDevice(record.Origin)) {
+		// Consent is specific to this session, registration, file and live target.
+		target.Remember = shortcutLocation(strings.Join([]string{record.Key, record.Location, record.Origin, origin, path,
+			record.Account, record.Owner, record.Kind, entry.ID, entry.Name, strconv.FormatUint(generation, 10)}, "\x00"))
 	}
 	if approval != "" && approval != target.Remember {
 		return ShortcutTarget{}, errShortcutInvalid
 	}
-	if err == nil && (!target.Confirm || approval != "") {
-		if record.Origin == "" && origin != "" {
-			// A read-only profile must not break an old, unchanged shortcut.
-			if err := d.upgradeShortcut(s, record, path, origin); err != nil && approval != "" {
-				return ShortcutTarget{}, err
-			}
-		}
-		target.Confirm, target.Remember = false, ""
-		ensureShortcutIcon(path, record.Key, &entry)
+	if target.Confirm && approval == "" {
+		return target, nil
 	}
+	if origin != "" && origin != record.Origin {
+		err := d.upgradeShortcut(ctx, a, record, path, origin, generation, delivery)
+		if err == errShortcutLogin {
+			return ShortcutTarget{Account: s.key}, nil
+		}
+		// Only automatic migration may proceed with a read-only profile.
+		if err != nil && (approval != "" || err != errShortcutBind) {
+			return ShortcutTarget{}, err
+		}
+	}
+	target.Confirm, target.Remember = false, ""
+	ensureShortcutIcon(path, record.Key, &entry)
 	return target, nil
 }
 
-func (d *DriveService) upgradeShortcut(s *accountSession, record shortcutRecord, path, origin string) error {
+func (d *DriveService) upgradeShortcut(ctx context.Context, a lanAccount, record shortcutRecord, path, origin string, generation uint64, delivery *shortcutDelivery) (err error) {
+	s := a.session
 	s.shortcutMu.Lock()
 	defer s.shortcutMu.Unlock()
 	if d.byKey(s.key) != s || d.shortcutLocked() {
 		return errShortcutInvalid
 	}
-	dir := filepath.Join(shortcutPath(d.configDir), "shortcuts-"+s.key)
-	root, err := shortcutRoot(dir)
+	root, writeErr := shortcutRoot(filepath.Join(shortcutPath(d.configDir), "shortcuts-"+s.key))
+	var tmp string
+	if writeErr == nil {
+		defer root.Close()
+		next := record
+		next.Location, next.Origin = shortcutLocation(path), origin
+		tmp = ".pkp-" + randomLocalID()
+		writeErr = writeShortcutRecord(root, tmp, next)
+		defer func() {
+			if writeErr == nil && err != nil {
+				_ = root.Remove(tmp)
+			}
+		}()
+	}
+	// Even if staging failed, a read-only open still needs the final identity check.
+	owner, current, file, err := d.localShortcut(path)
 	if err != nil {
-		return errShortcutSave
-	}
-	defer root.Close()
-	var current shortcutRecord
-	body, err := readShortcut(filepath.Join(dir, record.Key), 2048, nil)
-	if err != nil || json.Unmarshal(body, &current) != nil || current != record {
-		return errShortcutInvalid
-	}
-	record.Location, record.Origin = shortcutLocation(path), origin
-	tmp := ".pkp-" + randomLocalID()
-	if err := writeShortcutRecord(root, tmp, record); err != nil {
 		return err
 	}
-	if err := root.Rename(tmp, record.Key); err != nil {
-		_ = root.Remove(tmp)
-		return errShortcutSave
+	if owner != s || current != record || file.origin != origin {
+		return errShortcutInvalid
+	}
+	if d.shortcutLocked() {
+		return errAppLocked
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !delivery.current() {
+		return context.Canceled
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.rec.UserID == a.user && s.client == nil {
+		return errShortcutLogin
+	}
+	if s.client != a.client || s.rec.UserID != a.user || s.cloudGeneration != generation {
+		return errShortcutInvalid
+	}
+	if writeErr != nil || root.Rename(tmp, record.Key) != nil {
+		return errShortcutBind
 	}
 	return nil
 }

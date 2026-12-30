@@ -224,7 +224,8 @@ func (s *secretService) deleteItem(path dbus.ObjectPath) error {
 }
 
 func (secretServiceVault) SetPassword(account, password string) error {
-	return withSecretService(func(s *secretService) error {
+	attempted := false
+	err := withSecretService(func(s *secretService) error {
 		items, err := s.search(account)
 		if err != nil {
 			return err
@@ -234,6 +235,7 @@ func (secretServiceVault) SetPassword(account, password string) error {
 			if err := s.unlock(items); err != nil {
 				return err
 			}
+			attempted = true
 			if err := s.call(items[0], secretItemInterface+".SetSecret", secret).Err; err != nil {
 				return err
 			}
@@ -275,6 +277,7 @@ func (secretServiceVault) SetPassword(account, password string) error {
 			secretItemInterface + ".Attributes": dbus.MakeVariant(secretAttributes(account)),
 		}
 		var item, prompt dbus.ObjectPath
+		attempted = true
 		if err := s.call(collection, "org.freedesktop.Secret.Collection.CreateItem", properties, secret, true).Store(&item, &prompt); err != nil {
 			return err
 		}
@@ -292,6 +295,10 @@ func (secretServiceVault) SetPassword(account, password string) error {
 		}
 		return nil
 	})
+	if !attempted {
+		return errors.Join(errVaultNotWritten, err)
+	}
+	return err
 }
 
 func (secretServiceVault) DeletePassword(account string) error {

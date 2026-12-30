@@ -27,6 +27,12 @@ Go module 是 `github.com/tonyflux/pkp`。前端绑定在 `frontend/bindings/git
 
 运行 `make test` 执行 Go 和前端单元测试；`make dev` 使用 Wails 启动热重载开发模式。
 
+`PKP_IDENTITY_API` 指定 [PKP 自动登录](../PRIVACY.md#pkp-自动登录)的服务根地址，独立于 `PKP_TELEMETRY_API`、统计开关和许可证配置。未设置时生产构建（含 `make app-go`）默认使用 `https://telemetry.pkpapp.cc`，开发构建默认关闭。两种构建均可显式设置 `PKP_IDENTITY_API=` 仅禁用身份服务。两项服务共用本机账号授权；仅启用偏好服务时的授权不能用于开启身份服务。自定义地址会收到登录凭据，只使用可信 HTTPS 服务，测试时使用合成身份，不要记录云端文件内容、登录凭据或会话令牌。
+
+身份服务上线前须按下文的部署步骤执行 D1 迁移并部署 `cloudflare/telemetry` 现有采集 Worker，无需新数据库或额外密钥。确认定时任务能清理过期会话摘要。仅发布应用不会更新服务端。
+
+偏好服务使用独立的 Worker、域名和 D1。进入 `cloudflare/telemetry`，执行 `npm ci`、`npm run typecheck`、`npm test -- test/personal.test.ts`。本地运行 `npx wrangler d1 migrations apply DB --local -c wrangler.personal.jsonc` 和 `npx wrangler dev --local -c wrangler.personal.jsonc`。部署时只执行 `npx wrangler d1 migrations apply DB --remote -c wrangler.personal.jsonc` 和 `npx wrangler deploy --strict -c wrangler.personal.jsonc`；不要用统计服务的 `npm run deploy`。只用隔离的测试账号和空目录验证，不要收集或打印 `login.json`、签名私钥或会话令牌。
+
 崩溃反馈接收端位于 `cloudflare/telemetry`。本地运行 `npm ci && npm run dev`，使用隔离测试报告并设置 `PKP_CRASH_API=http://127.0.0.1:8788` 启动桌面开发构建；服务端构建不读取宿主机崩溃日志。上线前在该目录运行 `npm run deploy`，先执行 D1 迁移再部署采集 Worker 和后台 Worker；确认后台的 Cloudflare Access 策略实际启用，并验证每日 cron。开发者在 `https://pkp-telemetry-admin.pkpapp.cc/crashes` 查看或删除报告。应用发布本身不会部署这两个 Worker；未部署或不可达时发送会失败并允许手动重试。
 
 AI 字幕在 macOS 与 Windows 共用 FFmpeg 音频解码源码：macOS 使用现有 libmpv 构建导出的头文件与动态库；Windows x64／ARM64 由固定工具链将同一源码与静态 FFmpeg 链接为 `pkp-pcm.dll`，安装在 `pkp.exe` 旁，由无 cgo 的 Go 程序按绝对路径加载，不从当前工作目录或 PATH 查找。生产解码不启动 `ffmpeg` 子进程，不依赖用户安装工具；解码回归测试用该命令生成本地合成样本。应用默认使用 PikPak 的 `https://api-drive.mypikpak.com` 发现字幕节点，只在用户开启后发起请求。隔离开发可设置 `PKP_SUBSRELAY_API=http://127.0.0.1:<端口>`；显式设为空可禁用功能。自定义地址可能收到账号令牌与音频，不要使用不可信服务；URL Basic Auth 可替代账号令牌。其他没有音频解码器的平台隐藏字幕入口。

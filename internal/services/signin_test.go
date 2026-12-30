@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -107,9 +108,17 @@ func startSignInService(t *testing.T, dir string, srv *signInServer, vault Passw
 	return svc
 }
 
+func nextSignIn(svc *DriveService) uint64 {
+	svc.signInMu.Lock()
+	defer svc.signInMu.Unlock()
+	return svc.signInSeq + 1
+}
+
 // signIn signs login in through the form and fails the test on a refusal.
 func signIn(t *testing.T, svc *DriveService, req SignInRequest) SignInResult {
 	t.Helper()
+	req.Seq = nextSignIn(svc)
+	req.Epoch = svc.Status().SignInEpoch
 	res, err := svc.SignIn(req)
 	if err != nil {
 		t.Fatalf("sign in %s: %v", req.Login, err)
@@ -118,6 +127,178 @@ func signIn(t *testing.T, svc *DriveService, req SignInRequest) SignInResult {
 		t.Fatalf("sign in %s refused: %s %s", req.Login, res.Failure, res.Message)
 	}
 	return res
+}
+
+func TestSignInUnreadablePreferencesDoNotRemember(t *testing.T) {
+	d := startSignInService(t, t.TempDir(), newSignInServer(t), &memoryVault{})
+	if err := os.WriteFile(d.settingsPath(), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if saved := d.SavedSignIn(""); saved.Remember || saved.AutoSignIn {
+		t.Fatal("unreadable preferences opted into password storage")
+	}
+}
+
+func TestSignInPasswordDeletionFailureSurvivesRestart(t *testing.T) {
+	lockSystem(t)
+	for _, alias := range []bool{false, true} {
+		dir, api, vault := t.TempDir(), newAccountsAPI(t), &mcpImportFailVault{}
+		const login = "owner@example.com"
+		api.add(login, "pw", "owner")
+		d := startAccounts(t, dir, api, vault)
+		req := SignInRequest{Login: login, Password: "pw", SignInOptions: SignInOptions{Remember: true, AutoSignIn: true}}
+		id := signIn(t, d, req).Account.ID
+		req.Seq, req.Account, req.Remember = nextSignIn(d), id, false
+		if alias {
+			req.Login = "+8613800000000"
+			api.add(req.Login, "pw", "owner")
+		}
+		vault.failDelete = true
+		if res, err := d.SignIn(req); err != nil || res.Failure == "" || res.Message == "" || d.RecoverSignIn(req.Seq).Failure == "" {
+			t.Fatal("reported success despite a blocked password deletion")
+		}
+		if err := os.Remove(d.credentialsPath(id)); err != nil {
+			t.Fatal(err)
+		}
+		restored := startAccounts(t, dir, api, vault)
+		if saved := restored.SavedSignIn(id); saved.Account != login || saved.HasPassword || saved.Remember || saved.AutoSignIn || restored.Status().Configured || restored.SavedSignIn("").Remember {
+			t.Fatal("pending deletion lost the previous key or enabled sign-in")
+		}
+		l := lockService(restored, &memLockStore{})
+		lockForReset(t, l)
+		if err := l.ForgetAndSignOut(); err == nil || !l.Locked() || restored.byKey(id) == nil {
+			t.Fatal("reset ignored pending credential cleanup")
+		}
+		vault.failDelete = false
+		if err := l.ForgetAndSignOut(); err != nil || l.Locked() {
+			t.Fatalf("retry: %v", err)
+		}
+		if _, err := vault.Password(login); !errors.Is(err, ErrNoSavedPassword) {
+			t.Fatal("retry left the previous password behind")
+		}
+	}
+}
+
+func TestSignInFailedVaultWriteRetainsCleanupKey(t *testing.T) {
+	dir, srv := t.TempDir(), newSignInServer(t)
+	vault := &mcpImportFailVault{failSet: true, failDelete: true}
+	d := startSignInService(t, dir, srv, vault)
+	const login = "owner@example.com"
+	res := signIn(t, d, SignInRequest{Login: login, Password: "pw", SignInOptions: SignInOptions{Remember: true, AutoSignIn: true}})
+	if res.Message == "" || d.RecoverSignIn(1).Message != res.Message {
+		t.Fatal("vault failure was hidden on the original or recovered receipt")
+	}
+	d = startSignInService(t, dir, srv, vault)
+	if saved := d.SavedSignIn(res.Account.ID); saved.Remember || saved.AutoSignIn || saved.HasPassword {
+		t.Fatal("ambiguous password write enabled sign-in")
+	}
+	if _, err := d.RemoveAccount(res.Account.ID); err == nil {
+		t.Fatal("removal forgot an ambiguous vault write")
+	}
+	vault.failDelete = false
+	if _, err := d.RemoveAccount(res.Account.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vault.Password(login); !errors.Is(err, ErrNoSavedPassword) {
+		t.Fatal("orphaned password")
+	}
+}
+
+type offlineLoginVault struct{ memoryVault }
+
+func (*offlineLoginVault) SetPassword(string, string) error { return errVaultNotWritten }
+func (*offlineLoginVault) DeletePassword(string) error      { return os.ErrPermission }
+
+func TestSignInUnavailableVaultDoesNotStrandNewAccount(t *testing.T) {
+	dir, srv, vault := t.TempDir(), newSignInServer(t), &offlineLoginVault{}
+	d := startSignInService(t, dir, srv, vault)
+	res := signIn(t, d, SignInRequest{Login: "owner@example.com", Password: "pw", SignInOptions: SignInOptions{Remember: true}})
+	if res.Message == "" || d.SavedSignIn(res.Account.ID).Remember {
+		t.Fatal("missing keyring was not reported")
+	}
+	d = startSignInService(t, dir, srv, vault)
+	if _, err := d.RemoveAccount(res.Account.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSignInNoVaultRequiredWhenNeverRemembered(t *testing.T) {
+	dir, srv := t.TempDir(), newSignInServer(t)
+	vault := &mcpImportFailVault{failSet: true, failDelete: true}
+	d := startSignInService(t, dir, srv, vault)
+	id := signIn(t, d, SignInRequest{Login: "user@example.com", Password: "pw"}).Account.ID
+	d = startSignInService(t, dir, srv, vault)
+	if _, err := d.RemoveAccount(id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSignInOldOptOutCanStillHaveAStoredPassword(t *testing.T) {
+	dir, srv, vault := t.TempDir(), newSignInServer(t), &mcpImportFailVault{}
+	const login = "owner@example.com"
+	if err := vault.SetPassword(login, "old"); err != nil {
+		t.Fatal(err)
+	}
+	// Old versions cleared Remember even when the vault refused deletion.
+	if err := os.WriteFile(filepath.Join(dir, accountsFileName), []byte(`{"version":1,"accounts":[{"key":"old","login":"owner@example.com"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := startSignInService(t, dir, srv, vault)
+	vault.failDelete = true
+	if _, err := d.RemoveAccount("old"); err == nil || d.byKey("old") == nil || d.SavedSignIn("old").HasPassword {
+		t.Fatal("lost cleanup key or offered an opted-out password")
+	}
+	vault.failDelete = false
+	if _, err := d.RemoveAccount("old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vault.Password(login); !errors.Is(err, ErrNoSavedPassword) {
+		t.Fatal("old password survived removal")
+	}
+}
+
+func TestSignInCannotOrphanCredentialsOnListFailure(t *testing.T) {
+	dir, srv, vault := t.TempDir(), newSignInServer(t), &memoryVault{}
+	d := startSignInService(t, dir, srv, vault)
+	if err := os.Mkdir(d.accountsPath()+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	const login = "new@example.com"
+	res, err := d.SignIn(SignInRequest{Seq: 1, Login: login, Password: "pw", SignInOptions: SignInOptions{Remember: true}})
+	if err != nil || res.Failure == "" || d.Status().Configured || d.RecoverSignIn(1).Failure == "" {
+		t.Fatal("incomplete password sign-in committed")
+	}
+	if _, err := os.Stat(d.credentialsPath(drive.DeviceIDFor(login))); !os.IsNotExist(err) {
+		t.Fatal("orphaned credentials")
+	}
+	if _, err := vault.Password(login); !errors.Is(err, ErrNoSavedPassword) {
+		t.Fatal("orphaned password")
+	}
+}
+
+func TestUnreadableSettingsKeepAccountCredentials(t *testing.T) {
+	vault := &memoryVault{}
+	d := startSignInService(t, t.TempDir(), newSignInServer(t), vault)
+	const login = "user@example.com"
+	id := signIn(t, d, SignInRequest{Login: login, Password: "hunter2", SignInOptions: SignInOptions{Remember: true}}).Account.ID
+	if err := os.WriteFile(d.settingsPath(), []byte(`{"appLock":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SignIn(SignInRequest{Seq: nextSignIn(d), Login: login, Password: "hunter2", Account: id}); !errors.Is(err, errSettingsRead) {
+		t.Fatal(err)
+	}
+	if _, err := d.RemoveAccount(id); !errors.Is(err, errSettingsRead) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(d.settingsPath(), []byte(`{"nativePending":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RemoveAccount(id); !errors.Is(err, errRoamingJournal) {
+		t.Fatal(err)
+	}
+	if password, err := vault.Password(login); err != nil || password != "hunter2" || !d.Status().Configured {
+		t.Fatal("account credentials changed on failed preflight", err)
+	}
 }
 
 // Both choices start ticked. Remember Account Password keeps the account's password in
@@ -160,7 +341,7 @@ func TestRememberedSignIn(t *testing.T) {
 	if _, err := vault.Password(account); !errors.Is(err, ErrNoSavedPassword) {
 		t.Errorf("the vault still holds the password: %v", err)
 	}
-	if res, _ := svc.SignIn(SignInRequest{Login: account, Account: id}); res.Failure != "input" {
+	if res, _ := svc.SignIn(SignInRequest{Seq: nextSignIn(svc), Login: account, Account: id}); res.Failure != "input" {
 		t.Errorf("an empty password with nothing remembered: %+v, want an input failure", res)
 	}
 
@@ -290,7 +471,7 @@ func TestSignInFailureClassification(t *testing.T) {
 			t.Cleanup(srv.Close)
 			svc := startSignInService(t, t.TempDir(), &signInServer{Server: srv}, &memoryVault{})
 
-			res, err := svc.SignIn(SignInRequest{Login: "user@example.com", Password: "correct-password"})
+			res, err := svc.SignIn(SignInRequest{Seq: nextSignIn(svc), Login: "user@example.com", Password: "correct-password"})
 			if err != nil || res.Failure != tc.want {
 				t.Fatalf("sign-in failure = %q, error = %v, want %q", res.Failure, err, tc.want)
 			}

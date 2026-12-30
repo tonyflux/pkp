@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -16,8 +17,14 @@ import (
 	"github.com/tonyflux/pkp/internal/i18n"
 )
 
+const EventSignInClosed = "drive:signin-closed"
+const EventPasswordCommitting = "drive:password-committing"
+
 // QRSignInRequest adds an account, or restores exactly Account when it is set.
 type QRSignInRequest struct {
+	Seq         uint64 `json:"seq"`
+	Epoch       uint64 `json:"epoch"`
+	Provider    string `json:"provider,omitempty"`
 	Account     string `json:"account"`
 	Label       string `json:"label"`
 	KeepCurrent bool   `json:"keepCurrent,omitempty"`
@@ -25,13 +32,12 @@ type QRSignInRequest struct {
 
 // QRSignInState exposes presentation data, never device codes or credentials.
 type QRSignInState struct {
-	ID        string        `json:"id"`
-	URL       string        `json:"url"`
-	ExpiresAt string        `json:"expiresAt"`
-	Interval  int           `json:"interval"`
-	State     string        `json:"state"`
-	Message   string        `json:"message"`
-	Result    *SignInResult `json:"result"`
+	ID        string `json:"id"`
+	URL       string `json:"url,omitempty"`
+	ExpiresAt string `json:"expiresAt"`
+	Interval  int    `json:"interval"`
+	State     string `json:"state"`
+	Message   string `json:"message"`
 }
 
 type qrSignInSession struct {
@@ -42,6 +48,8 @@ type qrSignInSession struct {
 	keepCurrent bool
 	label       string
 	code        string
+	browserURL  string
+	authorized  drive.Token
 	deadline    time.Time
 	nextPoll    time.Time
 	scanned     bool
@@ -59,6 +67,11 @@ func randomLocalID() string {
 func (d *DriveService) BeginQRSignIn(req QRSignInRequest) (QRSignInState, error) {
 	if d.configErr != nil {
 		return QRSignInState{}, d.configErr
+	}
+	switch req.Provider {
+	case "", "Google", "Apple", "Facebook":
+	default:
+		return QRSignInState{State: "error"}, nil
 	}
 	label := strings.TrimSpace(req.Label)
 	if utf8.RuneCountInString(label) > maxLabelRunes {
@@ -81,10 +94,13 @@ func (d *DriveService) BeginQRSignIn(req QRSignInRequest) (QRSignInState, error)
 		trial: drive.NewTokenManager(drive.TokenManagerConfig{AuthBaseURL: d.opts.AuthBaseURL, Profile: drive.WebProfile(), DeviceID: deviceID}),
 		state: QRSignInState{ID: randomLocalID(), State: "waiting"},
 	}
-	a := &signInAttempt{cancel: cancel, qr: q}
+	a := &signInAttempt{seq: req.Seq, cancel: cancel, qr: q}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	d.registerSignIn(a)
+	if !d.registerSignIn(req.Epoch, a) {
+		cancel()
+		return QRSignInState{ID: q.state.ID, State: "cancelled"}, nil
+	}
 	// Publication to Poll happens only after the creation request is finished.
 	creation, stop := context.WithTimeout(ctx, signInTimeout)
 	code, err := q.trial.BeginDeviceAuthorization(creation)
@@ -94,40 +110,72 @@ func (d *DriveService) BeginQRSignIn(req QRSignInRequest) (QRSignInState, error)
 	}
 	if err != nil {
 		kind, message := signInFailure(err)
-		q.state.State, q.state.Message = "error", message
 		if kind == "network" {
-			q.state.State = "network"
+			return d.endQRSignIn(a, "network", message), nil
 		}
-		d.endQRSignIn(a)
-		return q.state, nil
+		return d.endQRSignIn(a, "error", message), nil
 	}
 	q.code, q.deadline = code.DeviceCode, code.ExpiresAt
 	q.nextPoll = time.Now().Add(code.Interval)
-	q.state.URL, q.state.ExpiresAt = code.URL, code.ExpiresAt.UTC().Format(time.RFC3339Nano)
+	q.state.ExpiresAt = code.ExpiresAt.UTC().Format(time.RFC3339Nano)
 	q.state.Interval = max(1, int((code.Interval+time.Second-1)/time.Second))
-	return q.state, nil
+	initial := q.state
+	if req.Provider == "" {
+		initial.URL = code.URL
+	} else {
+		// PikPak reads origin via URLSearchParams, then decodeURIComponent.
+		origin := strings.ReplaceAll(url.QueryEscape(code.URL), "+", "%20")
+		q.browserURL = "https://mypikpak.com/auth?type=" + strings.ToLower(req.Provider) + "&init=1&origin=" + url.QueryEscape(origin)
+	}
+	return initial, nil
 }
 
-// PollQRSignIn advances at most one exchange. A per-session lock and server-side
-// next-poll deadline prevent overlapping UI calls from consuming extra grants.
-func (d *DriveService) PollQRSignIn(id string) (QRSignInState, error) {
+func (d *DriveService) qrAttempt(id string) *signInAttempt {
 	d.signInMu.Lock()
-	a := d.signIn
-	if a == nil || a.qr == nil || id == "" || a.qr.state.ID != id {
-		d.signInMu.Unlock()
+	defer d.signInMu.Unlock()
+	if a := d.signIn; a != nil && a.qr != nil && a.qr.state.ID == id {
+		return a
+	}
+	return nil
+}
+
+// OpenQRSignIn only opens the validated page issued for this active grant.
+// It returns "opened", "failed" or "unknown" when dispatch was not confirmed.
+func (d *DriveService) OpenQRSignIn(id string) string {
+	a := d.qrAttempt(id)
+	if a == nil {
+		return "failed"
+	}
+	q := a.qr
+	q.mu.Lock()
+	page, deadline := q.browserURL, q.deadline
+	q.mu.Unlock()
+	if page == "" || !time.Now().Before(deadline) || q.ctx.Err() != nil {
+		return "failed"
+	}
+	ctx, cancel := context.WithDeadline(q.ctx, deadline)
+	defer cancel()
+	return signInLaunchResult(openSignInPage(ctx, page))
+}
+
+// PollQRSignIn can authorize a grant, but only the still-visible form can
+// request its commit. A late poll therefore cannot switch accounts.
+func (d *DriveService) PollQRSignIn(id string) (QRSignInState, error) {
+	a := d.qrAttempt(id)
+	if a == nil {
 		return QRSignInState{ID: id, State: "cancelled"}, nil
 	}
 	q := a.qr
-	d.signInMu.Unlock()
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if d.signInCancelled(a) {
 		return QRSignInState{ID: id, State: "cancelled"}, nil
 	}
-	if !time.Now().Before(q.deadline) {
-		q.state.State, q.state.Message, q.state.URL, q.code = "expired", "", "", ""
-		d.endQRSignIn(a)
+	if q.state.State == "authorized" {
 		return q.state, nil
+	}
+	if !time.Now().Before(q.deadline) {
+		return d.endQRSignIn(a, "expired", ""), nil
 	}
 	if time.Now().Before(q.nextPoll) {
 		return q.state, nil
@@ -139,9 +187,7 @@ func (d *DriveService) PollQRSignIn(id string) (QRSignInState, error) {
 		return QRSignInState{ID: id, State: "cancelled"}, nil
 	}
 	if !time.Now().Before(q.deadline) {
-		q.state.State, q.state.Message, q.state.URL, q.code = "expired", "", "", ""
-		d.endQRSignIn(a)
-		return q.state, nil
+		return d.endQRSignIn(a, "expired", ""), nil
 	}
 	q.nextPoll = time.Now().Add(time.Duration(q.state.Interval) * time.Second)
 	if err != nil {
@@ -155,9 +201,7 @@ func (d *DriveService) PollQRSignIn(id string) (QRSignInState, error) {
 			q.state.State, q.state.Message = "network", message
 			return q.state, nil
 		}
-		q.state.State, q.state.Message, q.state.URL, q.code = "error", message, "", ""
-		d.endQRSignIn(a)
-		return q.state, nil
+		return d.endQRSignIn(a, "error", message), nil
 	}
 	q.state.Message = ""
 	switch result.State {
@@ -172,59 +216,49 @@ func (d *DriveService) PollQRSignIn(id string) (QRSignInState, error) {
 			q.nextPoll = time.Now().Add(time.Duration(q.state.Interval) * time.Second)
 		}
 	case "expired", "denied":
-		q.state.State, q.state.URL, q.code = result.State, "", ""
-		d.endQRSignIn(a)
+		return d.endQRSignIn(a, result.State, ""), nil
 	case "complete":
-		// No password is supplied or forgotten by a QR sign-in. A matching
-		// account retains its login name and existing keychain preferences.
-		res, commitErr := d.finishSignIn(q.trial, result.Token, "", "", q.label, q.target, a, nil, q.keepCurrent)
-		q.code, q.state.URL = "", ""
-		if commitErr != nil {
-			d.log.Error("drive: QR sign-in commit failed", "error", commitErr)
-			q.state.State, q.state.Message = "error", i18n.T("无法保存登录信息，请重试")
-			d.endQRSignIn(a)
-			return q.state, nil
-		}
-		if res.Failure != "" {
-			q.state.State, q.state.Message = "error", res.Message
-			if res.Failure == "cancelled" {
-				q.state.State = "cancelled"
-			}
-		} else {
-			q.state.State, q.state.Result = "complete", &res
-		}
-		d.endQRSignIn(a)
+		d.approveQRSignIn(a, result.Token)
 	default:
-		q.state.State, q.state.Message, q.state.URL, q.code = "error", i18n.T("登录没有成功，请稍后再试"), "", ""
-		d.endQRSignIn(a)
+		return d.endQRSignIn(a, "error", i18n.T("登录没有成功，请稍后再试")), nil
 	}
 	return q.state, nil
 }
 
-// CancelQRSignIn is scoped: a disappearing old view cannot cancel its successor.
-func (d *DriveService) CancelQRSignIn(id string) {
-	d.signInMu.Lock()
-	defer d.signInMu.Unlock()
-	if a := d.signIn; a != nil && a.qr != nil && id != "" && a.qr.state.ID == id {
-		a.cancelled = true
-		a.cancel()
-		d.signIn = nil
-	}
+func (d *DriveService) approveQRSignIn(a *signInAttempt, token drive.Token) {
+	q := a.qr
+	q.code, q.browserURL, q.state.State, q.authorized = "", "", "authorized", token
+	q.deadline = time.Now().Add(signInTimeout)
+	cleanup := time.AfterFunc(signInTimeout, func() { d.cancelAttempt(a) })
+	context.AfterFunc(q.ctx, func() { cleanup.Stop() })
 }
 
-func (d *DriveService) endQRSignIn(a *signInAttempt) {
-	d.signInMu.Lock()
-	if d.signIn == a {
-		d.signIn = nil
+// FinishQRSignIn consumes an approved grant once. claimSignIn arbitrates
+// cancellation vs persistence; after the claim the caller awaits this receipt.
+func (d *DriveService) FinishQRSignIn(id string) SignInResult {
+	a := d.qrAttempt(id)
+	if a == nil {
+		return failed("cancelled", "")
 	}
-	d.signInMu.Unlock()
-	a.cancel()
+	q := a.qr
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.state.State != "authorized" || d.signInCancelled(a) {
+		return failed("cancelled", "")
+	}
+	defer d.cancelAttempt(a) // a refused account was never claimed
+	return d.finishSignIn(q.trial, q.authorized, "", "", q.label, q.target, a, nil, q.keepCurrent)
 }
 
-// commitQRSignIn holds signInCommitMu through preparation and publication.
+func (d *DriveService) endQRSignIn(a *signInAttempt, state, message string) QRSignInState {
+	d.cancelAttempt(a)
+	return QRSignInState{ID: a.qr.state.ID, State: state, Message: message}
+}
+
+// commitSignIn holds signInCommitMu through preparation and publication.
 // Write the proposed account list before credentials; a failed credential write
 // restores only that list, never a stale token snapshot over a concurrent refresh.
-func (d *DriveService) commitQRSignIn(existing *accountSession, trial *drive.TokenManager, tok drive.Token, login, password, label string, keepCurrent bool) (*accountSession, error) {
+func (d *DriveService) commitSignIn(existing *accountSession, trial *drive.TokenManager, tok drive.Token, login, password, label string, keepCurrent bool, options *SignInOptions) (*accountSession, error) {
 	s := existing
 	if s == nil {
 		key := d.newKey(trial.DeviceID())
@@ -252,6 +286,9 @@ func (d *DriveService) commitQRSignIn(existing *accountSession, trial *drive.Tok
 			return readErr
 		}
 		proposed := s.record()
+		if options != nil {
+			proposed.Remember, proposed.AutoSignIn, proposed.PasswordCleared = false, false, !options.Remember
+		}
 		proposed.Login, proposed.UserID, proposed.DeviceID = login, tok.UserID, trial.DeviceID()
 		proposed.UsedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		if label != "" {
@@ -292,15 +329,17 @@ func (d *DriveService) commitQRSignIn(existing *accountSession, trial *drive.Tok
 				restoreErr = d.replaceAccounts(before)
 			}
 			if restoreErr != nil {
-				return errors.Join(credentialErr, fmt.Errorf("restore account list after failed QR sign-in: %w", restoreErr))
+				return errors.Join(credentialErr, fmt.Errorf("restore account list after failed sign-in: %w", restoreErr))
 			}
 			return credentialErr
 		}
+		d.unsavedOptOuts = nil // the proposed snapshot can no longer be rolled back
 		// Publish only sign-in-owned fields; profile/consent edits can occur
 		// while persistence runs and will save again after accountsMu is released.
 		d.mu.Lock()
 		s.mu.Lock()
 		s.rec.Login, s.rec.UserID, s.rec.DeviceID, s.rec.UsedAt = proposed.Login, proposed.UserID, proposed.DeviceID, proposed.UsedAt
+		s.rec.Remember, s.rec.AutoSignIn, s.rec.PasswordCleared = proposed.Remember, proposed.AutoSignIn, proposed.PasswordCleared
 		if label != "" {
 			s.rec.Label = label
 		}

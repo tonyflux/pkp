@@ -45,7 +45,7 @@ func TestLocalStageListingAndLegacyReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	const secret = "unpublished staged bytes"
-	for _, rel := range []string{".pkp-sync/chunk.part", "nested/.pkp-sync/chunk.part", ".hidden", ".pkp-sync-my-notes", "nested/owner.json"} {
+	for _, rel := range []string{".pkp-sync/chunk.part", "nested/.pkp-sync/chunk.part", ".pkp/login.json", "nested/.pkp/backup.json", ".hidden", ".pkp-sync-my-notes", "nested/owner.json", "film.pkp"} {
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
@@ -62,10 +62,10 @@ func TestLocalStageListingAndLegacyReferences(t *testing.T) {
 	for _, entry := range entries {
 		seen[entry.Name] = entry
 	}
-	if len(seen) != 4 || seen[".hidden"].ID == "" || seen[".pkp-sync-my-notes"].ID == "" || seen["nested"].ID == "" || seen[".pkp-sync"].ID != "" {
+	if len(seen) != 5 || seen[".hidden"].ID == "" || seen[".pkp-sync-my-notes"].ID == "" || seen["nested"].ID == "" || seen[".pkp-sync"].ID != "" || seen[".pkp"].ID != "" {
 		t.Fatalf("incorrect reserved-name filtering: %+v", entries)
 	}
-	for _, name := range []string{".hidden", ".pkp-sync-my-notes"} {
+	for _, name := range []string{".hidden", ".pkp-sync-my-notes", "film.pkp"} {
 		f, _, err := m.original(context.Background(), s.ID, seen[name].ID, "")
 		if err != nil {
 			t.Fatalf("legitimate hidden file %q unavailable: %v", name, err)
@@ -81,8 +81,8 @@ func TestLocalStageListingAndLegacyReferences(t *testing.T) {
 		t.Fatalf("nested stage exposed or ordinary metadata name hidden: %+v %v", children, err)
 	}
 	cookie := authenticated(t, m)
-	for _, rel := range []string{".pkp-sync", ".pkp-sync/owner.json", ".pkp-sync/chunk.part", "nested/.pkp-sync", "nested/.pkp-sync/chunk.part"} {
-		directory := filepath.Base(rel) == ".pkp-sync"
+	for _, rel := range []string{".pkp-sync", ".pkp-sync/owner.json", ".pkp-sync/chunk.part", "nested/.pkp-sync", "nested/.pkp-sync/chunk.part", ".pkp", ".pkp/login.json", "nested/.pkp/backup.json"} {
+		directory := filepath.Base(rel) == ".pkp-sync" || filepath.Base(rel) == ".pkp"
 		id := legacyLocalReference(t, m, s.ID, root, rel, directory)
 		if _, err := m.resolve(context.Background(), s.ID, id); err == nil {
 			t.Fatalf("resolved legacy stage reference %q", rel)
@@ -118,13 +118,13 @@ func TestLocalStageListingAndLegacyReferences(t *testing.T) {
 func TestLocalStageRootSelectionAndLegacyRoots(t *testing.T) {
 	m := newTestManager(t, nil)
 	_, root := localSpace(t, m, false)
-	for _, rel := range []string{".pkp-sync", ".pkp-sync/sub/deep", "nested/.pkp-sync/sub", ".pkp-sync-my-notes/sub", ".hidden/sub"} {
+	for _, rel := range []string{".pkp-sync", ".pkp-sync/sub/deep", "nested/.pkp-sync/sub", ".pkp-sync-my-notes/sub", ".hidden/sub", ".pkp", "nested/.pkp/sub", "user.pkp/sub"} {
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		if err := os.MkdirAll(path, 0700); err != nil {
 			t.Fatal(err)
 		}
 		_, err := m.AddSpace(SpaceRequest{Name: "Selected folder", Kind: "local", LocalPath: path})
-		internal := strings.Contains("/"+rel+"/", "/.pkp-sync/")
+		internal := strings.Contains("/"+rel+"/", "/.pkp-sync/") || strings.Contains("/"+rel+"/", "/.pkp/")
 		if (err != nil) != internal {
 			t.Fatalf("root %q: internal=%v error=%v", rel, internal, err)
 		}
@@ -188,7 +188,7 @@ func TestLocalStageRenamesInvalidateHandlesAndReferences(t *testing.T) {
 	if err := os.Rename(path, moved); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateLocalHandle(f, m.spaces[s.ID].Identity); err == nil {
+	if err := validateLocalHandle(f, m.spaces[s.ID].Identity, false); err == nil {
 		t.Fatal("already opened file renamed into staging remained authorized")
 	}
 	if err := os.WriteFile(path, []byte("replacement"), 0600); err != nil {

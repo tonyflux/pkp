@@ -246,6 +246,47 @@ func aiVideo(t *testing.T) (video func() string, hits func(string) int) {
 	return speechFile(media.URL), hits
 }
 
+func waitForAIMenu(t *testing.T, p *PlayerService) PlayerState {
+	t.Helper()
+	var menu PlayerState
+	waitFor(t, 20*time.Second, "the video and its track menu", func() bool {
+		menu = p.State()
+		return menu.Duration > 20 && menu.LoadID != 0
+	})
+	return menu
+}
+
+func TestAISubtitlesRejectStaleMenu(t *testing.T) {
+	p := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
+	p.firstLoad, p.loads = 9, 11
+	p.state.Running, p.state.PlayID = true, 7
+	d := &DriveService{ai: &aiSubs{p: p, wake: make(chan struct{}, 1), stop: make(chan struct{})}}
+	defer d.ai.close()
+	for _, on := range []bool{true, false} {
+		before := p.State().AISubtitles
+		for _, old := range []TrackList{
+			{PlayID: 6, LoadID: 11}, // another play
+			{PlayID: 7, LoadID: 10}, // previous rendition
+			{PlayID: 7},
+		} {
+			if err := d.SetAISubtitles(on, "ja", old.PlayID, old.LoadID); err != errNotPlaying {
+				t.Fatalf("stale AI switch on=%t from %d/%d: %v", on, old.PlayID, old.LoadID, err)
+			}
+		}
+		p.setLoading(true)
+		if err := d.SetAISubtitles(on, "ja", 7, 11); err != errNotPlaying {
+			t.Fatalf("AI switch during replacement: %v", err)
+		}
+		p.setLoading(false)
+		if got := p.State().AISubtitles; got != before {
+			t.Fatalf("stale request changed the current captions: %+v, want %+v", got, before)
+		}
+		if err := d.SetAISubtitles(on, "zh", 7, 11); err != nil || p.State().AISubtitles.On != on {
+			t.Fatalf("current AI switch on=%t: %v", on, err)
+		}
+	}
+}
+
 // With AI subtitles on, the video's sound goes up from the lightest
 // rendition, ahead of the picture but never more than the lead; captions are
 // drawn while their time is on screen; seek, pause and play are told to the
@@ -260,8 +301,8 @@ func TestAISubtitlesFollowPlayback(t *testing.T) {
 	if _, err := d.PlayFile("", "f1"); err != nil {
 		t.Fatalf("play: %v", err)
 	}
-	waitFor(t, 20*time.Second, "the video to load", func() bool { return p.State().Duration > 20 })
-	if err := d.SetAISubtitles(true, "zh"); err != nil {
+	menu := waitForAIMenu(t, p)
+	if err := d.SetAISubtitles(true, "zh", menu.PlayID, menu.LoadID); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 20*time.Second, "two seconds of audio", func() bool {
@@ -381,7 +422,7 @@ func TestAISubtitlesFollowPlayback(t *testing.T) {
 		t.Errorf("audio after a long pause starts at %d ms, want the paused picture at %.1f s", f.pos, stopped)
 	}
 
-	if err := d.SetAISubtitles(false, ""); err != nil {
+	if err := d.SetAISubtitles(false, "", menu.PlayID, menu.LoadID); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 10*time.Second, "stop to be sent", func() bool { return relay.find(mark, "stop") >= 0 })
@@ -414,7 +455,7 @@ func TestAISubtitlesRefusalTurnsThemOff(t *testing.T) {
 	if _, err := d.PlayFile("", "f1"); err != nil {
 		t.Fatalf("play: %v", err)
 	}
-	waitFor(t, 20*time.Second, "the video to load", func() bool { return p.State().Duration > 20 })
+	menu := waitForAIMenu(t, p)
 	subtitle := filepath.Join(t.TempDir(), "regular.srt")
 	if err := os.WriteFile(subtitle, []byte("1\n00:00:00,000 --> 00:00:29,000\nRegular subtitles\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -430,7 +471,7 @@ func TestAISubtitlesRefusalTurnsThemOff(t *testing.T) {
 	}); err != nil || selected < 1 {
 		t.Fatalf("regular subtitle not selected: %d (%v)", selected, err)
 	}
-	if err := d.SetAISubtitles(true, ""); err != nil {
+	if err := d.SetAISubtitles(true, "", menu.PlayID, menu.LoadID); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 10*time.Second, "AI subtitles to turn off", func() bool { return !p.State().AISubtitles.On })
@@ -452,6 +493,88 @@ func TestAISubtitlesRefusalTurnsThemOff(t *testing.T) {
 	}
 }
 
+func TestAISubtitlesKeepNativeOffAcrossFailedReconnect(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	dir := t.TempDir()
+	srt, out := filepath.Join(dir, "default.srt"), filepath.Join(dir, "speech.mp4")
+	if err := os.WriteFile(srt, []byte("1\n00:00:00,000 --> 00:00:29,000\nNative\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("ffmpeg", "-v", "error", "-i", srt,
+		"-filter_complex", "testsrc=size=160x120:rate=10:duration=30[v];sine=frequency=440:duration=30[a]",
+		"-map", "[v]", "-map", "[a]", "-map", "0:s", "-c:v", "mpeg4", "-c:a", "aac", "-c:s", "mov_text",
+		"-metadata:s:s:0", "language=eng", "-disposition:s:0", "default", "-movflags", "+faststart", out)
+	if msg, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v\n%s", err, msg)
+	}
+	media, _ := serveClip(t, mustRead(t, out))
+	relay := newFakeRelay(t)
+	var attempts atomic.Int32
+	reconnecting, refuse := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(refuse) }) }
+	relay.node = func(w http.ResponseWriter) bool {
+		switch attempts.Add(1) {
+		case 1:
+			return false
+		case 2:
+			close(reconnecting)
+			<-refuse
+		}
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"type":"error","error":"vip_required"}`)
+		return true
+	}
+	d, p := playingDrive(t, speechFile(media.URL), func(o *DriveOptions) { o.SubsrelayURL = relay.srv.URL })
+	t.Cleanup(release)
+	relay.player = p
+	if _, err := d.PlayFile("", "f1"); err != nil {
+		t.Fatal(err)
+	}
+	menu := waitForAIMenu(t, p)
+	list, err := p.Tracks()
+	if err != nil || selectedID(list.Tracks, "sub") == 0 {
+		t.Fatalf("fixture has no default native subtitle: %+v, %v", list, err)
+	}
+	if err := p.SelectTrack("subtitle", selectedID(list.Tracks, "sub"), menu.PlayID, menu.LoadID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetAISubtitles(true, "zh", menu.PlayID, menu.LoadID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "live AI subtitles", func() bool { return p.State().AISubtitles.Status == "live" })
+	if err := d.SetPlaybackQuality("480"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-reconnecting:
+	case <-time.After(10 * time.Second):
+		t.Fatal("AI did not reconnect on the new rendition")
+	}
+	checkOff := func() {
+		t.Helper()
+		list, err := p.Tracks()
+		if err != nil || !selectedTrack(list.Tracks, "sub").off || d.LocalSettings().SubtitleLanguage != "en" {
+			t.Fatalf("native subtitles returned or AI overwrote English: %+v, %v", list, err)
+		}
+	}
+	checkOff()
+	p.setExtracted(menu.PlayID, []extSub{{lang: "eng", data: "1\n00:00:00,000 --> 00:00:02,000\nLate\n"}})
+	checkOff()
+	release()
+	aiStopped(t, d)
+	checkOff()
+	if _, err := d.PlayFile("", "f1"); err != nil {
+		t.Fatal(err)
+	}
+	waitForTrackLoad(t, p)
+	if next, err := p.Tracks(); err != nil || selectedID(next.Tracks, "sub") == 0 {
+		t.Fatalf("internal off leaked into the next play: %+v, %v", next, err)
+	}
+}
+
 // Shutdown returns only after the server has released the session and the
 // overlay has been cleared, before the player can destroy its native core.
 func TestAISubtitlesShutdownStopsSession(t *testing.T) {
@@ -463,8 +586,8 @@ func TestAISubtitlesShutdownStopsSession(t *testing.T) {
 	if _, err := d.PlayFile("", "f1"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 20*time.Second, "the video to load", func() bool { return p.State().Duration > 20 })
-	if err := d.SetAISubtitles(true, "zh"); err != nil {
+	menu := waitForAIMenu(t, p)
+	if err := d.SetAISubtitles(true, "zh", menu.PlayID, menu.LoadID); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 10*time.Second, "audio to reach the relay", func() bool { return relay.find(0, "frame") >= 0 })
@@ -482,7 +605,7 @@ func TestAISubtitlesShutdownStopsSession(t *testing.T) {
 	}
 	// Shutdown is idempotent and must not allow a new native session.
 	d.ai.close()
-	if err := d.SetAISubtitles(true, "zh"); err == nil || p.State().AISubtitles.On {
+	if err := d.SetAISubtitles(true, "zh", menu.PlayID, menu.LoadID); err == nil || p.State().AISubtitles.On {
 		t.Errorf("subtitle start after shutdown: %v, %+v", err, p.State().AISubtitles)
 	}
 }
@@ -513,8 +636,8 @@ func TestAISubtitlesSlowSource(t *testing.T) {
 	if _, err := d.PlayFile("", "f1"); err != nil {
 		t.Fatalf("play: %v", err)
 	}
-	waitFor(t, 20*time.Second, "the video to load", func() bool { return p.State().Duration > 20 })
-	if err := d.SetAISubtitles(true, ""); err != nil {
+	menu := waitForAIMenu(t, p)
+	if err := d.SetAISubtitles(true, "", menu.PlayID, menu.LoadID); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 20*time.Second, "two seconds of audio", func() bool {
@@ -526,7 +649,7 @@ func TestAISubtitlesSlowSource(t *testing.T) {
 		}
 		return n >= 20
 	})
-	if err := d.SetAISubtitles(false, ""); err != nil {
+	if err := d.SetAISubtitles(false, "", menu.PlayID, menu.LoadID); err != nil {
 		t.Fatal(err)
 	}
 	aiStopped(t, d)
@@ -556,8 +679,8 @@ func TestAISubtitlesRapidChangesKeepReleaseChain(t *testing.T) {
 			if _, err := d.PlayFile("", "f1"); err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, 20*time.Second, "the video to load", func() bool { return p.State().Duration > 20 })
-			if err := d.SetAISubtitles(true, "zh"); err != nil {
+			menu := waitForAIMenu(t, p)
+			if err := d.SetAISubtitles(true, "zh", menu.PlayID, menu.LoadID); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, 10*time.Second, "the first session's audio", func() bool { return relay.find(0, "frame") >= 0 })
@@ -567,14 +690,14 @@ func TestAISubtitlesRapidChangesKeepReleaseChain(t *testing.T) {
 				return d.ai.last
 			}
 			first, before := last(), metadata.Load()
-			if err := d.SetAISubtitles(true, "en"); err != nil {
+			if err := d.SetAISubtitles(true, "en", menu.PlayID, menu.LoadID); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, 5*time.Second, "the second generation to wait for the first", func() bool {
 				return last() != first && relay.find(0, "stop") >= 0
 			})
 			second := last()
-			if err := d.SetAISubtitles(true, "ja"); err != nil {
+			if err := d.SetAISubtitles(true, "ja", menu.PlayID, menu.LoadID); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, 5*time.Second, "the third generation", func() bool { return last() != second })
@@ -596,7 +719,7 @@ func TestAISubtitlesRapidChangesKeepReleaseChain(t *testing.T) {
 				if start.start["target_language"] != "ja" || metadata.Load() != before+1 {
 					t.Errorf("resumed start=%v metadata=%d, want ja and one source resolution", start.start, metadata.Load()-before)
 				}
-				if err := d.SetAISubtitles(false, "ja"); err != nil {
+				if err := d.SetAISubtitles(false, "ja", menu.PlayID, menu.LoadID); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -605,7 +728,7 @@ func TestAISubtitlesRapidChangesKeepReleaseChain(t *testing.T) {
 					if finish == "shutdown" {
 						stopped <- d.ServiceShutdown()
 					} else {
-						stopped <- d.SetAISubtitles(false, "ja")
+						stopped <- d.SetAISubtitles(false, "ja", menu.PlayID, menu.LoadID)
 					}
 				}()
 				waitFor(t, 5*time.Second, "the pending run to be cancelled", func() bool {
@@ -722,7 +845,7 @@ func TestAISubtitlesCancelStartupRequests(t *testing.T) {
 				if _, err := d.PlayFile("", "f1"); err != nil {
 					t.Fatal(err)
 				}
-				waitFor(t, 20*time.Second, "the video to load", func() bool { return p.State().Duration > 20 })
+				menu := waitForAIMenu(t, p)
 				select {
 				case <-subsDone:
 				case <-time.After(5 * time.Second):
@@ -734,7 +857,7 @@ func TestAISubtitlesCancelStartupRequests(t *testing.T) {
 					t.Fatal(err)
 				}
 				stall.Store(true)
-				if err := d.SetAISubtitles(true, "zh"); err != nil {
+				if err := d.SetAISubtitles(true, "zh", menu.PlayID, menu.LoadID); err != nil {
 					t.Fatal(err)
 				}
 				select {
@@ -747,7 +870,7 @@ func TestAISubtitlesCancelStartupRequests(t *testing.T) {
 					if shutdown {
 						stopped <- d.ServiceShutdown()
 					} else {
-						stopped <- d.SetAISubtitles(false, "zh")
+						stopped <- d.SetAISubtitles(false, "zh", menu.PlayID, menu.LoadID)
 					}
 				}()
 				select {
@@ -844,11 +967,11 @@ func TestAISubtitlesMembershipBeforeSource(t *testing.T) {
 			}
 			// No native player: rejected startup must not even touch subtitle
 			// selection or audio discovery, let alone decode/upload anything.
-			p := &PlayerService{account: owner.key, fileID: "f1", state: PlayerState{Duration: 60}}
+			p := loadedAIPlayer(owner.key)
 			d.player = p
 			d.ai = newAISubs(d, p, client)
 			t.Cleanup(d.ai.close)
-			if err := d.SetAISubtitles(true, "zh"); err != nil {
+			if err := d.SetAISubtitles(true, "zh", 5, 1); err != nil {
 				t.Fatal(err)
 			}
 			aiStopped(t, d)
@@ -926,6 +1049,13 @@ func TestAISubtitlesQuotaCannotSupersedeCurrentRun(t *testing.T) {
 	}
 }
 
+func loadedAIPlayer(account string) *PlayerService {
+	return &PlayerService{
+		account: account, fileID: "f1", gen: 5, firstLoad: 1, loads: 1,
+		state: PlayerState{Duration: 60, Running: true, PlayID: 5},
+	}
+}
+
 func TestAISubtitlesNodeQuotaSurvivesRefusalAndOff(t *testing.T) {
 	relay := newFakeRelay(t)
 	relay.node = func(w http.ResponseWriter) bool {
@@ -936,7 +1066,7 @@ func TestAISubtitlesNodeQuotaSurvivesRefusalAndOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &PlayerService{account: "a", fileID: "f1", gen: 5, state: PlayerState{Duration: 60}}
+	p := loadedAIPlayer("a")
 	a := newAISubs(&DriveService{log: quiet()}, p, client)
 	a.on, a.gen = true, 9
 	p.state.AISubtitles.On = true
@@ -953,7 +1083,7 @@ func TestAISubtitlesNodeQuotaSurvivesRefusalAndOff(t *testing.T) {
 		t.Fatalf("node quota lost on refusal: got %+v want %+v", got, want)
 	}
 	a.fail(r)
-	if err := a.set(false, ""); err != nil {
+	if err := a.set(false, "", 5, 1); err != nil {
 		t.Fatal(err)
 	}
 	if state := p.state.AISubtitles; state.On || state.Quota != want {
@@ -962,10 +1092,8 @@ func TestAISubtitlesNodeQuotaSurvivesRefusalAndOff(t *testing.T) {
 }
 
 func TestAISubtitlesRepeatedEnableOrdersFailurePublication(t *testing.T) {
-	p := &PlayerService{
-		account: "a", fileID: "f1", gen: 5,
-		state: PlayerState{Duration: 60, AISubtitles: AISubtitleState{On: true, Language: "zh", Status: "live"}},
-	}
+	p := loadedAIPlayer("a")
+	p.state.AISubtitles = AISubtitleState{On: true, Language: "zh", Status: "live"}
 	a := &aiSubs{p: p, on: true, lang: "zh", gen: 9, looping: true, wake: make(chan struct{}, 1), log: quiet()}
 	r := &aiRun{a: a, account: "a", fileID: "f1", gen: 9, target: 5, ctx: context.Background(), err: fmt.Errorf("connection failed")}
 	// Hold the preference lock to stop a repeated enable inside its
@@ -975,7 +1103,7 @@ func TestAISubtitlesRepeatedEnableOrdersFailurePublication(t *testing.T) {
 	set, finished := make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(finished)
-		set <- a.set(true, "zh")
+		set <- a.set(true, "zh", 5, 1)
 	}()
 	defer func() {
 		if locked {
@@ -1094,10 +1222,8 @@ func TestAISubtitlesIgnoreStaleFailures(t *testing.T) {
 }
 
 func TestAISubtitlesRepeatedFailuresHaveDistinctRevisions(t *testing.T) {
-	p := &PlayerService{
-		account: "a", fileID: "f1", gen: 5,
-		state: PlayerState{Duration: 60, AISubtitles: AISubtitleState{On: true, Language: "zh"}},
-	}
+	p := loadedAIPlayer("a")
+	p.state.AISubtitles = AISubtitleState{On: true, Language: "zh"}
 	a := &aiSubs{
 		p: p, on: true, lang: "zh", gen: 9, looping: true,
 		wake: make(chan struct{}, 1), stop: make(chan struct{}), log: quiet(),
@@ -1117,7 +1243,7 @@ func TestAISubtitlesRepeatedFailuresHaveDistinctRevisions(t *testing.T) {
 			t.Fatalf("repeated refusal changed its text: %q / %q", message, state.Error)
 		}
 		message = state.Error
-		if err := a.set(true, "zh"); err != nil {
+		if err := a.set(true, "zh", 5, 1); err != nil {
 			t.Fatal(err)
 		}
 		if state := p.state.AISubtitles; !state.On || state.Error != "" || state.ErrorRevision != revision {
@@ -1133,13 +1259,13 @@ func TestAISubtitlesRepeatedFailuresHaveDistinctRevisions(t *testing.T) {
 		if state := p.state.AISubtitles; !state.On || state.Error != "" || state.ErrorRevision != revision {
 			t.Fatalf("stale or cancelled failure published a new error: %+v", state)
 		}
-		if err := a.set(false, "zh"); err != nil {
+		if err := a.set(false, "zh", 5, 1); err != nil {
 			t.Fatal(err)
 		}
 		if got := p.state.AISubtitles.ErrorRevision; got != revision {
 			t.Fatalf("turning off changed error revision: %d, want %d", got, revision)
 		}
-		if err := a.set(true, "zh"); err != nil {
+		if err := a.set(true, "zh", 5, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1204,19 +1330,22 @@ func TestAISubtitlesFollowQualityAudio(t *testing.T) {
 	if _, err := d.PlayFile("", "f1"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 20*time.Second, "the original to load", func() bool { return p.State().Duration > 20 })
-	tracks, err := p.Tracks()
+	waitFor(t, 20*time.Second, "the original to load", func() bool {
+		s := p.State()
+		return s.Duration > 20 && s.LoadID != 0
+	})
+	list, err := p.Tracks()
 	if err != nil {
 		t.Fatal(err)
 	}
-	japanese := matchTrack(tracks, "audio", trackRef{known: true, lang: "jpn"})
+	japanese := matchTrack(list.Tracks, "audio", trackRef{known: true, lang: "jpn"})
 	if japanese == 0 {
 		t.Fatal("the original has no Japanese track")
 	}
-	if err := p.SelectTrack("audio", japanese); err != nil {
+	if err := p.SelectTrack("audio", japanese, list.PlayID, list.LoadID); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.SetAISubtitles(true, "zh"); err != nil {
+	if err := d.SetAISubtitles(true, "zh", list.PlayID, list.LoadID); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 10*time.Second, "Japanese PCM at the relay", func() bool {
@@ -1273,11 +1402,14 @@ func TestAISubtitlesFollowQualityAudio(t *testing.T) {
 	if start.start["gcid"] != testGCID || start.start["media_id"] != "m1" {
 		t.Errorf("transcode session identity = %v, want first-track GCID and m1", start.start)
 	}
-	tracks, err = p.Tracks()
-	if err != nil || selectedTrack(tracks, "audio").lang != "eng" {
-		t.Errorf("the player did not settle on English: %v (%v)", tracks, err)
+	if err := d.SetAISubtitles(false, "zh", list.PlayID, list.LoadID); err != errNotPlaying || !p.State().AISubtitles.On {
+		t.Fatalf("previous rendition turned off live AI captions: %v", err)
 	}
-	if err := d.SetAISubtitles(false, "zh"); err != nil {
+	list, err = p.Tracks()
+	if err != nil || selectedTrack(list.Tracks, "audio").lang != "eng" {
+		t.Errorf("the player did not settle on English: %v (%v)", list, err)
+	}
+	if err := d.SetAISubtitles(false, "zh", list.PlayID, list.LoadID); err != nil {
 		t.Fatal(err)
 	}
 }

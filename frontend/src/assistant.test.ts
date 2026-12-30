@@ -731,11 +731,19 @@ describe("AI assistant · Per-turn authorization", () => {
     expect(assistant.consent).toBeNull();
     expect(assistant.conversation?.turns.at(-1)?.text).toBe("new-chat-done");
 
+    // A re-added account may encounter the same disk fingerprint after a storage refusal.
+    accounts.list.find(a => a.id === "a")!.aiConsent = false;
+    await say("same key without consent");
+    expect(assistant.consent?.extensions).toBe(true);
+    answerConsent(false, false);
+    await settle();
+    accounts.list.find(a => a.id === "a")!.aiConsent = true;
+
     // Revoking metadata consent in Settings invalidates remembered extension consent and prompts again.
     await setAIConsent("a", "metadata", false);
     chatScript = [() => reply("after-revoke-done")];
     await say("turn 6");
-    expect(consentSheets).toBe(4);
+    expect(consentSheets).toBe(5);
     answerConsent(false, false);
     await settle();
   });

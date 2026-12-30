@@ -17,7 +17,8 @@ export interface SavedSearch {
 
 const MAX_ITEMS = 100;
 const categories: Record<SavedSearchCategory, true> = { all: true, video: true, audio: true, image: true, document: true, other: true };
-const key = (account: string) => `pkp.savedSearches.${account}`;
+const prefix = "pkp.savedSearches.";
+const key = (account: string) => prefix + account;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const text = (value: unknown, max: number): value is string => typeof value === "string" && value.length <= max;
 
@@ -102,6 +103,18 @@ export function removeSavedSearch(account: string, id: string): void {
   const items = readAccount(account);
   if (!items.some((entry) => entry.id === id)) throw new Error(t("未找到该已保存搜索，请重新打开列表"));
   writeAccount(account, items.filter((entry) => entry.id !== id));
+}
+
+// The main page can start locked, before its first Accounts() result.
+export function pruneSavedSearches(remaining: ReadonlySet<string>) {
+  loadSavedSearches("");
+  let failure: unknown;
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const name = localStorage.key(i);
+    if (!name?.startsWith(prefix) || remaining.has(name.slice(prefix.length))) continue;
+    try { localStorage.removeItem(name); } catch (err) { failure = err; }
+  }
+  if (failure) throw failure;
 }
 
 /** Called only after the backend confirms account removal. Storage failure must be reported. */

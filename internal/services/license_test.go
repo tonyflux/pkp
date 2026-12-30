@@ -43,6 +43,9 @@ type licenseFixture struct {
 	devices     map[string]bool
 	trashCalls  int
 	failUpload  bool
+	contentLink string
+	requests    map[string]int
+	vault       memoryVault
 }
 
 func newLicenseFixture(t *testing.T) (*licenseFixture, *httptest.Server) {
@@ -63,6 +66,7 @@ func newLicenseFixture(t *testing.T) (*licenseFixture, *httptest.Server) {
 		data:       map[string][]byte{},
 		maxDevices: 2,
 		devices:    map[string]bool{},
+		requests:   map[string]int{},
 	}
 	api.Config.Handler = http.HandlerFunc(lf.serveDrive)
 	licSrv := httptest.NewServer(http.HandlerFunc(lf.serveLicense))
@@ -87,6 +91,9 @@ func (f *licenseFixture) userForAuth(r *http.Request) string {
 }
 
 func (f *licenseFixture) serveDrive(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.requests[r.Method+" "+r.URL.Path]++
+	f.mu.Unlock()
 	if strings.HasPrefix(r.URL.Path, "/cloud-content/") {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -133,8 +140,9 @@ func (f *licenseFixture) serveDrive(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		parent := q.Get("parent_id")
 		page := drive.FileList{Files: []drive.File{}}
+		id := shortcutLookupID(r)
 		for _, file := range f.files[user] {
-			if file.ParentID == parent && !file.Trashed {
+			if (file.ParentID == parent || id == file.ID) && !file.Trashed {
 				page.Files = append(page.Files, file)
 			}
 		}
@@ -175,12 +183,15 @@ func (f *licenseFixture) serveDrive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		if strings.HasPrefix(id, "temp-") && r.URL.Query().Get("usage") == "" {
+		if strings.HasPrefix(id, "temp-") && f.data[id] != nil {
 			file.Phase = drive.PhaseComplete
 			f.files[user][id] = file
 		}
 		if r.URL.Query().Get("usage") == string(drive.UsageFetch) {
 			file.WebContentLink = f.api.URL + "/cloud-content/" + id
+			if f.contentLink != "" {
+				file.WebContentLink = f.contentLink
+			}
 		}
 		writeLicenseJSON(w, file)
 		return
@@ -191,6 +202,13 @@ func (f *licenseFixture) serveDrive(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.writes = append(f.writes, "rename:"+id)
+		for _, other := range f.files[user] {
+			if other.ParentID == file.ParentID && other.Name == body.Name && other.ID != id {
+				w.WriteHeader(http.StatusBadRequest)
+				writeLicenseJSON(w, map[string]string{"error": "file_duplicated_name"})
+				return
+			}
+		}
 		file.Name = body.Name
 		f.files[user][id] = file
 		writeLicenseJSON(w, file)
@@ -210,6 +228,10 @@ func (f *licenseFixture) signDoc(userID, roamToken string, issuedAt, expiresAt t
 		ExpiresAt:    expiresAt.UTC().Format(time.RFC3339),
 		RoamToken:    roamToken,
 	}
+	return f.signLicense(doc)
+}
+
+func (f *licenseFixture) signLicense(doc LicenseDocument) LicenseDocument {
 	payload, err := canonicalLicensePayload(doc)
 	if err != nil {
 		panic(err)
@@ -218,7 +240,7 @@ func (f *licenseFixture) signDoc(userID, roamToken string, issuedAt, expiresAt t
 	return doc
 }
 
-func (f *licenseFixture) seedCloudLicense(userID string, doc LicenseDocument) {
+func (f *licenseFixture) seedCloudLicense(userID string, doc LicenseDocument) string {
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		panic(err)
@@ -230,8 +252,11 @@ func (f *licenseFixture) seedCloudLicense(userID string, doc LicenseDocument) {
 		}
 	}
 	f.files[userID]["folder"] = drive.File{ID: "folder", Name: ".pkp", Kind: drive.KindFolder, UserID: userID}
-	f.files[userID]["lic-file"] = drive.File{ID: "lic-file", ParentID: "folder", Name: "license.json", Kind: drive.KindFile, UserID: userID, Phase: drive.PhaseComplete}
-	f.data["lic-file"] = raw
+	// The content endpoint addresses bytes by file ID, not by signed-in user.
+	id := "lic-" + userID
+	f.files[userID][id] = drive.File{ID: id, ParentID: "folder", Name: "license.json", Kind: drive.KindFile, UserID: userID, Phase: drive.PhaseComplete}
+	f.data[id] = raw
+	return id
 }
 
 func (f *licenseFixture) serveLicense(w http.ResponseWriter, r *http.Request) {
@@ -299,7 +324,7 @@ func (f *licenseFixture) serveLicense(w http.ResponseWriter, r *http.Request) {
 		}
 		f.devices[req.DeviceID] = true
 		writeLicenseJSON(w, licenseVerifyResponse{
-			Valid:       true,
+			Valid:       new(true),
 			Tier:        "pro",
 			Features:    []string{"custom", "sync"},
 			ExpiresAt:   f.now.Add(24 * time.Hour).UTC().Format(time.RFC3339),
@@ -328,9 +353,16 @@ func startLicenseService(t *testing.T, f *licenseFixture, licURL string, pub ed2
 	if err := svc.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil && !errors.Is(err, drive.ErrNoCredentials) {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = svc.ServiceShutdown() })
+	t.Cleanup(func() {
+		if !svc.shuttingDown() {
+			_ = svc.ServiceShutdown()
+		}
+	})
 	a := signIn(t, svc, SignInRequest{Login: "a@example.com", Password: "pw-a"}).Account.ID
 	b := signIn(t, svc, SignInRequest{Login: "b@example.com", Password: "pw-b"}).Account.ID
+	for _, s := range svc.sessions() {
+		s.pkpWG.Wait()
+	}
 	return svc, a, b
 }
 
@@ -344,6 +376,8 @@ func TestLicenseAvailability(t *testing.T) {
 		{server.URL, nil, false},
 		{server.URL, f.pub[:1], false},
 		{"", f.pub, false},
+		{"http://insecure.example.test", f.pub, false},
+		{"https://api.example.test?secret=private", f.pub, false},
 		{server.URL, f.pub, true},
 	} {
 		d := NewDriveService(DriveOptions{ConfigDir: t.TempDir(), LicenseAPIURL: tc.url, LicensePublicKey: tc.key}, nil)
@@ -459,6 +493,88 @@ func TestLicenseRateLimitAndPartialCloudSyncRecovery(t *testing.T) {
 	recovered, err := svc.CheckLicense(context.Background(), a)
 	if err != nil || !recovered.Active || recovered.Source != "local" || recovered.CloudError == "" {
 		t.Fatalf("stale cloud fallback = %+v, %v", recovered, err)
+	}
+}
+
+func TestLicenseActivationUploadCancellation(t *testing.T) {
+	f, srv := newLicenseFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.files["user-a"]["folder"] = drive.File{ID: "folder", Name: ".pkp", Kind: drive.KindFolder}
+	f.api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/drive/v1/files" && ctx.Err() == nil {
+			f.serveDrive(httptest.NewRecorder(), r)
+			cancel()
+			<-r.Context().Done()
+			return
+		}
+		f.serveDrive(w, r)
+	})
+	d, key, _ := startLicenseService(t, f, srv.URL, f.pub)
+	st, err := d.ActivateLicense(ctx, key, "PKP-VALID-CODE-1234", true)
+	if err != nil || !st.Active || st.CloudSaved || st.Source != "local" || st.CloudError != licenseError(context.Canceled).Error() {
+		t.Fatalf("canceled upload lost local activation: %+v, %v", st, err)
+	}
+	st, err = d.SyncLicenseToCloud(t.Context(), key)
+	if err != nil || !st.Active || !st.CloudSaved || st.CloudError != "" {
+		t.Fatalf("could not publish saved activation without another code: %+v, %v", st, err)
+	}
+
+	// The same cancellation must not hide a concurrent account change.
+	s := d.byKey(key)
+	op := cloudOp{d: d, s: s, client: s.client, user: "user-a", generation: s.cloudGeneration + 1}
+	if got, err := op.syncLicense(ctx, LicenseDocument{}, st); got.Active || !errors.Is(err, errLicenseIdentity) {
+		t.Fatalf("cancellation hid a stale session: %+v, %v", got, err)
+	}
+}
+
+func TestLicensePublicErrorsHideTransportDetails(t *testing.T) {
+	f, srv := newLicenseFixture(t)
+	d, key, _ := startLicenseService(t, f, srv.URL, f.pub)
+	// An invalid path escape makes net/http include the full URL in its error.
+	f.mu.Lock()
+	f.contentLink = f.api.URL + "/%zz?signature=secret"
+	f.mu.Unlock()
+	st, err := d.ActivateLicense(t.Context(), key, "PKP-VALID-CODE-1234", true)
+	if err != nil || !st.Active || st.CloudSaved || st.CloudError != errLicenseUnconfirmed.Error() {
+		t.Fatalf("activation read-back = %+v, %v", st, err)
+	}
+	st, err = d.SyncLicenseToCloud(t.Context(), key)
+	if err != nil || !st.Active || st.CloudSaved || st.Source != "local" || st.CloudError != errLicenseUnconfirmed.Error() {
+		t.Fatalf("manual sync = %+v, %v", st, err)
+	}
+	f.mu.Lock()
+	f.seedCloudLicense("user-a", f.signDoc("user-a", "new", f.now, f.now.Add(time.Hour), nil))
+	f.mu.Unlock()
+	if st, err = d.CheckLicense(t.Context(), key); err != nil || !st.Active || st.CloudError != errLicenseUnconfirmed.Error() {
+		t.Fatalf("local fallback = %+v, %v", st, err)
+	}
+	d.removeLocalLicense(key)
+	if st, err = d.CheckLicense(t.Context(), key); st.Active || err != errLicenseUnconfirmed {
+		t.Fatalf("cloud-only check = %+v, %v", st, err)
+	}
+	d.licenseAPI = srv.URL + "/%zz?signature=secret"
+	if st, err = d.ActivateLicense(t.Context(), key, "unused", false); st.Active || err != errLicenseUnconfirmed {
+		t.Fatalf("activation request = %+v, %v", st, err)
+	}
+}
+
+func TestLicenseErrorPreservesSafeCategories(t *testing.T) {
+	secret := errors.New("OSS: signed URL, sts=secret")
+	for _, tc := range []struct{ cause, want error }{
+		{errLicenseUnconfirmed, errLicenseUnconfirmed},
+		{licenseDenial("license_revoked"), errLicenseRevoked},
+		{&drive.APIError{Status: 429, Description: "secret"}, errLicenseRateLimited},
+		{&drive.APIError{Status: 401, Description: "secret"}, errLicenseIdentity},
+		{drive.ErrPasswordRequired, drive.ErrPasswordRequired},
+		{drive.ErrNoCredentials, drive.ErrNoCredentials},
+		{context.Canceled, context.Canceled},
+		{context.DeadlineExceeded, context.DeadlineExceeded},
+	} {
+		err := licenseError(errors.Join(tc.cause, secret))
+		if !errors.Is(err, tc.want) || errors.Is(err, secret) || strings.Contains(err.Error(), "secret") || sessionEnded(err) != sessionEnded(tc.cause) {
+			t.Errorf("unsafe error or lost category: %v (want %v)", err, tc.want)
+		}
 	}
 }
 

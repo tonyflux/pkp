@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tonyflux/pkp/internal/update"
 )
@@ -149,6 +150,66 @@ func TestUpdatePreferencesManualCheckAndTamperedInstaller(t *testing.T) {
 	}
 }
 
+func TestUpdateSnoozeDefersCheckAndPreservesVerifiedInstaller(t *testing.T) {
+	u := isolatedUpdater(t)
+	if err := u.check(false); err != nil {
+		t.Fatal(err)
+	}
+	u.wg.Wait()
+	if !u.State().Notice {
+		t.Fatal("no automatic offer for compatible release")
+	}
+	if err := u.RemindLater(); err != nil {
+		t.Fatal(err)
+	}
+	at, err := time.Parse(time.RFC3339, u.drive.LocalSettings().UpdateRemindAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The user responded ten minutes after the check. Don't update LastChecked
+	// at the old deadline and miss the reminder by an entire day.
+	u.state.LastChecked = at.Add(-24*time.Hour - 10*time.Minute).Format(time.RFC3339)
+	if delay := u.automaticDelay(at.Add(-10 * time.Minute)); delay != 10*time.Minute || u.State().Notice {
+		t.Fatalf("early reminder: delay %v, state %+v", delay, u.State())
+	}
+	if delay := u.automaticDelay(at); delay != 0 {
+		t.Fatalf("check not due at reminder time: %v", delay)
+	}
+	if err := u.Check(); err != nil {
+		t.Fatal(err)
+	}
+	u.wg.Wait()
+	if u.State().Notice || u.State().Info == nil {
+		t.Fatal("manual check should show results only on the updates page")
+	}
+	if err := u.Download(); err != nil {
+		t.Fatal(err)
+	}
+	u.wg.Wait()
+	path := u.path
+	if err := u.RemindLater(); err != nil {
+		t.Fatal(err)
+	}
+	later, err := time.Parse(time.RFC3339, u.drive.LocalSettings().UpdateRemindAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.automaticDelay(later.Add(-time.Second))
+	if u.State().Notice {
+		t.Fatal("verified package reminded early")
+	}
+	if delay := u.automaticDelay(later); delay == 0 || !u.State().Notice || u.State().Phase != "ready" || path == "" || u.path != path {
+		t.Fatalf("expected reminder without discarding the package: %+v", u.State())
+	}
+	if err := u.Ignore(); err != nil {
+		t.Fatal(err)
+	}
+	u.automaticDelay(later.Add(24 * time.Hour))
+	if u.State().Notice {
+		t.Fatal("ignored package prompted again")
+	}
+}
+
 func TestUpdateReportsMissingUserInstaller(t *testing.T) {
 	u := isolatedUpdater(t)
 	u.platform = "windows-user-x64-arm64"
@@ -200,19 +261,19 @@ func TestUpdateCancellationAndShutdownStopInFlightRequests(t *testing.T) {
 func TestQuitCancellationCannotInstallOnLaterQuit(t *testing.T) {
 	m := &MenuBarService{}
 	started, cancelled := false, false
-	m.updateQuit = &updateQuit{start: func() error { started = true; return nil }, cancel: func() { cancelled = true }}
-	m.cancelUpdateInstall()
+	m.pendingQuit = &quitIntent{install: func() error { started = true; return nil }, cancel: func() { cancelled = true }}
+	m.cancelQuit(quitDeclined)
 	if !m.approveQuit() || started || !cancelled {
 		t.Fatal("cancelled update leaked into a later quit")
 	}
 }
 
 func TestInstallerLaunchFailureKeepsApplicationRunning(t *testing.T) {
-	m := &MenuBarService{updateQuit: &updateQuit{start: func() error { return errors.New("UAC cancelled") }, cancel: func() {}}}
+	m := &MenuBarService{pendingQuit: &quitIntent{install: func() error { return errors.New("UAC cancelled") }, cancel: func() {}}}
 	if m.approveQuit() || m.quitting.Load() {
 		t.Fatal("installer launch failure forced quit")
 	}
-	if m.updateQuit != nil {
+	if m.pendingQuit != nil {
 		t.Fatal("failed handoff retained")
 	}
 }

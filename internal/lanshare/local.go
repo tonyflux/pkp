@@ -82,21 +82,21 @@ func (m *Manager) localID(space, key, relative string) string {
 	return hex.EncodeToString(mac.Sum(nil)[:20])
 }
 
-func validateLocalHandle(f *os.File, identity syncfs.Identity) error {
+func validateLocalHandle(f *os.File, identity syncfs.Identity, directory bool) error {
 	// Windows opens remain case-insensitive with per-directory case-sensitive roots.
 	if runtime.GOOS == "windows" {
 		identity.CaseSensitive = false
 	}
 	// The live handle path also catches aliases and directories renamed after opening.
 	path, err := handlePath(f)
-	if err != nil || syncfs.IsStagePath(path, identity) {
+	if err != nil || syncfs.IsPrivatePath(path, identity, directory) {
 		return errUnavailable
 	}
 	return nil
 }
 
 func openRoot(s spaceRecord) (*os.File, error) {
-	if syncfs.IsStagePath(s.Identity.Path, s.Identity) {
+	if syncfs.IsPrivatePath(s.Identity.Path, s.Identity, true) {
 		return nil, errUnavailable
 	}
 	if err := syncfs.Validate(s.Identity); err != nil {
@@ -107,7 +107,7 @@ func openRoot(s spaceRecord) (*os.File, error) {
 		return nil, errUnavailable
 	}
 	key, _, volume, err := handleIdentity(f)
-	if err != nil || key != s.HandleKey || volume != s.Volume || validateLocalHandle(f, s.Identity) != nil {
+	if err != nil || key != s.HandleKey || volume != s.Volume || validateLocalHandle(f, s.Identity, true) != nil {
 		f.Close()
 		return nil, errUnavailable
 	}
@@ -173,7 +173,7 @@ func (m *Manager) localOpen(s spaceRecord, id string, directory bool) (*os.File,
 		}
 		rel, expected = ref.Relative, ref.Key
 	}
-	if syncfs.IsStagePath(rel, s.Identity) {
+	if syncfs.IsPrivatePath(rel, s.Identity, directory) {
 		return nil, Entry{}, errUnavailable
 	}
 	f, err := openRelative(root, rel, directory)
@@ -182,7 +182,7 @@ func (m *Manager) localOpen(s spaceRecord, id string, directory bool) (*os.File,
 	}
 	key, version, volume, err := handleIdentity(f)
 	info, statErr := f.Stat()
-	if err != nil || statErr != nil || key != expected || volume != s.Volume || (!info.IsDir() && !info.Mode().IsRegular()) || validateLocalHandle(f, s.Identity) != nil {
+	if err != nil || statErr != nil || key != expected || volume != s.Volume || (!info.IsDir() && !info.Mode().IsRegular()) || validateLocalHandle(f, s.Identity, info.IsDir()) != nil {
 		f.Close()
 		return nil, Entry{}, errUnavailable
 	}
@@ -278,7 +278,7 @@ func (m *Manager) list(ctx context.Context, sid, parent string) ([]Entry, error)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if syncfs.IsStagePath(name, s.Identity) {
+			if syncfs.IsPrivatePath(name, s.Identity, false) {
 				continue
 			}
 			f, e := openRelative(dir, name, false)
@@ -287,7 +287,7 @@ func (m *Manager) list(ctx context.Context, sid, parent string) ([]Entry, error)
 			} // Links and unreadable special entries are deliberately not exposed.
 			info, e := f.Stat()
 			key, version, volume, identityErr := handleIdentity(f)
-			pathErr := validateLocalHandle(f, s.Identity)
+			pathErr := validateLocalHandle(f, s.Identity, e == nil && info.IsDir())
 			f.Close()
 			if e != nil || identityErr != nil || pathErr != nil || volume != s.Volume || (!info.IsDir() && !info.Mode().IsRegular()) {
 				continue

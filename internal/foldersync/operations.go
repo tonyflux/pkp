@@ -76,6 +76,10 @@ func (m *Manager) journal(ctx context.Context, r *runtimePair, o *operation, sta
 		if _, _, err := m.roots(ctx, r.record.Pair.Config, r.record.Identity, r.record.Owner, new(r.record.Root)); err != nil {
 			return err
 		}
+		// Staging or waiting for a transfer slot can outlive the original scan.
+		if err := r.record.checkOperation(o); err != nil {
+			return err
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -153,6 +157,7 @@ func cloudProof(a, b *Node) bool {
 	// content hashes plus stable identity/location prove the tracked version.
 	return a.ID == b.ID && a.ParentID == b.ParentID && a.Name == b.Name
 }
+
 func (m *Manager) preflight(ctx context.Context, r *runtimePair, b Backend, o *operation) error {
 	if o.ConfigVersion != configProof(r.record.Pair.Config) {
 		return ErrRepair
@@ -228,8 +233,9 @@ func (m *Manager) available(ctx context.Context, r *runtimePair, b Backend, pare
 	if err != nil {
 		return err
 	}
+	reserved := parent == "" && credentialName(name, r.record.Identity)
 	for _, n := range children {
-		if n.Name == name && n.ID != except {
+		if n.ID != except && (n.Name == name || reserved && n.Directory && credentialName(n.Name, r.record.Identity)) {
 			return ErrChanged
 		}
 	}
@@ -253,6 +259,15 @@ func (m *Manager) runOperation(ctx context.Context, r *runtimePair, b Backend, o
 	err := m.dispatchLocked(ctx, r)
 	m.mu.Unlock()
 	if err != nil {
+		return err
+	}
+	if err = r.record.checkOperation(o); err != nil {
+		if !o.started() && privateError(err) {
+			return ErrChanged
+		}
+		return err
+	}
+	if err = checkOccupant(ctx, r, b, o); err != nil {
 		return err
 	}
 	if o.needsReceipt() {
@@ -1183,6 +1198,12 @@ func (m *Manager) KeepBoth(ctx context.Context, pairID, issueID string) error {
 		return err
 	}
 	o := &operation{ID: issue.ID, Action: "keep-both", Path: issue.Path, From: issue.KeepName, Local: issue.Local, Cloud: issue.Cloud, Stage: "planned", ConfigVersion: configProof(r.record.Pair.Config)}
+	if err = r.record.checkOperation(o); err != nil {
+		return err
+	}
+	if err = checkOccupant(ctx, r, b, o); err != nil {
+		return err
+	}
 	if err = m.preflight(ctx, r, b, o); err != nil {
 		return err
 	}

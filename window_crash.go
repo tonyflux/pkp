@@ -53,22 +53,53 @@ func watchWindowEvents(w application.Window, platform string, note func(string))
 
 // Wails tags desktop asset requests with the originating window. Observing the
 // document here precedes its scripts even when a dead renderer cannot run pagehide.
-func pageAssets(next http.Handler, loading func(string) uint) http.Handler {
+type mainDocument interface {
+	PageLoading(navigation string) uint
+	DocumentServed(page uint, status int, marked bool)
+	StartupProbe(signal string) bool
+}
+
+func pageAssets(next http.Handler, keeper func() mainDocument, loading func(string, uint)) http.Handler {
 	var playerPage atomic.Uint64
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && (r.URL.Path == "/" || r.URL.Path == "/index.html") {
-			if dest := r.Header.Get("Sec-Fetch-Dest"); dest == "" || dest == "document" {
-				if name := r.Header.Get("X-Wails-Window-Name"); name != "" {
-					w.Header().Set("Cache-Control", "no-store")
-					page := loading(name)
-					if name == "player" {
-						page = uint(playerPage.Add(1))
-					}
-					if page != 0 {
-						servePlaybackDocument(w, r, next, page)
-						return
-					}
+		// Only the desktop transport supplies a trusted source window.
+		name := r.Header.Get("X-Wails-Window-Name")
+		if r.URL.Path == "/pkp/startup" {
+			if application.System.IsServer() || name != "main" || r.Method != http.MethodPost {
+				http.NotFound(w, r)
+				return
+			}
+			if keeper().StartupProbe(r.Header.Get("X-PKP-Startup")) {
+				w.WriteHeader(http.StatusNoContent)
+			} else {
+				w.WriteHeader(http.StatusAccepted)
+			}
+			return
+		}
+		dest := r.Header.Get("Sec-Fetch-Dest")
+		if name != "" && r.Method == http.MethodGet && (r.URL.Path == "/" || r.URL.Path == "/index.html") && (dest == "" || dest == "document") && !application.System.IsServer() {
+			if r.Context().Err() != nil {
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			var page uint
+			switch name {
+			case "main":
+				page = keeper().PageLoading(r.URL.Query().Get("pkp-retry"))
+				if page == 0 {
+					w.WriteHeader(http.StatusConflict)
+					return
 				}
+			case "player":
+				page = uint(playerPage.Add(1))
+			}
+			loading(name, page)
+			if page != 0 {
+				status, marked := servePlaybackDocument(w, r, next, page)
+				if name == "main" && r.Context().Err() == nil {
+					keeper().DocumentServed(page, status, marked)
+				}
+				return
 			}
 		}
 		next.ServeHTTP(w, r)
@@ -86,7 +117,7 @@ type playbackDocument struct {
 func (d *playbackDocument) WriteHeader(status int)      { d.status = status }
 func (d *playbackDocument) Write(b []byte) (int, error) { return d.body.Write(b) }
 
-func servePlaybackDocument(w http.ResponseWriter, r *http.Request, next http.Handler, page uint) {
+func servePlaybackDocument(w http.ResponseWriter, r *http.Request, next http.Handler, page uint) (int, bool) {
 	for _, key := range []string{"Accept-Encoding", "Range", "If-None-Match", "If-Modified-Since"} {
 		r.Header.Del(key)
 	}
@@ -100,7 +131,9 @@ func servePlaybackDocument(w http.ResponseWriter, r *http.Request, next http.Han
 	// the buffered document and deliver it in one call.
 	body := d.body.Bytes()
 	const prefix = `data-pkp-page="`
-	if i := bytes.Index(body, []byte(prefix+`0"`)); i >= 0 {
+	i := bytes.Index(body, []byte(prefix+`0"`))
+	found := i >= 0
+	if found {
 		i += len(prefix)
 		var digits [20]byte
 		body = slices.Replace(body, i, i+1, strconv.AppendUint(digits[:0], uint64(page), 10)...)
@@ -108,6 +141,21 @@ func servePlaybackDocument(w http.ResponseWriter, r *http.Request, next http.Han
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(d.status)
 	_, _ = w.Write(body)
+	return d.status, found
+}
+
+// Wails beta.28 emits both forms of exhaustion (renderer and controller)
+// without an owner. Never infer main-window failure from a global log alone.
+func checkWindowRecovery(frame interface{ CheckWebView(bool, bool) }, message string) {
+	if !strings.HasPrefix(message, "webview2: ") {
+		return
+	}
+	exhausted := strings.Contains(message, "consecutive recovery attempts have not restored the webview; giving up") ||
+		message == "webview2: no navigation available for renderer recovery"
+	if exhausted || strings.HasPrefix(message, "webview2: process failed") || strings.HasPrefix(message, "webview2: controller rebuild failed;") {
+		rebuilding := strings.HasPrefix(message, "webview2: process failed (kind=0)") || strings.HasPrefix(message, "webview2: controller rebuild failed;")
+		frame.CheckWebView(rebuilding, exhausted)
+	}
 }
 
 func recordWindowError(recorder *crashlog.Recorder, err error) {

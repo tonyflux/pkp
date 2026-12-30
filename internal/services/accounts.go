@@ -12,7 +12,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -81,6 +80,11 @@ type Account struct {
 	// NeedsPassword marks an account whose session ended: it stays listed,
 	// its uploads wait, and it needs sign-in again before anything of it works.
 	NeedsPassword bool `json:"needsPassword"`
+	// Only the public identity and its state cross the webview boundary.
+	PKPID        string `json:"pkpId,omitempty"`
+	PKPState     string `json:"pkpState,omitempty"`
+	Roaming      bool   `json:"roaming,omitempty"`
+	RoamingEpoch string `json:"roamingEpoch,omitempty"`
 	// UsedAt is when the account was last on screen, RFC 3339.
 	UsedAt string `json:"usedAt"`
 	// AIConsent is the account's Before Sending to AI choice for L1 metadata
@@ -110,15 +114,27 @@ type accountRecord struct {
 	Avatar   string `json:"avatar,omitempty"`
 	// Remember is Remember Account Password for this account: its password is in the
 	// system keychain. AutoSignIn is Auto Sign-In, which needs Remember.
-	Remember   bool   `json:"remember,omitempty"`
-	AutoSignIn bool   `json:"autoSignIn,omitempty"`
-	AddedAt    string `json:"addedAt"`
-	UsedAt     string `json:"usedAt"`
+	Remember   bool `json:"remember,omitempty"`
+	AutoSignIn bool `json:"autoSignIn,omitempty"`
+	// Old records with Remember=false may still have a password after a failed deletion.
+	PasswordCleared bool   `json:"passwordCleared,omitempty"`
+	AddedAt         string `json:"addedAt"`
+	UsedAt          string `json:"usedAt"`
 	// AIConsent is Before Sending to AI · Always Allow for this account's L1 metadata:
 	// the assistant sends without asking each task. AIContentConsent is the
 	// same for L2 content. Each account decides for its own files.
 	AIConsent        bool `json:"aiConsent,omitempty"`
 	AIContentConsent bool `json:"aiContentConsent,omitempty"`
+	// Empty asks once, "off" declines, otherwise the public key pinned on consent.
+	PersonalLogin string `json:"personalLogin,omitempty"`
+	// A legacy boolean or a different receiver cannot authorize this issuer.
+	IdentityIssuer string `json:"identityIssuer,omitempty"`
+	// Older sign-ins approved only manual backups. Edits are immutable once published.
+	Roaming bool `json:"roaming,omitempty"`
+	// Local consent generation, stable across restarts but not opt-out. Empty for legacy grants.
+	RoamingEpoch string                  `json:"roamingEpoch,omitempty"`
+	RoamingEdits map[string]roamingValue `json:"roamingEdits,omitempty"`
+	RoamingSeen  map[string]int64        `json:"roamingSeen,omitempty"`
 }
 
 type accountsFile struct {
@@ -162,12 +178,29 @@ type accountSession struct {
 	uploads *upload.Queue
 	// downloads is the account's Download to Computer queue; while the session needs
 	// a password, a closed one that only lists the records.
-	downloads *download.Queue
-	plays     func() *playLog
-	// licenseMu serializes explicit .pkp/license.json cloud operations for this session.
-	licenseMu sync.Mutex
-	// licenseGeneration also fences re-logins that reuse the client.
-	licenseGeneration uint64
+	downloads      *download.Queue
+	plays          func() *playLog
+	pkp            pkpSession
+	pkpState       string
+	pkpCancel      context.CancelFunc
+	licenseCancel  context.CancelFunc // license-only recovery, independent of login consent
+	licensePending bool               // a shared startup check has not finished yet
+	pkpSync        chan struct{}
+	pkpWG          sync.WaitGroup
+	pkpRun         sync.Mutex // serialize identity loops across re-authentication
+	pkpVault       sync.Mutex // fence a final cache write against opt-out
+	// Only uploads share the stage journal. A slow license verification must
+	// not block other services. When both are needed, take licenseMu first.
+	licenseMu           sync.Mutex
+	licenseDenials      map[string]licenseDenial // guarded by licenseMu
+	licenseDenialsDirty bool
+	cloudMu             sync.Mutex
+	// cloudGeneration also fences re-logins that reuse the client.
+	cloudGeneration uint64
+	personal        personalSession
+	personalCancel  context.CancelFunc
+	personalDone    chan struct{}
+	roamingRead     *roamingReadCache
 }
 
 func (s *accountSession) record() accountRecord {
@@ -251,6 +284,11 @@ func (s *accountSession) liveDownloads() (*download.Queue, error) {
 func (s *accountSession) playLog() *playLog {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.playLogLocked()
+}
+
+// Hold mu through the first read so removal cannot delete the file mid-open.
+func (s *accountSession) playLogLocked() *playLog {
 	if s.plays == nil {
 		return nil
 	}
@@ -280,6 +318,8 @@ func (s *accountSession) view(current bool) Account {
 		Avatar:           s.rec.Avatar,
 		Current:          current,
 		NeedsPassword:    s.needsPassword,
+		PKPID:            s.pkp.ID,
+		PKPState:         s.pkpState,
 		UsedAt:           s.rec.UsedAt,
 		AIConsent:        s.rec.AIConsent,
 		AIContentConsent: s.rec.AIContentConsent,
@@ -295,7 +335,13 @@ func (d *DriveService) Accounts() []Account {
 	d.mu.RUnlock()
 	out := make([]Account, 0, len(list))
 	for _, s := range list {
-		out = append(out, s.view(s == current))
+		account := s.view(s == current)
+		rec := s.record()
+		account.Roaming = rec.Roaming && !account.NeedsPassword && d.loginChoice(rec) == "on"
+		if account.Roaming {
+			account.RoamingEpoch = rec.RoamingEpoch
+		}
+		out = append(out, account)
 	}
 	return out
 }
@@ -319,8 +365,8 @@ func (d *DriveService) SwitchAccount(id string) (DriveStatus, error) {
 }
 
 func (d *DriveService) selectAccountLocked(s *accountSession) {
-	if d.current != s && d.shortcutCancel != nil {
-		d.shortcutCancel(context.Canceled)
+	if d.current != s {
+		d.stopWorkspaceOperationsLocked(context.Canceled)
 	}
 	d.current = s
 }
@@ -370,8 +416,8 @@ func (d *DriveService) RenameAccount(id, label string) (Account, error) {
 // drive, its files and its shares are untouched. Finished downloads stay.
 // When it was on screen, the most recently used account that is still
 // signed in takes its place, or failing that any other; with none left
-// there is no account on screen. If its session cannot be cleared, nothing
-// is removed.
+// there is no account on screen. Keep a retryable record until local cleanup
+// and the account-list write have both succeeded.
 func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	s := d.byKey(id)
 	if s == nil {
@@ -385,6 +431,13 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	if d.byKey(id) != s {
 		return d.Status(), errNoSuchAccount
 	}
+	settings := d.LocalSettings()
+	if settings.settingsUnreadable {
+		return d.Status(), errSettingsRead
+	}
+	if err := settings.roamingJournalError(); err != nil {
+		return d.Status(), err
+	}
 	s.ensureQueues()
 	// Resolve accepted sync writes while this account's queues and credentials
 	// are still available. Removing a relation never deletes completed files.
@@ -395,20 +448,43 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	if err := manager.RemoveAccount(context.Background(), id); err != nil {
 		return d.Status(), err
 	}
+	if err := d.clearAccount(s); err != nil {
+		manager.AccountAvailable(id)
+		d.emitAccounts()
+		return d.Status(), i18n.Errorf("无法清除该账号的登录信息，账号已保留：%w", err)
+	}
+	d.emitAccounts()
+	return d.Status(), nil
+}
+
+func (d *DriveService) clearAccount(s *accountSession) error {
 	s.mu.RLock()
 	tokens, rec := s.tokens, s.rec
 	s.mu.RUnlock()
+	settings := d.LocalSettings()
+	if settings.settingsUnreadable {
+		return errSettingsRead
+	}
+	legacy := rec.Login != "" && settings.SignInAccount == rec.Login
+	if legacy || rec.hasPasswordKey() {
+		if err := d.deleteLoginPassword(rec.Login); err != nil {
+			return err
+		}
+	}
 	if tokens != nil {
 		if err := tokens.Forget(); err != nil {
-			manager.AccountAvailable(id)
-			return d.Status(), i18n.Errorf("无法清除该账号的登录信息，账号已保留：%w", err)
+			return err
 		}
 	}
 
 	s.idxMu.Lock()
 	s.mu.Lock()
 	uploads, downloads := s.uploads, s.downloads
-	s.client, s.uploads, s.downloads, s.plays, s.password = nil, nil, nil, nil, ""
+	s.client, s.uploads, s.plays, s.password = nil, nil, nil, ""
+	s.needsPassword = true
+	s.rec.Remember, s.rec.AutoSignIn, s.rec.PasswordCleared = false, false, true
+	s.stopPKPLocked()
+	s.resetPersonalLocked()
 	s.sessionEpoch.Add(1)
 	s.mu.Unlock()
 	d.closeIndexLocked(s)
@@ -417,37 +493,49 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 		uploads.Forget()
 	}
 	if downloads != nil {
-		downloads.Purge()
+		if err := downloads.Purge(); err != nil {
+			return err // retain the journal and partial paths for retry
+		}
+		s.mu.Lock()
+		s.downloads = nil
+		s.mu.Unlock()
 	}
 
+	s.pkpWG.Wait()
+	d.forgetIdentity(s.key, rec.UserID)
+	if err := d.updateSettings(func(ls *LocalSettings) {
+		delete(ls.nativePending, s.key)
+		if ls.SignInAccount == rec.Login {
+			ls.SignInAccount = ""
+		}
+	}); err != nil {
+		return err
+	}
+
+	// No concurrent metadata save may persist the temporary removal on failure.
+	d.accountsMu.Lock()
+	defer d.accountsMu.Unlock()
 	d.mu.Lock()
-	d.accounts = slices.DeleteFunc(d.accounts, func(o *accountSession) bool { return o == s })
-	if d.current == s {
+	pos, current := slices.Index(d.accounts, s), d.current
+	d.accounts = slices.Delete(d.accounts, pos, pos+1)
+	if current == s {
 		d.selectAccountLocked(d.fallbackLocked())
 		if d.current != nil {
 			d.current.touch()
 		}
 	}
 	d.mu.Unlock()
-
-	if d.vault != nil {
-		if err := d.vault.DeletePassword(rec.Login); err != nil {
-			d.log.Warn("drive: could not forget a remembered password", "error", err)
-		}
+	err := d.removeAccountFiles(s.key)
+	if err == nil {
+		err = d.saveAccountsLocked()
 	}
-	if err := d.updateSettings(func(ls *LocalSettings) {
-		if ls.SignInAccount == rec.Login {
-			ls.SignInAccount = ""
-		}
-	}); err != nil {
-		d.log.Warn("drive: could not save the sign-in choices", "error", err)
+	if err != nil {
+		d.mu.Lock()
+		d.accounts = slices.Insert(d.accounts, pos, s)
+		d.selectAccountLocked(current)
+		d.mu.Unlock()
 	}
-	d.removeAccountFiles(s.key)
-	if err := d.saveAccounts(); err != nil {
-		d.log.Warn("drive: could not save the account list", "error", err)
-	}
-	d.emitAccounts()
-	return d.Status(), nil
+	return err
 }
 
 // fallbackLocked picks the account to show after the one on screen went:
@@ -478,15 +566,13 @@ func (d *DriveService) fallbackLocked() *accountSession {
 // removeAccountFiles deletes what this computer kept of an account. The
 // credentials lock file stays: it is never removed, so that processes
 // sharing it agree on one file (drive.FileStore.Lock).
-func (d *DriveService) removeAccountFiles(key string) {
+func (d *DriveService) removeAccountFiles(key string) error {
 	if d.configErr != nil {
-		return
+		return nil
 	}
-	d.removeMediaLibraryFile(key)
+	err := d.removeMediaLibraryFile(key)
 	if drive.ValidShareID(key) {
-		if err := os.RemoveAll(d.accountFile(key, "shortcuts-", "")); err != nil {
-			d.log.Warn("drive: could not remove local shortcuts")
-		}
+		err = errors.Join(err, os.RemoveAll(d.accountFile(key, "shortcuts-", "")))
 	}
 	paths := []string{
 		d.credentialsPath(key),
@@ -495,6 +581,10 @@ func (d *DriveService) removeAccountFiles(key string) {
 		d.accountFile(key, "index-", ".sqlite-shm"),
 		d.accountFile(key, "plays-", ".json"),
 		d.accountFile(key, "license-", ".json"),
+		d.accountFile(key, "license-denials-", ".json"),
+		d.accountFile(key, "license-denials-", ".json.tmp"),
+		d.accountFile(key, "pkp-stage-", ".json"),
+		d.accountFile(key, "pkp-stage-", ".json.tmp"),
 		d.accountFile(key, "uploads-", ".json"),
 		d.accountFile(key, "downloads-", ".json"),
 		d.organizePath(key),
@@ -502,14 +592,11 @@ func (d *DriveService) removeAccountFiles(key string) {
 		d.inboxPath(key),
 	}
 	for _, path := range paths {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			d.log.Warn("drive: could not remove an account file", "path", path, "error", err)
+		if e := os.Remove(path); e != nil && !errors.Is(e, os.ErrNotExist) {
+			err = errors.Join(err, e)
 		}
 	}
-	resume := d.accountFile(key, "uploads-", ".resume")
-	if err := os.RemoveAll(resume); err != nil {
-		d.log.Warn("drive: could not remove an account file", "path", resume, "error", err)
-	}
+	return errors.Join(err, os.RemoveAll(d.accountFile(key, "uploads-", ".resume")))
 }
 
 /* ---------------- lookups ---------------- */
@@ -616,12 +703,27 @@ func (d *DriveService) credentialsStore(key string) drive.Store {
 
 // saveAccounts writes the account list and which one is on screen.
 func (d *DriveService) saveAccounts() error {
+	d.accountsMu.Lock()
+	defer d.accountsMu.Unlock()
+	return d.saveAccountsLocked()
+}
+
+func (d *DriveService) saveAccountsLocked() error {
 	if d.configErr != nil {
 		return nil
 	}
-	d.accountsMu.Lock()
-	defer d.accountsMu.Unlock()
+	if err := d.writeAccounts(d.accountsSnapshot()); err != nil {
+		return err
+	}
+	d.unsavedOptOuts = nil
+	return nil
+}
+
+// Called under accountsMu. Consent changes persist the proposed snapshot
+// before publishing it, so a failed write can never authorize a later login.
+func (d *DriveService) accountsSnapshot() accountsFile {
 	d.mu.RLock()
+	defer d.mu.RUnlock()
 	file := accountsFile{Version: accountsVersion, Accounts: make([]accountRecord, 0, len(d.accounts))}
 	if d.current != nil {
 		file.Current = d.current.key
@@ -629,13 +731,14 @@ func (d *DriveService) saveAccounts() error {
 	for _, s := range d.accounts {
 		file.Accounts = append(file.Accounts, s.record())
 	}
-	d.mu.RUnlock()
-
-	return d.writeAccounts(file)
+	return file
 }
 
 // writeAccounts replaces the list while accountsMu is held.
 func (d *DriveService) writeAccounts(file accountsFile) error {
+	if d.accountsErr != nil {
+		return d.accountsErr
+	}
 	data, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
 		return err
@@ -644,14 +747,18 @@ func (d *DriveService) writeAccounts(file accountsFile) error {
 }
 
 func (d *DriveService) replaceAccounts(data []byte) error {
+	if err := d.stageAccounts(data); err != nil {
+		return err
+	}
+	return os.Rename(d.accountsPath()+".tmp", d.accountsPath())
+}
+
+// Called under accountsMu. Consent can still be cancelled while writing.
+func (d *DriveService) stageAccounts(data []byte) error {
 	if err := os.MkdirAll(d.configDir, 0o700); err != nil {
 		return err
 	}
-	tmp := d.accountsPath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, d.accountsPath())
+	return os.WriteFile(d.accountsPath()+".tmp", data, 0o600)
 }
 
 func readAccounts(path string) (accountsFile, bool, error) {
@@ -666,55 +773,58 @@ func readAccounts(path string) (accountsFile, bool, error) {
 	if err := json.Unmarshal(data, &file); err != nil {
 		return accountsFile{}, true, err
 	}
-	if file.Version != accountsVersion {
-		return accountsFile{}, true, fmt.Errorf("accounts version %d is not %d", file.Version, accountsVersion)
+	if file.Version != accountsVersion || file.Accounts == nil {
+		return accountsFile{}, true, errAccountsUnreadable
+	}
+	seen := make(map[string]bool, len(file.Accounts))
+	for _, r := range file.Accounts {
+		if !drive.ValidShareID(r.Key) || seen[r.Key] || (r.Remember && r.Login == "") {
+			return accountsFile{}, true, errAccountsUnreadable
+		}
+		seen[r.Key] = true
 	}
 	return file, true, nil
 }
 
-// loadAccounts reads the account list. Without one, the single session of
-// the layout it replaces becomes the first account: credentials.json moves
-// to the account's own name, and its index, upload records and play record
-// — already named by its device id — carry on as they were. A list that
-// cannot be read is moved aside, like an unreadable upload journal; the
-// credentials files stay, and signing in again finds the same files.
-func (d *DriveService) loadAccounts() accountsFile {
-	file, found, err := readAccounts(d.accountsPath())
-	if err != nil {
-		d.log.Warn("drive: account list unreadable, starting empty", "error", err)
-		if err := os.Rename(d.accountsPath(), d.accountsPath()+".bad"); err != nil {
-			d.log.Warn("drive: could not move the unreadable account list aside", "error", err)
+// An unreadable list is not an empty one. Keep the only record of vault keys
+// intact; restoring the file and restarting rebuilds the in-memory list.
+var errAccountsUnreadable = i18n.New("无法读取本机账号，请恢复账号文件或检查权限后重启 PKP。")
+
+// Never release the lock over a session an incomplete list did not name.
+func (d *DriveService) checkClearedAccounts() error {
+	entries, err := os.ReadDir(d.configDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errAccountsUnreadable
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == legacyCredentials || (strings.HasPrefix(name, "credentials-") && strings.HasSuffix(name, ".json")) {
+			return errAccountsUnreadable
 		}
-		return accountsFile{Version: accountsVersion}
 	}
-	if found {
-		return file
-	}
-	return d.adoptLegacySession()
+	return nil
 }
 
 // adoptLegacySession turns the single-account session file into the first
 // account's. Nothing to adopt is an empty list.
-func (d *DriveService) adoptLegacySession() accountsFile {
+func (d *DriveService) adoptLegacySession() (accountsFile, error) {
 	file := accountsFile{Version: accountsVersion}
 	legacy := filepath.Join(d.configDir, legacyCredentials)
 	tok, err := drive.FileStore{Path: legacy}.Load()
-	if err != nil {
-		d.log.Warn("drive: earlier session unreadable", "error", err)
-		return file
-	}
-	if tok.Username == "" {
-		return file
+	if err != nil || tok.Username == "" {
+		return file, err
 	}
 	key := tok.DeviceID
 	if key == "" {
 		key = drive.DeviceIDFor(tok.Username)
 	}
-	if err := os.Rename(legacy, d.credentialsPath(key)); err != nil {
-		d.log.Warn("drive: could not adopt the earlier session", "error", err)
-		return file
+	if !drive.ValidShareID(key) {
+		return file, errAccountsUnreadable
 	}
 	settings := d.LocalSettings()
+	if settings.settingsUnreadable {
+		return file, errSettingsRead
+	}
 	remember := !settings.NoRememberSignIn && settings.SignInAccount == tok.Username
 	now := time.Now().UTC().Format(time.RFC3339)
 	file.Current = key
@@ -723,20 +833,18 @@ func (d *DriveService) adoptLegacySession() accountsFile {
 		Remember: remember, AutoSignIn: remember && !settings.NoAutoSignIn,
 		AddedAt: now, UsedAt: now,
 	}}
+	if err := os.Rename(legacy, d.credentialsPath(key)); err != nil {
+		return file, err
+	}
+	if err := d.writeAccounts(file); err != nil {
+		return file, errors.Join(err, os.Rename(d.credentialsPath(key), legacy))
+	}
 	if remember {
-		// The account carries its own choice now.
 		if err := d.updateSettings(func(s *LocalSettings) { s.SignInAccount = "" }); err != nil {
 			d.log.Warn("drive: could not save the sign-in choices", "error", err)
 		}
 	}
-	data, err := json.MarshalIndent(file, "", "  ")
-	if err == nil {
-		err = os.WriteFile(d.accountsPath(), data, 0o600)
-	}
-	if err != nil {
-		d.log.Warn("drive: could not save the account list", "error", err)
-	}
-	return file
+	return file, nil
 }
 
 /* ---------------- sessions ---------------- */
@@ -749,18 +857,25 @@ func (d *DriveService) restore() error {
 	if d.configErr != nil {
 		return d.configErr
 	}
-	file := d.loadAccounts()
+	file, found, err := readAccounts(d.accountsPath())
+	if err == nil && !found {
+		// Earlier versions moved unreadable lists aside, leaving credentials behind.
+		if _, e := os.Stat(d.accountsPath() + ".bad"); !errors.Is(e, os.ErrNotExist) {
+			err = errAccountsUnreadable
+		} else {
+			file, err = d.adoptLegacySession()
+		}
+	}
+	if err != nil {
+		d.accountsErr = errAccountsUnreadable
+		return err
+	}
 	if len(file.Accounts) == 0 {
 		return drive.ErrNoCredentials
 	}
 	settings := d.LocalSettings()
 	list := make([]*accountSession, 0, len(file.Accounts))
-	seen := make(map[string]bool, len(file.Accounts))
 	for _, rec := range file.Accounts {
-		if rec.Key == "" || seen[rec.Key] {
-			continue
-		}
-		seen[rec.Key] = true
 		if rec.DeviceID == "" {
 			rec.DeviceID = drive.DeviceIDFor(rec.Login)
 		}
@@ -773,9 +888,6 @@ func (d *DriveService) restore() error {
 			s.warmQueues = sync.OnceFunc(func() { d.parkQueues(s) })
 		}
 		list = append(list, s)
-	}
-	if len(list) == 0 {
-		return drive.ErrNoCredentials
 	}
 	d.mu.Lock()
 	// Account removal mutates the live slice; the worker owns its snapshot.
@@ -999,21 +1111,21 @@ func (parkedBackend) GetFile(context.Context, string, drive.GetFileParams) (*dri
 
 // noteProfile keeps the server's nickname and avatar with the account, for
 // the switcher to show without asking the server for every account.
-func (d *DriveService) noteProfile(s *accountSession, p *drive.Profile) {
+func (d *DriveService) noteProfile(s *accountSession, p *drive.Profile) bool {
 	if p == nil {
-		return
+		return false
 	}
 	s.mu.Lock()
 	changed := s.rec.Nickname != p.Name || s.rec.Avatar != p.Picture
 	s.rec.Nickname, s.rec.Avatar = p.Name, p.Picture
 	s.mu.Unlock()
 	if !changed {
-		return
+		return false
 	}
 	if err := d.saveAccounts(); err != nil {
 		d.log.Warn("drive: could not save the account list", "error", err)
 	}
-	d.emitAccounts()
+	return true
 }
 
 // profileTimeout bounds the profile read that follows a sign-in: the

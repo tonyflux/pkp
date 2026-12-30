@@ -13,7 +13,7 @@ import Icon from "./Icon.vue";
 import { inSelectMenu } from "../dom";
 import { t } from "../i18n";
 
-const props = withDefaults(defineProps<{ labelledby: string; dismissable?: boolean; wide?: boolean; focusFallback?: () => HTMLElement | null }>(), { dismissable: true, wide: false });
+const props = withDefaults(defineProps<{ labelledby: string; dismissable?: boolean; wide?: boolean; inPlace?: boolean; focusFallback?: () => HTMLElement | null }>(), { dismissable: true, wide: false });
 const emit = defineEmits<{ (e: "close"): void }>();
 
 defineOptions({ inheritAttrs: false });
@@ -95,8 +95,9 @@ onBeforeUnmount(() => {
   // it can take focus; else to the composer, where the next step starts. A
   // sheet that came up in its place has focus already and keeps it.
   const back = opener;
+  const leaving = panel.value;
   void nextTick(() => {
-    if (document.documentElement.hasAttribute("data-locked") || (document.activeElement && document.activeElement !== document.body)) return;
+    if (document.documentElement.hasAttribute("data-locked") || (document.activeElement && document.activeElement !== document.body && !leaving?.contains(document.activeElement))) return;
     if (back?.isConnected && back !== document.body && !back.matches(":disabled")) back.focus({ preventScroll: true });
     else (props.focusFallback ? props.focusFallback() : document.getElementById("ai-prompt"))?.focus({ preventScroll: true });
   });
@@ -104,7 +105,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Teleport to="body">
+  <Teleport to="body" :disabled="inPlace">
     <div class="scrim ai-scrim" :class="$attrs.class" @pointerdown="onScrimDown" @click="onScrimClick">
       <section
         ref="panel"

@@ -46,7 +46,7 @@ func TestShortcutBrowserBindsRequestsToWindowAndRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pending := queue.Pending()
+	pending := queue.Pending(t.Context(), 0)
 	if len(pending) != 1 || pending[0].WindowID != browser.ID() || pending[0].ParentID != "outside" || pending[0].Value != "file" {
 		t.Fatalf("duplicate or unbound delivery: %+v", pending)
 	}
@@ -215,14 +215,14 @@ func TestShortcutPlaybackNeverDownloadsOrFollowsMovedTrack(t *testing.T) {
 	if err != nil || target.Account != s.key || hits("/origin")+hits("/t480") != 0 {
 		t.Fatalf("before play: %+v %v", target, err)
 	}
-	if _, err := d.PlayShortcut(target.Account, target.Entry.ID, "", "video", 0, 1); err != nil {
+	if _, err := d.PlayShortcut(target.Account, target.Entry.ID, "", "video", 0, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	if !d.isCurrent(other) || len(d.Downloads()) != 0 {
 		t.Fatal("changed browser or queued a download")
 	}
 	moved.Store(true)
-	if _, err := d.PlayShortcut(s.key, "f1", "", "video", 0, 1); !errors.Is(err, errShortcutCloud) {
+	if _, err := d.PlayShortcut(s.key, "f1", "", "video", 0, 1, false); !errors.Is(err, errShortcutCloud) {
 		t.Fatalf("stale queue: %v", err)
 	}
 }

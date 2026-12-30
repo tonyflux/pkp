@@ -75,7 +75,10 @@ function openRoot(event: MouseEvent, pair: SyncPair, side: "local" | "cloud") {
       </div>
       <article v-show="!compact || sync.detail" v-if="selected" class="pair-detail" @keydown.esc.stop.prevent="compact && back()">
         <button v-if="compact" class="quiet back" @click="back"><Icon name="chevronLeft" :size="16" />{{ t("返回文件夹列表") }}</button>
-        <header class="detail-head"><div><h2 ref="detailHeading" tabindex="-1">{{ selected.name }}</h2><p>{{ t("所属账号") }} · {{ accountName(selected.account) }}</p><small class="accent">{{ syncModeName(selected.mode) }}</small></div><div class="detail-actions"><button :disabled="sync.busy[selected.id] || selected.state === 'pausing'" @click="syncPairAction(selected, 'scan')">{{ t("立即检查") }}</button><button :disabled="sync.busy[selected.id] || selected.state === 'pausing'" @click="syncPairAction(selected, selected.paused ? 'resume' : 'pause')"><Icon :name="selected.paused ? 'play' : 'pause'" :size="16" />{{ selected.paused ? t('继续同步') : t('暂停') }}</button></div></header>
+        <header class="detail-head"><div><h2 ref="detailHeading" tabindex="-1">{{ selected.name }}</h2><p>{{ t("所属账号") }} · {{ accountName(selected.account) }}</p><small class="accent">{{ syncModeName(selected.mode) }}</small></div>
+          <button v-if="selected.removalReviewId" @click="openSyncDialog('remove', selected)">{{ t("核对并移除") }}</button>
+          <div v-else class="detail-actions"><button :disabled="sync.busy[selected.id] || selected.state === 'pausing'" @click="syncPairAction(selected, 'scan')">{{ t("立即检查") }}</button><button :disabled="sync.busy[selected.id] || selected.state === 'pausing'" @click="syncPairAction(selected, selected.paused ? 'resume' : 'pause')"><Icon :name="selected.paused ? 'play' : 'pause'" :size="16" />{{ selected.paused ? t('继续同步') : t('暂停') }}</button></div>
+        </header>
         <div class="roots">
           <div>
             <small><Icon name="laptop" :size="16" />{{ t("本地文件夹") }}</small>
@@ -88,7 +91,7 @@ function openRoot(event: MouseEvent, pair: SyncPair, side: "local" | "cloud") {
           </div>
         </div>
         <div class="status" aria-live="polite"><Icon :name="syncNeedsAttention(selected) ? 'alert' : selected.paused ? 'pause' : 'repeat'" :size="16" /><strong>{{ syncStateName(selected) }}</strong></div>
-        <p v-if="selected.paused && selected.state !== 'paused' && selected.state !== 'pausing'" class="status-note">{{ t("已手动暂停；恢复连接后仍保持暂停。") }}</p>
+        <p v-if="!selected.removalReviewId && selected.paused && selected.state !== 'paused' && selected.state !== 'pausing'" class="status-note">{{ t("已手动暂停；恢复连接后仍保持暂停。") }}</p>
         <p v-if="selected.phase" class="status-note">{{ selected.phase === 'scan' ? t('正在核对内容') : selected.phase === 'transfer' ? t('正在传输') : selected.phase }}</p>
         <p v-if="selected.error" class="error">{{ selected.error }}</p>
         <p v-if="selected.state === 'offline'" class="status-note">{{ t("连接恢复后重新核对；旧结果并非实时状态。") }}</p>
@@ -110,6 +113,7 @@ function openRoot(event: MouseEvent, pair: SyncPair, side: "local" | "cloud") {
               </li>
             </ol>
           </template>
+          <button v-else-if="selected.removalReviewId" @click="openSyncDialog('remove', selected)">{{ t("核对并移除") }}</button>
           <template v-else-if="sync.tab === 'issues'">
             <section v-if="details?.deletePlan" class="issue"><h3>{{ t("删除保护 · 等待确认") }}</h3><p>{{ t("这批删除尚未执行，请核对详细清单，或先处理源文件夹后再重新检查。") }}</p><button @click="openSyncDialog('deletes', selected)">{{ t("审阅这批删除") }}</button></section>
             <section v-for="issue in details?.issues" :key="issue.id" class="issue"><h3>{{ issue.path || t('同步根目录') }}</h3><p>{{ issue.reason }}</p><button v-if="issue.keepName && ['conflict', 'target-edited'].includes(issue.kind)" @click="openSyncDialog('conflict', selected, issue)">{{ t("保留两者") }}</button><p v-else class="muted">{{ t("请先处理异常项后再重新检查，PKP 不会擅自覆盖或重命名文件。") }}</p></section>

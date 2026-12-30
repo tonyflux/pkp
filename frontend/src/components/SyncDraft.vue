@@ -30,6 +30,7 @@ watch(() => syncDraft.view, async () => { await nextTick(); heading.value?.focus
       <div class="root-field">
         <div><Icon name="folder" :size="18" /><strong>{{ t("云端文件夹") }}</strong></div>
         <p>{{ config.cloudPath ? shownPath(config.cloudPath) : t("尚未选择文件夹") }}</p>
+        <p v-if="config.cloudPath && !config.cloudId" class="hint">{{ t("同步整个云盘时会跳过两端根目录下的 .pkp 文件夹。") }}</p>
         <button :disabled="syncDraft.scanning || syncDraft.picking" @click="browseSyncCloud()">{{ t("选择云端文件夹") }}</button>
       </div>
       <fieldset :disabled="syncDraft.scanning || syncDraft.picking"><legend>{{ t("同步方式") }}</legend>

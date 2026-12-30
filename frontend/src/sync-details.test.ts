@@ -14,12 +14,12 @@ import { ui, appLocked } from "./store";
 import { confirmSyncDialog, loadSync, openSyncDialog, sync, syncActivities, syncAttention, syncDetails, syncDialog, watchSync } from "./syncstore";
 
 function row(account: string, version: number, done = 1): PairStatus {
-  return { account, id: "same", name: account, activityCount: 1, hasDeletePlan: false, issueCount: 0, detailsVersion: version,
+  return { account, id: "same", name: account, activityCount: 1, hasDeletePlan: false, removalReviewId: "", issueCount: 0, detailsVersion: version,
     state: "syncing", phase: "transfer", progress: { done, total: 30, path: "movie", direction: "upload", files: 1, completed: 0 },
     mode: "backup", deletes: null, cloudId: "", cloudPath: "", localPath: "/folder", paused: false, error: "", lastAttempt: "", lastSuccess: "" };
 }
 function details(version: number, path: string): PairDetails {
-  return { version, issues: null, deletePlan: null, activities: [{ id: "record", path, at: "", error: "", direction: "upload", action: "upload", result: "complete" }] };
+  return { version, issues: null, deletePlan: null, removalReview: null, activities: [{ id: "record", path, at: "", error: "", direction: "upload", action: "upload", result: "complete" }] };
 }
 function held() {
   let resolve!: (d: PairDetails) => void;

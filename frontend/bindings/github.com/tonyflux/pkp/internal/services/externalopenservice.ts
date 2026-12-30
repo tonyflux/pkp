@@ -3,7 +3,6 @@
 
 /**
  * ExternalOpenService retains requests until the page has safely staged them.
- * It never reads files or creates downloads, including while signed out or locked.
  * @module
  */
 
@@ -16,10 +15,18 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
- * Ack removes only the request safely staged by the page, never a newer arrival.
+ * Ack removes only a request staged by the still-current, confirmed document.
  */
-export function Ack(id: number, contentOpened: boolean): $CancellablePromise<void> {
-    return $Call.ByID(4154450343, id, contentOpened);
+export function Ack(page: number, id: number, contentOpened: boolean): $CancellablePromise<boolean> {
+    return $Call.ByID(4154450343, page, id, contentOpened);
+}
+
+/**
+ * CancelPlayer rolls back a provisional player only while the same document
+ * owns it. A held call released by App Lock must not close the next session.
+ */
+export function CancelPlayer(page: number, id: number, window: number, stop: boolean): $CancellablePromise<void> {
+    return $Call.ByID(3242295565, page, id, window, stop);
 }
 
 /**
@@ -38,8 +45,40 @@ export function OpenFolderFile(parent: string, id: string): $CancellablePromise<
 }
 
 /**
- * Pending is a snapshot, not a drain: a page that is not ready loses nothing.
+ * OpenPlayer reserves the actual window before progress lookup. Only PLAY,
+ * not the creation of an empty player, counts as a completed delivery.
  */
-export function Pending(): $CancellablePromise<$models.ExternalOpen[] | null> {
-    return $Call.ByID(2157353709);
+export function OpenPlayer(page: number, id: number, audio: boolean): $CancellablePromise<number> {
+    return $Call.ByID(1127086123, page, id, audio);
+}
+
+/**
+ * OpenViewer keeps the request reserved until the detached page has mounted.
+ */
+export function OpenViewer(page: number, id: number, source: string): $CancellablePromise<boolean> {
+    return $Call.ByID(2858274616, page, id, source);
+}
+
+/**
+ * Pending returns null while unavailable, [] for an empty confirmed snapshot.
+ */
+export function Pending(page: number): $CancellablePromise<$models.ExternalOpen[] | null> {
+    return $Call.ByID(2157353709, page);
+}
+
+/**
+ * PlayOpen uses the target resolved by the native coordinator, not fields
+ * supplied by an old document. A late accepted load remains a receipt even
+ * if the RPC reply is never delivered.
+ */
+export function PlayOpen(page: number, id: number, position: number, speed: number, fallback: boolean): $CancellablePromise<number> {
+    return $Call.ByID(2710729652, page, id, position, speed, fallback);
+}
+
+/**
+ * ResolveOpen resolves only the queued path (or the live sending folder).
+ * A nil target means that ownership changed, not a failed shortcut.
+ */
+export function ResolveOpen(page: number, id: number, approval: string): $CancellablePromise<$models.ShortcutTarget | null> {
+    return $Call.ByID(1533591970, page, id, approval);
 }

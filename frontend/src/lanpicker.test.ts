@@ -238,6 +238,16 @@ describe("LAN address copy", () => {
 });
 
 describe("LAN folder search authorization", () => {
+  it("omits credential paths from indexed results without hiding nested namesakes", async () => {
+    bridge.SearchFolders.mockResolvedValueOnce({ ready: true, folders: [
+      { id: "private", name: ".pkp", trail: [{ id: "private", name: ".pkp" }] },
+      { id: "child", name: "backup", trail: [{ id: "private", name: ".pkp" }, { id: "child", name: "backup" }] },
+      { id: "safe", name: ".pkp", trail: [{ id: "public", name: "Archive" }, { id: "safe", name: ".pkp" }] },
+    ] });
+    await openPicker(); await search("pkp");
+    expect(Array.from(document.querySelectorAll<HTMLElement>("[data-lan-folder-result]"), el => el.dataset.lanFolderResult)).toEqual(["safe"]);
+  });
+
   it("ignores an older query and requires directory selection plus scope acknowledgement before sharing", async () => {
     const older = deferred();
     bridge.SearchFolders.mockImplementation((_account: string, query: string) => query === "old" ? older.promise : Promise.resolve(result("current")));

@@ -56,7 +56,7 @@ func TestShortcutBatchStopDuringLookup(t *testing.T) {
 				}
 			case "lock-unlock":
 				lock.lock()
-				lock.unlock()
+				lock.releaseLock()
 			case "shutdown":
 				if err := d.ServiceShutdown(); err != nil {
 					t.Fatal(err)
@@ -112,7 +112,7 @@ func TestShortcutBatchSyncAndAlternatingNames(t *testing.T) {
 				t.Errorf("staging before validation: %v %v", list, err)
 			}
 		case 2:
-			list, skipped, err := syncfs.Scan(t.Context(), root, nil)
+			list, skipped, err := syncfs.Scan(t.Context(), root, nil, false, nil)
 			if err != nil || len(list) != 1 || list[0].Directory || len(skipped) != 1 || !strings.HasSuffix(skipped[0].Path, ".partial") {
 				t.Errorf("staging entered snapshot: %v %v %v", list, skipped, err)
 			}

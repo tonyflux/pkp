@@ -27,6 +27,16 @@ beforeEach(async () => {
 afterEach(() => { app.unmount(); host.remove(); });
 
 describe("crash feedback consent", () => {
+  it("does not tell a user who recovered the window that the process crashed", async () => {
+    expect(document.querySelector("#crash-feedback-title")?.textContent).toBe("上次运行时发生了崩溃");
+    options.active = false;
+    await flush();
+    backend.call.mockResolvedValueOnce({ ...report, startup: true });
+    options.active = true;
+    await flush();
+    expect(document.querySelector("#crash-feedback-title")?.textContent).toBe("主窗口曾遇到加载问题");
+    expect(backend.call.mock.calls.every(([name]) => name === service + "Pending")).toBe(true);
+  });
   it.each(["[data-autofocus]", ".ai-sheet-close"])("dismisses without sending via %s", async (selector) => {
     backend.call.mockImplementation((name: string) => Promise.resolve(name.endsWith(".Pending") ? null : undefined));
     button(selector).click();

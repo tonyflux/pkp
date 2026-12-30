@@ -2,11 +2,14 @@ package services
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"maps"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/tonyflux/pkp/internal/ai"
 	"github.com/tonyflux/pkp/internal/download"
@@ -48,6 +51,9 @@ type LocalSettings struct {
 	// PlaybackQuality is the rendition preference the player menu saves:
 	// "auto", "origin" or a tier such as "720". Every video starts in it.
 	PlaybackQuality string `json:"playbackQuality"`
+	// Only explicit native track choices roam, never a file's track IDs or names.
+	AudioLanguage    string `json:"audioLanguage,omitempty"`
+	SubtitleLanguage string `json:"subtitleLanguage,omitempty"`
 	// SubtitleStyle is how subtitles are drawn: size, height and colour.
 	// Every video uses it.
 	SubtitleStyle SubtitleStyle `json:"subtitleStyle"`
@@ -145,6 +151,50 @@ type LocalSettings struct {
 	// Language is Interface Language: one of i18n.Langs, or "" to follow this
 	// computer's language list (language.go).
 	Language string `json:"language,omitempty"`
+
+	// Disk only: account IDs and consent pins must not reach the WebView.
+	nativePending      map[string]nativeJournal
+	brokenJournal      json.RawMessage
+	settingsUnreadable bool
+}
+
+var errRoamingJournal = i18n.New("本机同步记录损坏，已暂停同步。请修复 settings.json 中的 nativePending 后重试。")
+
+func (s LocalSettings) roamingJournalError() error {
+	if s.brokenJournal != nil {
+		return errRoamingJournal
+	}
+	return nil
+}
+
+// Reject the entire journal on a bad entry: a partial decode could silently
+// drop a newer edit, or turn a missing consent pin into a legacy grant.
+func decodeNativeJournal(raw json.RawMessage) map[string]nativeJournal {
+	var pending map[string]nativeJournal
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&pending) != nil {
+		return nil
+	}
+	latest := time.Now().Add(24 * time.Hour)
+	for account, j := range pending {
+		if account == "" || !personalHex(j.Login, ed25519.PublicKeySize) || len(j.Edits) == 0 ||
+			j.Epoch != "" && !personalHex(j.Epoch, 16) {
+			return nil
+		}
+		for k, e := range j.Edits {
+			if e.Time <= 0 || e.Time > latest.UnixNano() ||
+				!validNativeRoamingValue(k, e.Value) && !(j.WebVersions[k] > 0 && webRoamingValue(k, e.Value)) {
+				return nil
+			}
+		}
+		for k, version := range j.WebVersions {
+			if version <= 0 || version > latest.UnixMicro() || !webRoamingValue(k, j.Edits[k].Value) {
+				return nil
+			}
+		}
+	}
+	return pending
 }
 
 // autoSignIn is Auto Sign-In as it stands; it needs Remember Account Password.
@@ -183,9 +233,8 @@ func (d *DriveService) settingsPath() string {
 	return filepath.Join(d.configDir, "settings.json")
 }
 
-// LocalSettings reads this computer's settings. A missing file, or one that
-// cannot be read, reads as the defaults; a setting the file does not name
-// keeps its default.
+// LocalSettings reads this computer's settings. Only missing settings get
+// installation defaults. Unreadable settings keep private data locked.
 func (d *DriveService) LocalSettings() LocalSettings {
 	d.settingsMu.Lock()
 	defer d.settingsMu.Unlock()
@@ -287,58 +336,161 @@ func (d *DriveService) SetKeepPlayingOnSwitch(on bool) error {
 	return d.updateSettings(func(s *LocalSettings) { s.KeepPlayingOnSwitch = on })
 }
 
-// updateSettings changes one setting and saves the file.
+// A settings commit and its journal entry must stay in order. Never hold
+// settingsMu while taking account locks or calling the player.
+type nativeSettings struct {
+	mu       sync.Mutex
+	setStyle func(SubtitleStyle) error
+	applied  SubtitleStyle
+}
+
 func (d *DriveService) updateSettings(change func(*LocalSettings)) error {
+	return d.saveSettings(change, false)
+}
+
+func (d *DriveService) saveSettings(change func(*LocalSettings), styleOnly bool) error {
+	return d.commitSettings(d.nativeOwner(), change, styleOnly)
+}
+
+func (d *DriveService) commitSettings(owner nativeOwner, change func(*LocalSettings), styleOnly bool) error {
+	d.native.mu.Lock()
+	// Removal cleans up under native.mu too. Recheck the original session,
+	// not the current workspace: a switch does not revoke an edit.
+	var rec accountRecord
+	var sessionEpoch uint64
+	if a := owner.session; a != nil && d.byKey(a.key) == a {
+		a.mu.RLock()
+		if a.cloudGeneration == owner.generation && a.client != nil && !a.needsPassword && d.loginChoice(a.rec) == "on" {
+			rec = a.rec
+			sessionEpoch = a.sessionEpoch.Load()
+		}
+		a.mu.RUnlock()
+	}
 	d.settingsMu.Lock()
-	defer d.settingsMu.Unlock()
-	s := d.readSettings()
+	s, err := d.readSettingsStrict()
+	if err != nil {
+		d.settingsMu.Unlock()
+		d.native.mu.Unlock()
+		return err
+	}
+	before := nativeRoamingValues(s)
 	change(&s)
-	return d.writeSettings(s)
+	after := nativeRoamingValues(s)
+	stage := before != after && rec.Roaming && rec.PersonalLogin == owner.login && rec.RoamingEpoch == owner.epoch &&
+		owner.session.sessionEpoch.Load() == sessionEpoch && !d.shuttingDown()
+	if stage {
+		if err = s.roamingJournalError(); err == nil {
+			s.stageNativeChanges(rec, before, after)
+		}
+	}
+	if err == nil && (!styleOnly || before != after) {
+		err = d.writeSettings(s)
+	}
+	d.settingsMu.Unlock()
+	if err != nil {
+		d.native.mu.Unlock()
+		return err
+	}
+	notify := stage && d.recordNativeChanges(owner.session, s.nativePending[rec.Key], &owner)
+	if styleOnly || before.style != after.style {
+		err = d.native.applyStyle(after.style)
+	}
+	d.native.mu.Unlock()
+	if notify {
+		emitNativeChanges(owner.session.key)
+	}
+	return err
 }
 
 // Reuse only the decoding, not the disk read or environment-dependent
 // defaults. Even an in-place edit with unchanged size and mtime must win.
 type decodedSettings struct {
-	data []byte
-	raw  LocalSettings
+	data    []byte
+	raw     LocalSettings
+	pending json.RawMessage
+}
+
+// The journal has mutable nested maps and time-dependent validity. Decode
+// it per reader, and never hand out cached bytes even if it is damaged.
+func settledWithJournal(s LocalSettings, raw json.RawMessage) LocalSettings {
+	if raw != nil {
+		s.nativePending = decodeNativeJournal(raw)
+		if s.nativePending == nil {
+			s.brokenJournal = bytes.Clone(raw)
+		}
+	}
+	return settled(s)
 }
 
 // readSettings loads the file over the defaults; settingsMu must be held.
 func (d *DriveService) readSettings() LocalSettings {
-	s := defaultLocalSettings
-	if d.configErr != nil {
-		return settled(s)
-	}
-	data, err := os.ReadFile(d.settingsPath())
+	s, err := d.readSettingsStrict()
 	if err != nil {
-		d.lastSettings = nil
-		if !errors.Is(err, os.ErrNotExist) {
-			d.log.Warn("drive: settings unreadable, using defaults", "error", err)
-		}
-		return settled(s)
+		d.log.Warn("drive: settings unreadable, restricting access", "error", err)
+		s = settled(defaultLocalSettings)
+		s.settingsUnreadable = true
+		s.AppLock, s.AppLockDelay = true, 0
+		s.UsageStatsEnabled = false
+		s.NoRememberSignIn, s.NoAutoSignIn = true, true
 	}
-	if last := d.lastSettings; last != nil && bytes.Equal(last.data, data) {
-		s = last.raw
+	return s
+}
+
+// Only a missing file is a new installation. A fallback for display is
+// never a source for roaming or a read-modify-write.
+func (d *DriveService) readSettingsStrict() (LocalSettings, error) {
+	if d.configErr != nil {
+		return LocalSettings{}, d.configErr
+	}
+	path := d.settingsPath()
+	data, err := os.ReadFile(path)
+	if last := d.lastSettings; err == nil && last != nil && bytes.Equal(last.data, data) {
+		s := last.raw
 		s.AICapabilities = maps.Clone(s.AICapabilities)
-		return settled(s)
+		return settledWithJournal(s, last.pending), nil
 	}
 	d.lastSettings = nil
-	stored := struct {
-		*LocalSettings
-		UsageStatsEnabled    *bool `json:"usageStatsEnabled"`
-		UsageStatsNoticeSeen *bool `json:"usageStatsNoticeSeen"`
-		UsageStatsChoiceMade bool  `json:"usageStatsChoiceMade"`
-		UsageStatsOff        bool  `json:"usageStatsOff"`
-	}{LocalSettings: &s}
-	if err := json.Unmarshal(data, &stored); err != nil {
-		d.log.Warn("drive: settings unreadable, using defaults", "error", err)
-		return settled(defaultLocalSettings)
+	if errors.Is(err, os.ErrNotExist) {
+		// A dangling link is not a missing configuration we can replace.
+		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+			return settled(defaultLocalSettings), nil
+		}
 	}
-	if stored.UsageStatsEnabled != nil {
-		s.UsageStatsEnabled = *stored.UsageStatsEnabled
-	} else if stored.UsageStatsChoiceMade || stored.UsageStatsOff {
+	if err != nil {
+		return LocalSettings{}, err
+	}
+	s := defaultLocalSettings
+	stored := &struct {
+		*LocalSettings
+		NativePending        json.RawMessage `json:"nativePending"`
+		UsageStatsEnabled    json.RawMessage `json:"usageStatsEnabled"`
+		UsageStatsNoticeSeen *bool           `json:"usageStatsNoticeSeen"`
+		UsageStatsChoiceMade bool            `json:"usageStatsChoiceMade"`
+		UsageStatsOff        bool            `json:"usageStatsOff"`
+		// A missing field keeps its default; an explicit null is not false.
+		AppLock         *bool   `json:"appLock"`
+		AppLockPassword *bool   `json:"appLockPassword"`
+		AppLockMethod   *string `json:"appLockMethod"`
+	}{LocalSettings: &s, AppLock: &s.AppLock, AppLockPassword: &s.AppLockPassword, AppLockMethod: &s.AppLockMethod}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return LocalSettings{}, err
+	}
+	if stored == nil {
+		return LocalSettings{}, errors.New("settings.json: expected an object")
+	}
+	if stored.AppLock == nil || stored.AppLockPassword == nil || stored.AppLockMethod == nil ||
+		s.AppLockMethod != lockMethodPassword && s.AppLockMethod != lockMethodSystem ||
+		s.AppLock && s.AppLockMethod == lockMethodPassword && !s.AppLockPassword {
+		return LocalSettings{}, errSettingsRead
+	}
+	switch string(stored.UsageStatsEnabled) {
+	case "true", "false":
+		s.UsageStatsEnabled = string(stored.UsageStatsEnabled) == "true"
+	case "":
 		// Older omitempty saves represented a refusal by choiceMade alone.
-		s.UsageStatsEnabled = false
+		s.UsageStatsEnabled = !stored.UsageStatsChoiceMade && !stored.UsageStatsOff
+	default:
+		return LocalSettings{}, errSettingsRead
 	}
 	if stored.UsageStatsNoticeSeen != nil {
 		s.UsageStatsNoticeSeen = *stored.UsageStatsNoticeSeen
@@ -346,10 +498,10 @@ func (d *DriveService) readSettings() LocalSettings {
 		s.UsageStatsNoticeSeen = stored.UsageStatsChoiceMade || stored.UsageStatsEnabled != nil
 	}
 	if len(data) <= 64<<10 {
-		d.lastSettings = &decodedSettings{data: data, raw: s}
+		d.lastSettings = &decodedSettings{data: data, raw: s, pending: stored.NativePending}
 		s.AICapabilities = maps.Clone(s.AICapabilities)
 	}
-	return settled(s)
+	return settledWithJournal(s, stored.NativePending), nil
 }
 
 // settled holds settings to what the app can act on: hand-edited values to
@@ -358,6 +510,12 @@ func settled(s LocalSettings) LocalSettings {
 	s.ParallelUploads = min(max(s.ParallelUploads, minParallelUploads), maxParallelUploads)
 	if !validChoice(s.PlaybackQuality) {
 		s.PlaybackQuality = AutoQuality
+	}
+	if !validTrackLanguage(s.AudioLanguage, false) {
+		s.AudioLanguage = ""
+	}
+	if !validTrackLanguage(s.SubtitleLanguage, true) {
+		s.SubtitleLanguage = ""
 	}
 	s.SubtitleStyle = s.SubtitleStyle.settled()
 	s.ParallelDownloads = min(max(s.ParallelDownloads, minParallelDownloads), maxParallelDownloads)
@@ -391,27 +549,43 @@ func settled(s LocalSettings) LocalSettings {
 	if !validAppLockDelay(s.AppLockDelay) {
 		s.AppLockDelay = defaultAppLockDelay
 	}
-	if s.AppLockMethod != lockMethodPassword {
-		s.AppLockMethod = lockMethodSystem
-	}
 	return s
 }
 
 // writeSettings replaces the file atomically; settingsMu must be held.
 func (d *DriveService) writeSettings(s LocalSettings) error {
+	if err := d.stageSettings(s); err != nil {
+		return err
+	}
+	return os.Rename(d.settingsPath()+".tmp", d.settingsPath())
+}
+
+func (d *DriveService) stageSettings(s LocalSettings) error {
+	if s.settingsUnreadable {
+		return errSettingsRead
+	}
 	if d.configErr != nil {
 		return d.configErr
 	}
-	data, err := json.Marshal(s)
+	data, err := json.Marshal(struct {
+		*LocalSettings
+		NativePending map[string]nativeJournal `json:"nativePending,omitempty"`
+	}{&s, s.nativePending})
 	if err != nil {
 		return err
+	}
+	if s.brokenJournal != nil {
+		if s.nativePending != nil {
+			return errRoamingJournal
+		}
+		// Even json.RawMessage is compacted and escaped by Marshal. Keep
+		// the unrecognized payload byte-for-byte through unrelated saves.
+		data = append(data[:len(data)-1], `,"nativePending":`...)
+		data = append(data, s.brokenJournal...)
+		data = append(data, '}')
 	}
 	if err := os.MkdirAll(d.configDir, 0o700); err != nil {
 		return err
 	}
-	tmp := d.settingsPath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, d.settingsPath())
+	return os.WriteFile(d.settingsPath()+".tmp", data, 0o600)
 }

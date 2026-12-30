@@ -12,6 +12,7 @@
  * establish their authenticity.
  */
 
+import { authenticatedIdentity, claimIdentityCreation, loginIdentity } from "./identity";
 import { activateLicense, verifyLicense } from "./license";
 
 const MAX_BODY_BYTES = 32 * 1024;
@@ -45,6 +46,17 @@ export interface Report {
 /** A JSON error the app can read, never echoing what was sent. */
 function problem(status: number, error: string, message: string, headers: Record<string, string> = {}): Response {
 	return Response.json({ error, message }, { status, headers: { ...headers, "Cache-Control": "no-store" } });
+}
+
+async function identityResponse(result: Promise<{ id: string } | { claimed: boolean } | null>): Promise<Response> {
+	try {
+		const data = await result;
+		if (!data) return problem(401, "unauthorized", "Authentication failed.");
+		if ("claimed" in data && !data.claimed) return problem(409, "creation_pending", "Identity creation is in progress.");
+		return Response.json(data, { headers: { "Cache-Control": "no-store" } });
+	} catch {
+		return problem(503, "unavailable", "Identity service temporarily unavailable.");
+	}
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -148,17 +160,24 @@ export default {
 		const crash = url.pathname === "/v1/crashes";
 		const licActivate = url.pathname === "/v1/license/activate";
 		const licVerify = url.pathname === "/v1/license/verify";
-		if (url.pathname !== "/v1/usage" && !crash && !licActivate && !licVerify) {
+		const login = url.pathname === "/v1/identity/login";
+		const claim = url.pathname === "/v1/identity/claim";
+		const me = url.pathname === "/v1/identity/me";
+		const identity = login || claim || me;
+		if (url.pathname !== "/v1/usage" && !crash && !licActivate && !licVerify && !identity) {
 			return problem(404, "not_found", "Nothing is served here.");
 		}
-		if (request.method !== "POST") {
-			return problem(405, "method_not_allowed", "Only POST is served.", { Allow: "POST" });
+		const method = me ? "GET" : "POST";
+		if (request.method !== method) {
+			return problem(405, "method_not_allowed", `Only ${method} is served.`, { Allow: method });
 		}
-		const { success } = await env.LIMITER.limit({ key: request.headers.get("cf-connecting-ip") ?? "" });
+		const ip = request.headers.get("cf-connecting-ip") ?? "";
+		const { success } = await env.LIMITER.limit({ key: identity ? `identity:${ip}` : ip });
 		if (!success) {
-			return problem(429, "rate_limited", "Too many reports; try again later.", { "Retry-After": "60" });
+			return problem(429, "rate_limited", "Too many requests; try again later.", { "Retry-After": "60" });
 		}
-		if ((crash || licActivate || licVerify) && !JSON_CT.test(request.headers.get("content-type") ?? "")) {
+		if (me) return identityResponse(authenticatedIdentity(env.DB, request, Date.now()));
+		if ((crash || licActivate || licVerify || identity) && !JSON_CT.test(request.headers.get("content-type") ?? "")) {
 			return problem(415, "unsupported_media_type", "Use application/json.");
 		}
 		const max = crash ? 128 * 1024 : MAX_BODY_BYTES;
@@ -180,6 +199,21 @@ export default {
 			body = JSON.parse(text);
 		} catch {
 			return problem(400, "bad_json", "The body is not JSON.");
+		}
+		if (claim) {
+			if (!isObject(body) || Object.keys(body).length !== 1 ||
+				typeof body.scope !== "string" || !/^[0-9a-f]{64}$/.test(body.scope)) {
+				return problem(400, "bad_request", "Invalid request body.");
+			}
+			return identityResponse(claimIdentityCreation(env.DB, body.scope, Date.now()));
+		}
+		if (login) {
+			if (!isObject(body) || Object.keys(body).length !== 2 ||
+				typeof body.id !== "string" || !/^pkp_[0-9a-f]{32}$/.test(body.id) ||
+				typeof body.credential !== "string" || !/^[0-9a-f]{64}$/.test(body.credential)) {
+				return problem(400, "bad_request", "Invalid request body.");
+			}
+			return identityResponse(loginIdentity(env.DB, body.id, body.credential, Date.now()));
 		}
 		if (licActivate || licVerify) {
 			try {
@@ -225,7 +259,13 @@ export default {
 		return new Response(null, { status: 204 });
 	},
 	async scheduled(_event, env): Promise<void> {
-		// Daily execution plus 29 days ensures deletion within 30 days of receipt.
-		await env.DB.batch([env.DB.prepare("DELETE FROM crashes WHERE received_at <= ?").bind(Math.floor(Date.now() / 1000) - 29 * 86400)]);
+		const nowMs = Date.now();
+		const now = Math.floor(nowMs / 1000);
+		await env.DB.batch([
+			// Daily execution plus 29 days ensures deletion within 30 days of receipt.
+			env.DB.prepare("DELETE FROM crashes WHERE received_at <= ?").bind(now - 29 * 86400),
+			env.DB.prepare("DELETE FROM identity_sessions WHERE expires_at <= ?").bind(now),
+			env.DB.prepare("DELETE FROM identity_claims WHERE expires_at_ms <= ?").bind(nowMs),
+		]);
 	},
 } satisfies ExportedHandler<Env>;

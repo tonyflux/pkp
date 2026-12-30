@@ -42,6 +42,21 @@ func TestPutBytesStoresExactBodyWithSTS(t *testing.T) {
 	}
 }
 
+func TestPutBytesDoesNotForwardCredential(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("redirect received a private upload")
+	}))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer source.Close()
+	grant := drive.OSSCredentials{Endpoint: source.URL, Bucket: "bucket", Key: "login", AccessKeyID: "test", AccessKeySecret: "secret"}
+	if err := PutBytes(t.Context(), grant, []byte("credential")); err == nil {
+		t.Fatal("redirect reported success")
+	}
+}
+
 func TestPutBytesPreservesErrorsAndCancellation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)

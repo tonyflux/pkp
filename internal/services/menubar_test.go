@@ -1,7 +1,9 @@
 package services
 
 import (
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/tonyflux/pkp/internal/download"
@@ -222,6 +224,198 @@ func TestMenuBarIgnoresArrivalsWithoutSuggestions(t *testing.T) {
 	s := summarize(nil, nil, []Account{{ID: "a", Current: true}}, cloudRead{}, []Arrival{{ID: "unknown", Account: "a", State: ArrivalNew}})
 	if s.Inbox != 0 || s.InboxItem != nil || attentionOn(s) {
 		t.Fatalf("an arrival without suggestions prompted the user: %+v", s)
+	}
+}
+
+func TestRecoveryQuitDecision(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		m := NewMenuBarService(&DriveService{configDir: t.TempDir()}, nil, nil)
+		if !m.BeginRecovery(nil) {
+			t.Fatal("recovery decision rejected")
+		}
+		m.QuitForRecovery(restart, func() { t.Error("approved quit reported as cancelled") })
+		if m.RestartRequested() || m.queueQuit(&quitIntent{install: func() error { return nil }}) {
+			t.Fatal("a pending decision authorized restart or admitted an installer")
+		}
+		if !m.shouldQuit(false) || m.RestartRequested() != restart {
+			t.Fatalf("wrong action after recovery confirmation: restart=%v", restart)
+		}
+		if !m.shouldQuit(true) || m.RestartRequested() {
+			t.Fatal("system shutdown must override a restart")
+		}
+	}
+}
+
+func TestCancelledRecoveryCannotRestartOnLaterQuit(t *testing.T) {
+	m := NewMenuBarService(&DriveService{configDir: t.TempDir()}, nil, nil)
+	cancelled := 0
+	m.BeginRecovery(nil)
+	m.QuitForRecovery(true, func() { cancelled++ })
+	m.asking = true
+	if m.shouldQuit(false) || m.RestartRequested() {
+		t.Fatal("second quit bypassed an open warning")
+	}
+	m.answerQuit(quitDeclined)
+	if cancelled != 1 || !m.shouldQuit(false) || m.RestartRequested() {
+		t.Fatal("cancel did not restore the recovery UI or leaked restart into a later quit")
+	}
+}
+
+func TestRecoveryQuitRejectedDuringUpdate(t *testing.T) {
+	m := &MenuBarService{}
+	installed, cancelled := false, false
+	m.queueQuit(&quitIntent{install: func() error { installed = true; return nil }})
+	if m.queueQuit(&quitIntent{restart: true}) {
+		t.Fatal("recovery replaced an accepted installer")
+	}
+	if m.BeginRecovery(func() { cancelled = true }) {
+		t.Fatal("recovery opened over the installer")
+	}
+	m.QuitForRecovery(true, func() { cancelled = true })
+	if !m.approveQuit() || !installed || cancelled || m.RestartRequested() {
+		t.Fatal("recovery rejection changed the update's quit decision")
+	}
+}
+
+func TestRecoverySuspendedUntilQuitCancelled(t *testing.T) {
+	for _, reason := range []string{"ordinary", "install", "install failed", "shutdown"} {
+		t.Run(reason, func(t *testing.T) {
+			m := &MenuBarService{}
+			resumed, aborted := 0, 0
+			resume := func() {
+				resumed++
+				if !m.BeginRecovery(nil) {
+					t.Fatal("quit did not release the dialog")
+				}
+			}
+			if reason != "ordinary" {
+				m.queueQuit(&quitIntent{install: func() error {
+					if m.BeginRecovery(resume) || m.shouldQuit(false) {
+						t.Fatal("opened another modal during installer handoff")
+					}
+					return errors.New("installer declined")
+				}, cancel: func() { aborted++ }})
+				if m.BeginRecovery(resume) {
+					t.Fatal("recovery bypassed a queued update")
+				}
+			}
+			m.asking = true
+			if m.BeginRecovery(resume) || m.shouldQuit(false) || resumed != 0 {
+				t.Fatal("question was not exclusive")
+			}
+			switch reason {
+			case "shutdown":
+				if !m.shouldQuit(true) || aborted != 1 || resumed != 0 || m.BeginRecovery(resume) {
+					t.Fatal("system quit interrupted or reopened recovery")
+				}
+				return
+			case "install failed":
+				if m.approveQuit() || aborted != 0 {
+					t.Fatal("failed installer was aborted twice or forced quit")
+				}
+			default:
+				m.answerQuit(quitDeclined)
+				if reason == "install" && aborted != 1 {
+					t.Fatal("recovery displaced the installer's cancellation")
+				}
+			}
+			if resumed != 1 || m.shouldQuit(false) || m.BeginRecovery(resume) {
+				t.Fatal("cancelled quit did not restore exactly one recovery")
+			}
+		})
+	}
+}
+
+func TestRecoveryUnavailableWaitsForExplicitOpen(t *testing.T) {
+	for _, reason := range []string{"recovery", "confirmation"} {
+		t.Run(reason, func(t *testing.T) {
+			m := NewMenuBarService(nil, nil, nil)
+			resumed := 0
+			reopen := func() { resumed++ }
+			if !m.BeginRecovery(reopen) || m.shouldQuit(false) {
+				t.Fatal("another quit bypassed recovery")
+			}
+			if reason == "confirmation" {
+				m.QuitForRecovery(true, reopen)
+				m.asking = true
+				m.answerQuit(quitUnavailable)
+			} else {
+				m.EndRecovery(reopen)
+			}
+			if resumed != 0 || m.RestartRequested() || m.quitting.Load() {
+				t.Fatal("dialog failure restarted, quit or automatically reopened")
+			}
+			m.Open("app", "", "")
+			m.Open("app", "", "")
+			if resumed != 1 || !m.BeginRecovery(reopen) || !m.shouldQuit(true) || m.EndRecovery(nil) {
+				t.Fatal("reopen was lost, duplicated or survived shutdown")
+			}
+		})
+	}
+}
+
+func TestRecoveryCompetesWithInstall(t *testing.T) {
+	m := &MenuBarService{}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var recovery, update bool
+	wg.Go(func() { <-start; recovery = m.BeginRecovery(nil) })
+	wg.Go(func() { <-start; update = m.queueQuit(&quitIntent{install: func() error { return nil }}) })
+	close(start)
+	wg.Wait()
+	if recovery == update {
+		t.Fatalf("expected one modal owner; recovery=%v update=%v", recovery, update)
+	}
+}
+
+func TestRecoveryKeepsDraftWarningUntilNewDocument(t *testing.T) {
+	m := &MenuBarService{main: &menuWindowRecorder{}, drive: &DriveService{}}
+	ctx := previewTestContext(m.main)
+	m.MainPageLoading(1)
+	m.SetUnsaved(ctx, 1, "draft")
+	m.MainPageLoading(2) // reserved, but navigation has not issued a GET
+	m.SetUnsaved(ctx, 1, "")
+	if quitQuestion(nil, nil, m.unsaved) == "" {
+		t.Fatal("recovery quit could silently discard the draft")
+	}
+	m.SetUnsaved(ctx, 2, "")
+	if quitQuestion(nil, nil, m.unsaved) != "" {
+		t.Fatal("warning outlived replacement document")
+	}
+}
+
+func TestMenuBarDeferredWorkspaceOpen(t *testing.T) {
+	main := &menuWindowRecorder{}
+	m := NewMenuBarService(&DriveService{}, nil, nil)
+	m.main, m.dispatch = main, func(fn func()) { fn() }
+	var ready, watched uint
+	m.SetMainWake(func(page uint) {
+		if watched == 0 && (len(main.calls) != 0 || main.wakes != 0) {
+			t.Fatal("watcher started after window display or delivery")
+		}
+		watched = page
+	})
+	m.SetPageUsable(func(page uint) bool { return page == ready })
+	m.hidden.Store(true)
+	m.MainPageLoading(1)
+	m.MainWindowReady(1)
+	if !m.MainHidden() || watched != 0 {
+		t.Fatal("hidden startup armed a workspace timer")
+	}
+	m.Open("files", "", "")
+	ctx := previewTestContext(main)
+	if watched != 1 || m.MainHidden() || m.NextOpen(ctx, 1) != nil {
+		t.Fatal("wake skipped the timer or exposed an early delivery")
+	}
+	before := main.wakes
+	m.ResumeMainOpens(2)
+	if main.wakes != before {
+		t.Fatal("a different document resumed the queue")
+	}
+	ready = 1
+	m.ResumeMainOpens(1)
+	if got := m.NextOpen(ctx, 1); main.wakes != before+1 || got == nil || got.Target != "files" {
+		t.Fatal("workspace failed to receive the pending destination")
 	}
 }
 

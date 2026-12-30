@@ -13,7 +13,7 @@ vi.mock("./store", () => ({
 }));
 import VideoWorksView from "./components/VideoWorksView.vue";
 import { play } from "./store";
-import { cancelMediaLibraryLoad, continueLibrary, dropAccountMediaLibrary, filterLibrary, groupLibrary, libraryQueue, loadMediaLibrary, mediaLibrary, saveLibraryOverride, type LibraryFile, type LibraryOverride } from "./medialibrary";
+import { cancelMediaLibraryLoad, continueLibrary, dropAccountMediaLibrary, filterLibrary, groupLibrary, libraryQueue, loadMediaLibrary, mediaLibrary, refreshLibraryPosition, saveLibraryOverride, type LibraryFile, type LibraryOverride } from "./medialibrary";
 
 function file(id: string, name: string, folders: [string, string][] = []): LibraryFile {
   return {
@@ -97,6 +97,21 @@ describe("library identities", () => {
     expect(libraryQueue(newer, newer.episodes[0].versions[0]).map(entry => entry.id)).toEqual(["a", "c"]);
     const [done] = groupLibrary(files, [record("a", 100), record("c", 100)]);
     expect(continueLibrary(done).entry.id).toBe("a");
+  });
+
+  it("continues the newest replay when a fast clock orders episodes one tick apart", () => {
+    const [work] = groupLibrary([file("a", "Example.S01E01.mkv"), file("b", "Example.S01E02.mkv")], [
+      record("b", 60), record("a", 30, 100, "2026-10-22T08:00:00.000000001Z"),
+      record("b", 15, 100, "2026-10-22T08:00:00.000000002Z"),
+    ]);
+    expect(continueLibrary(work).history).toMatchObject({ fileId: "b", position: 15 });
+  });
+  it("keeps a replay ahead of an older episode even after a fast device set the clock", () => {
+    const [work] = groupLibrary([file("a", "Example.S01E01.mkv"), file("b", "Example.S01E02.mkv")], [
+      { ...record("a", 60, 100, "2026-10-22T10:00:00Z"), revision: "2026-10-22T10:00:00Z" },
+      { ...record("b", 15), revision: "2026-10-22T10:00:00.000000001Z" },
+    ]);
+    expect(continueLibrary(work).history).toMatchObject({ fileId: "b", position: 15, playedAt: "2026-10-22T08:00:00Z" });
   });
 
   it("manual ids group unknown files without conflating explicit same-title works", () => {
@@ -223,6 +238,25 @@ describe("library account lifecycle", () => {
     expect(backend.calls.filter((call) => call.name === "MediaLibraryPage")).toHaveLength(calls);
   });
 
+  it("keeps a live rewind ahead of pending local and cloud snapshots", async () => {
+    // @ts-expect-error TypeScript 4.9 lacks ES2024 Promise declarations; tests run on Node 24.
+    const local = Promise.withResolvers<RecentPlay[]>();
+    // @ts-expect-error TypeScript 4.9 lacks ES2024 Promise declarations; tests run on Node 24.
+    const cloud = Promise.withResolvers<RecentPlay[]>();
+    backend.answers.set("LocalPlayHistory", () => local.promise);
+    backend.answers.set("MediaLibraryHistory", () => cloud.promise);
+    backend.answers.set("MediaLibraryPage", account => ({ account, ready: true, revision: "r", total: 1, next: "", files: [file("one", "Example.2026.mkv")] }));
+    backend.answers.set("LocalPlaybackPosition", () => record("one", 25, 100, "2026-10-22T08:00:00.000000001Z"));
+    const loading = loadMediaLibrary("a");
+    refreshLibraryPosition("a", "one");
+    local.resolve([record("one", 99)]);
+    await loading;
+    expect(continueLibrary(mediaLibrary.works[0]).history?.position).toBe(25);
+    cloud.resolve([record("one", 90)]);
+    await cloud.promise;
+    expect(continueLibrary(mediaLibrary.works[0]).history?.position).toBe(25);
+  });
+
   it("abandons hidden-view pages and cloud history even after a new same-account load finishes", async () => {
     // @ts-expect-error TypeScript 4.9 lacks ES2024 Promise declarations; tests run on Node 24.
     const oldPage = Promise.withResolvers<unknown>();
@@ -294,7 +328,7 @@ describe("library account lifecycle", () => {
       expect(host.querySelector(".episode .filename")?.textContent).toBe(files[1].entry.name);
       expect(host.querySelector(".work-actions")?.textContent).toContain("1 / 2");
       host.querySelector<HTMLButtonElement>(".episode-actions > div > button")!.click();
-      expect(play).toHaveBeenCalledWith(files[1].entry, [files[1].entry, files[2].entry], 30);
+      expect(play).toHaveBeenCalledWith(files[1].entry, [files[1].entry, files[2].entry], "resume");
       host.querySelector<HTMLButtonElement>(".work-head button")!.click();
       await nextTick();
       expect(host.querySelector(".work-card .watch-state")?.textContent).toContain("观看中");

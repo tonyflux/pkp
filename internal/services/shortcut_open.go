@@ -30,6 +30,8 @@ func (d *DriveService) shortcutBrowser(ctx context.Context, id uint) (viewerWind
 }
 
 // ShortcutChild checks ancestry and parent again when opening a file.
+//
+//wails:ignore
 func (d *DriveService) ShortcutChild(ctx context.Context, windowID uint, parent, id string) (ShortcutTarget, error) {
 	view, err := d.shortcutBrowser(ctx, windowID)
 	if err != nil || !drive.ValidShareID(parent) {
@@ -161,9 +163,13 @@ func (d *DriveService) ShortcutPlaylist(ctx context.Context, account, parent, ca
 }
 
 // PlayShortcut uses the actual PLAY response as the final identity check.
-func (d *DriveService) PlayShortcut(account, id, parent, category string, position, speed float64) (string, error) {
+// Fallback means cloud progress was unknown, not that no record exists.
+// The returned ID identifies this open in the player state stream.
+func (d *DriveService) PlayShortcut(account, id, parent, category string, position, speed float64, fallback bool) (int64, error) {
 	if account == "" || !drive.ValidShareID(id) || d.shortcutLocked() || category != "video" && category != "audio" {
-		return "", errShortcutInvalid
+		return 0, errShortcutInvalid
 	}
-	return d.play(account, id, max(position, 0), &speed, &Entry{ParentID: parent, Category: category})
+	shortcut := shortcutPlay{parent: parent, category: category}
+	_, err := d.play(account, id, max(position, 0), &speed, fallback, &shortcut)
+	return shortcut.playID, err
 }

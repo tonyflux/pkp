@@ -2,6 +2,7 @@ package foldersync
 
 import (
 	"context"
+	"errors"
 	"path"
 	"sort"
 	"strings"
@@ -114,8 +115,15 @@ func (m *Manager) restoreChildren(ctx context.Context, r *runtimePair, b Backend
 		if child.Committed {
 			continue
 		}
+		// The parent must stay uncommitted: removal reviews its skipped children.
+		if removing && r.record.privateOperation(child) {
+			partial = true
+			continue
+		}
 		if err := m.runOperation(ctx, r, b, child, removing); err != nil {
-			return err
+			if !removing || !errors.Is(err, ErrPrivate) || !child.unsubmitted(&r.record) {
+				return err
+			}
 		}
 		partial = partial || !child.Committed
 	}

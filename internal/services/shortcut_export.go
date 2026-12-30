@@ -34,20 +34,13 @@ func (d *DriveService) CancelShortcutExport(id uint64) {
 	}
 }
 
-func (d *DriveService) stopShortcuts(cause error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.shortcutCancel != nil {
-		d.shortcutCancel(cause)
-	}
-}
-
 type shortcutBatch struct {
 	shortcutPlatform
 	config, directory, stageName string
 	out, stage, private, records *os.Root
 	src, dst                     *os.File
 	owner                        *accountSession
+	volume                       shortcutVolume
 	parents                      shortcutParents
 	next                         map[string]int
 }
@@ -210,7 +203,7 @@ func (d *DriveService) ExportShortcuts(ctx context.Context, batchID uint64, item
 		case err == nil:
 			result.Created++
 			result.Filename = name
-		case err == errAppLocked || err == errShortcutMoved:
+		case err == errAppLocked || err == errShortcutMoved || err == errShortcutVolume:
 			result.Stopped = err.Error()
 		case ctx.Err() != nil:
 			result.stop(ctx)
@@ -288,9 +281,9 @@ func (d *DriveService) exportShortcut(ctx context.Context, b *shortcutBatch, a l
 	if err != nil {
 		return "", errShortcutSave
 	}
-	origin, err := writeShortcut(b.stage, key, data, b.directory)
+	origin, err := writeShortcut(b.stage, key, data, b)
 	if err != nil {
-		return "", errShortcutSave
+		return "", err
 	}
 	published := false
 	defer func() {
@@ -347,10 +340,8 @@ func writeShortcutRecord(root *os.Root, name string, record shortcutRecord) erro
 	if err != nil || len(body) > 2048 {
 		return errShortcutSave
 	}
-	if _, err := writeShortcut(root, name, body, ""); err != nil {
-		return errShortcutSave
-	}
-	return nil
+	_, err = writeShortcut(root, name, body, nil)
+	return err
 }
 
 // Only removal of this owner waits for publication, not other account operations.

@@ -15,6 +15,7 @@ import Orbit from "./Orbit.vue";
 import RangeSlider from "./RangeSlider.vue";
 import SelectMenu from "./SelectMenu.vue";
 import SeekSettings from "./SeekSettings.vue";
+import PlaybackResumeToast from "./PlaybackResumeToast.vue";
 import SpeedOptions from "./SpeedOptions.vue";
 import { Window } from "@wailsio/runtime";
 import Thumb from "./Thumb.vue";
@@ -36,6 +37,7 @@ import {
   playingOwner,
   playNextTrack,
   playPreviousTrack,
+  resumeToast,
   setFullscreen,
   setPlayMode,
   stopPlayback,
@@ -48,7 +50,7 @@ import {
 import type { AudioDetails, PlayerTrack } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import { t, N_, i18n } from "../i18n";
 
-defineProps<{ windowed?: boolean }>();
+const props = defineProps<{ windowed?: boolean }>();
 const state = computed(() => player.state);
 const speedOpen = ref(false);
 const seekSettingsOpen = ref(false);
@@ -81,12 +83,16 @@ const returnLabel = computed(() => {
 // this one's cover or title while its own are on the way.
 const details = ref<AudioDetails | null>(null);
 watch(
-  () => [entry.value?.id, state.value.loading, state.value.duration > 0] as const,
-  async ([id, loading, loaded]) => {
-    if (details.value && details.value.fileId !== id) details.value = null;
-    if (!id || loading || !loaded || details.value?.fileId === id) return;
+  [() => entry.value?.id, () => entry.value?.account, () => props.windowed ? player.ownerInfo?.id : player.owner,
+    () => state.value.playId, () => !state.value.loading && state.value.duration > 0],
+  async ([id, account, owner, , ready], _, onCleanup) => {
+    // The same file ID can reappear under a different owner or playback.
+    details.value = null;
+    if (!id || !ready || (account && account !== owner)) return;
+    let current = true;
+    onCleanup(() => { current = false; });
     const got = await audioDetails(id);
-    if (got && entry.value?.id === id) details.value = got;
+    if (current) details.value = got;
   },
   { immediate: true },
 );
@@ -362,6 +368,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         </div>
       </aside>
     </main>
+    <PlaybackResumeToast v-if="resumeToast" :key="resumeToast.id" :notice="resumeToast" class="music-resume" />
   </section>
 </template>
 
@@ -378,6 +385,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
   --progress-from: var(--tone);
   --tone: color-mix(in srgb, var(--accent) 65%, white);
   container: music / size;
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -865,6 +873,13 @@ h1 {
   padding: 28px 18px 22px;
   border: 1px solid var(--line);
   background: #262628;
+}
+
+.music-resume {
+  position: absolute;
+  bottom: 24px;
+  right: 24px;
+  max-width: calc(100% - 48px);
 }
 
 .queue-top {

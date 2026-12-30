@@ -1,5 +1,7 @@
+import { invoke } from "./startup-runtime";
 import { createApp } from "vue";
-import { Events, System } from "@wailsio/runtime";
+import { Events } from "@wailsio/runtime";
+import { mountMain } from "./startup";
 import { DriveService } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import { applyLanguageState, prepareLanguage } from "./i18n";
 import type * as store from "./store";
@@ -13,6 +15,9 @@ declare global {
     pkp?: typeof store;
   }
 }
+
+const startup = window.pkpStartup;
+startup?.progress("entry");
 
 // The host can be locked. Never wait for its Language RPC before mounting
 // the lock screen, and never let a late reply undo a more recent event.
@@ -35,14 +40,22 @@ const roots = {
   edgedock: () => import("./EdgeDockWindow.vue"),
   main: () => import("./MainWindow.vue"),
 };
-void Promise.all([roots[role](), languageReady]).then(async ([{ default: component }]) => {
+async function loadRoot() {
+  const [root] = await Promise.all([roots[role](), languageReady]);
   // The dev harness must not pull the workspace into either utility window.
   if (import.meta.env.DEV && role !== "menubar" && role !== "edgedock") window.pkp = await import("./store");
-  createApp(component).mount("#app");
-  if (mainPage) System.invoke(`pkp:mounted:${mainPage}`);
-}).catch(error => {
-  if (role !== "viewer" && role !== "player") throw error;
-  // A missing entry chunk fails before the component can report its mount.
-  console.error(error);
-  return DriveService.ContentReady(false);
-});
+  return root;
+}
+
+if (mainPage) {
+  void mountMain(loadRoot, mainPage, invoke, startup);
+} else {
+  void loadRoot().then(({ default: component }) => {
+    createApp(component).mount("#app");
+  }).catch(error => {
+    if (role !== "viewer" && role !== "player") throw error;
+    // A missing entry chunk fails before the component can report its mount.
+    console.error(error);
+    return DriveService.ContentReady(false);
+  });
+}

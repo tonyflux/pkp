@@ -230,10 +230,12 @@ func (d *DriveService) SetMediaLibraryOverride(account, fileID string, value *Li
 	return os.Rename(tmp.Name(), path)
 }
 
-func (d *DriveService) removeMediaLibraryFile(key string) {
+func (d *DriveService) removeMediaLibraryFile(key string) error {
 	mediaLibraryMu.Lock()
 	defer mediaLibraryMu.Unlock()
-	if err := os.Remove(d.mediaLibraryPath(key)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		d.log.Warn("drive: could not remove media library record", "account", key, "error", err)
+	err := os.Remove(d.mediaLibraryPath(key))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
+	return err
 }

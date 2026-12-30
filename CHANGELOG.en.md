@@ -2,6 +2,27 @@
 
 [简体中文](CHANGELOG.md) · English
 
+## Unreleased
+
+- Wait for the main window to render, allow slow starts and resend missed acknowledgements. Keep pending external requests across reloads without reopening shortcuts twice. Offer native recovery if the Windows main window stops responding and cannot recover.
+- Reload, restart, view redacted diagnostics or quit from the recovery dialog. Multiple startup failures in one run leave a single startup report, with no immediate feedback prompt after recovery.
+
+- Choose Google, Apple or Facebook directly in PKP when signing in, adding an account or signing in again. Your browser opens the selected provider automatically, then PikPak asks you to confirm the device.
+- Cancelling, closing the main window or clearing local accounts stops pending QR and social sign-in. PKP asks you to close the previous tab before reopening or switching providers and skips polling if the browser fails to launch. Fixed lost sign-in results, stale accounts after rapid switches and skipped playback preferences.
+- Clearing local accounts from any window reloads the main window and closes detached players and viewers. Even if cleanup only partly succeeds, unlocking no longer resumes previously queued operations. Once password sign-in starts saving, wait for the result.
+- PKP stays locked if clearing accounts or the standalone password fails, so you can retry. It warns if some local records could not be cleared. Passwords are no longer remembered by default when preferences cannot be read, and expired sessions no longer report a successful sign-in.
+- PKP stays locked and preserves existing settings if they can’t be read. Fixed late unlock replies across windows and saved passwords left behind after opting out. Credential store failures are now reported.
+- PKP sign-in now supports automatic sync of interface and player preferences and the latest 50 plays and positions. Existing users can opt in under Settings → Accounts. Clearing history also syncs without deleting official PikPak history. The player remembers manually selected audio and subtitle languages, including subtitles off.
+- Improve cross-account shortcut playback and resume pending syncs after unlock. New plays stay ahead of previously synced history even when device clocks differ. Old track menus can no longer change audio or subtitles after a file or quality switch.
+- Recheck playback progress when confirming a resume and update work cards after seeking while paused or collapsing the player. Normal quit attempts a final sync. Use **Sync now** to allow extra time to verify a backlog.
+- Prevent cleared plays returning, stale offline preferences overwriting newer choices, or native subtitles returning during quality switches. Protect App Lock and privacy choices if local settings are damaged.
+
+- Changing the local sync folder moves file monitoring to the new folder and releases the old empty staging area. Review unconfirmed changes in protected folders before unlinking.
+- Prevent pending resume requests from restoring cleared history and save the new position when closing immediately after restarting playback.
+- LAN sharing, new share links and whole-drive sync exclude the `/.pkp` credentials folder. Recognized local credential copies stay protected after changing the sync destination. Changing the identity endpoint requires fresh consent. Retry an unsaved sign-out choice in Accounts.
+- Fix missing startup retry after unlock, overlapping dialogs, and brief offline shortcut playback masking a previous resume position.
+- [Passwordless PKP sign-in](PRIVACY.en.md#optional-passwordless-pkp-sign-in-and-preference-backups) requires approval per account on each device. Identity and preferences can then sign in automatically, with manual theme and file view backups and restores. Keep `/.pkp/identity.json` and `/.pkp/login.json` private. Declining or disabling sign-in does not affect configured license recovery.
+
 ## 1.0.7 · 2026-12-27
 
 - Create desktop shortcuts for cloud files and folders, individually or in batches, without downloading the originals. Rename shortcuts in place without changing their target. Windows uses native `.lnk` files; macOS and Linux use `.pkp` files.

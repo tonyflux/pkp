@@ -238,6 +238,51 @@ func TestTelemetryOffForgetsTheInstallAndCollectsNothing(t *testing.T) {
 	}
 }
 
+func TestTelemetryUnreadableSettingsSuspendWithoutDeleting(t *testing.T) {
+	dir := t.TempDir()
+	u, server, clock := newTelemetryForTest(t, dir)
+	u.RecordActivity()
+	path := filepath.Join(dir, telemetryFileName)
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.set(clock.now().AddDate(0, 0, 1))
+	for _, broken := range []string{`{"usageStatsEnabled":false,`, `null`, `{"usageStatsEnabled":null}`, `{"parallelUploads":"bad"}`} {
+		if err := os.WriteFile(u.drive.settingsPath(), []byte(broken), 0600); err != nil {
+			t.Fatal(err)
+		}
+		u.RecordActivity()
+		if err := u.send(t.Context()); err != nil || len(server.reports) != 0 {
+			t.Fatal("reported while settings were unreadable", err)
+		}
+		again, receiver, _ := newTelemetryForTest(t, dir)
+		if state := again.State(); state.Enabled || state.NeedsNotice {
+			t.Fatalf("unreadable settings treated as fresh: %+v", state)
+		}
+		again.RecordActivity()
+		if err := again.send(t.Context()); err != nil || len(receiver.reports) != 0 {
+			t.Fatal("restart sent pending activity", err)
+		}
+		if state, err := again.SetEnabled(true); err == nil || state.Enabled {
+			t.Fatal("enabled reporting over invalid settings", err)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(saved, got) {
+			t.Fatal("failed read changed saved activity", err)
+		}
+	}
+	if err := os.WriteFile(u.drive.settingsPath(), []byte(`{"usageStatsEnabled":true,"usageStatsNoticeSeen":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if state := u.State(); !state.Enabled || state.NeedsNotice {
+		t.Fatal("repaired telemetry settings did not resume", state)
+	}
+	u.RecordActivity()
+	if err := u.send(t.Context()); err != nil || len(server.reports) != 1 || len(server.last(t).Days) != 2 {
+		t.Fatal("recovery lost pending days", err)
+	}
+}
+
 func TestTelemetryDefaultOnAndLegacyMigration(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

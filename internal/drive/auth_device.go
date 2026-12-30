@@ -15,7 +15,7 @@ import (
 )
 
 // DeviceAuthorization is a short-lived authorization challenge, not a session.
-// DeviceCode must stay in memory; only URL is intended for the QR display.
+// DeviceCode stays in memory; only URL may reach the QR display or browser.
 type DeviceAuthorization struct {
 	DeviceCode string
 	URL        string
@@ -40,6 +40,7 @@ func (m *TokenManager) BeginDeviceAuthorization(ctx context.Context) (DeviceAuth
 	}
 	var response struct {
 		DeviceCode string          `json:"device_code"`
+		UserCode   string          `json:"user_code"`
 		URL        string          `json:"verification_uri_complete"`
 		ExpiresIn  json.RawMessage `json:"expires_in"`
 		Interval   json.RawMessage `json:"interval"`
@@ -49,8 +50,8 @@ func (m *TokenManager) BeginDeviceAuthorization(ctx context.Context) (DeviceAuth
 	}
 	expiry, expiryOK := deviceDuration(response.ExpiresIn)
 	interval, intervalOK := deviceDuration(response.Interval)
-	u, urlErr := url.Parse(response.URL)
-	if strings.TrimSpace(response.DeviceCode) == "" || urlErr != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || !expiryOK || !intervalOK || interval > expiry {
+	if strings.TrimSpace(response.DeviceCode) == "" || !expiryOK || !intervalOK || interval > expiry ||
+		!validDevicePage(response.URL, m.cfg.Profile.ClientID, response.UserCode) {
 		return DeviceAuthorization{}, errors.New("drive: incomplete device authorization response")
 	}
 	return DeviceAuthorization{
@@ -59,6 +60,19 @@ func (m *TokenManager) BeginDeviceAuthorization(ctx context.Context) (DeviceAuth
 		ExpiresAt:  time.Now().Add(expiry),
 		Interval:   interval,
 	}, nil
+}
+
+// The server expands the requested scope. Preserve its encoding, but bind
+// the approval page to the client and public code of this challenge.
+func validDevicePage(raw, clientID, userCode string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host != "mypikpak.com" || u.User != nil || u.EscapedPath() != "/drive/qr-login" || strings.Contains(raw, "#") {
+		return false
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	return err == nil && len(q) == 3 && len(q["client_id"]) == 1 && q.Get("client_id") == clientID &&
+		len(q["user_code"]) == 1 && strings.TrimSpace(userCode) != "" && q.Get("user_code") == userCode &&
+		len(q["scope"]) == 1 && strings.TrimSpace(q.Get("scope")) != ""
 }
 
 // PollDeviceAuthorization exchanges a challenge for credentials. The caller

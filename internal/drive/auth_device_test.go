@@ -18,6 +18,7 @@ func TestDeviceAuthorizationIdentityAndNoCommit(t *testing.T) {
 	profile := AndroidProfile()
 	profile.ClientID = "configured-android-client"
 	profile.UserAgent = "configured-android-agent"
+	page := "https://mypikpak.com/drive/qr-login?client_id=" + profile.ClientID + "&scope=user&user_code=display"
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -38,7 +39,7 @@ func TestDeviceAuthorizationIdentityAndNoCommit(t *testing.T) {
 			if want := map[string]string{"client_id": profile.ClientID, "scope": "user"}; !reflect.DeepEqual(body, want) {
 				t.Errorf("challenge body = %v, want %v", body, want)
 			}
-			writeJSON(w, map[string]any{"device_code": "private-challenge", "verification_uri_complete": "https://mypikpak.com/authorize?code=qr", "expires_in": 300, "interval": "2"})
+			writeJSON(w, map[string]any{"device_code": "private-challenge", "user_code": "display", "verification_uri_complete": page, "expires_in": 300, "interval": "2"})
 		case "/v1/auth/token":
 			if want := map[string]string{"client_id": profile.ClientID, "grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": "private-challenge"}; !reflect.DeepEqual(body, want) {
 				t.Errorf("poll body = %v, want %v", body, want)
@@ -75,7 +76,7 @@ func TestDeviceAuthorizationIdentityAndNoCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if challenge.DeviceCode != "private-challenge" || challenge.URL != "https://mypikpak.com/authorize?code=qr" || challenge.Interval != 2*time.Second || challenge.ExpiresAt.Before(before.Add(300*time.Second)) || challenge.ExpiresAt.After(time.Now().Add(300*time.Second)) {
+	if challenge.DeviceCode != "private-challenge" || challenge.URL != page || challenge.Interval != 2*time.Second || challenge.ExpiresAt.Before(before.Add(300*time.Second)) || challenge.ExpiresAt.After(time.Now().Add(300*time.Second)) {
 		t.Fatalf("invalid challenge: %#v", challenge)
 	}
 	for _, wantState := range []string{"waiting", "complete"} {
@@ -145,17 +146,37 @@ func TestDeviceAuthorizationPollStatesAndPrivacy(t *testing.T) {
 }
 
 func TestDeviceAuthorizationRejectsIncompleteResponses(t *testing.T) {
+	page := "https://mypikpak.com/drive/qr-login?client_id=" + AndroidProfile().ClientID + "&scope=user&user_code=display"
+	grant := func(link string, expiry, interval int) map[string]any {
+		return map[string]any{"device_code": "code", "user_code": "display", "verification_uri_complete": link, "expires_in": expiry, "interval": interval}
+	}
+	missingDevice := grant(page, 300, 2)
+	delete(missingDevice, "device_code")
+	missingExpiry := grant(page, 300, 2)
+	delete(missingExpiry, "expires_in")
 	cases := []struct {
 		name  string
 		begin bool
 		body  map[string]any
 	}{
-		{"missing device code", true, map[string]any{"verification_uri_complete": "https://example.com/auth", "expires_in": 300, "interval": 2}},
-		{"missing authorization URL", true, map[string]any{"device_code": "code", "expires_in": 300, "interval": 2}},
-		{"unsafe authorization URL", true, map[string]any{"device_code": "code", "verification_uri_complete": "javascript:alert(1)", "expires_in": 300, "interval": 2}},
-		{"missing expiry", true, map[string]any{"device_code": "code", "verification_uri_complete": "https://example.com/auth", "interval": 2}},
-		{"zero interval", true, map[string]any{"device_code": "code", "verification_uri_complete": "https://example.com/auth", "expires_in": 300, "interval": 0}},
-		{"interval exceeds expiry", true, map[string]any{"device_code": "code", "verification_uri_complete": "https://example.com/auth", "expires_in": 1, "interval": 2}},
+		{"missing device code", true, missingDevice},
+		{"missing authorization URL", true, grant("", 300, 2)},
+		{"unsafe authorization URL", true, grant("javascript:alert(1)", 300, 2)},
+		{"other origin", true, grant(strings.Replace(page, "mypikpak.com", "example.com", 1), 300, 2)},
+		{"insecure scheme", true, grant(strings.Replace(page, "https:", "http:", 1), 300, 2)},
+		{"user info", true, grant(strings.Replace(page, "mypikpak.com", "other@mypikpak.com", 1), 300, 2)},
+		{"other path", true, grant(strings.Replace(page, "qr-login", "login", 1), 300, 2)},
+		{"fragment", true, grant(page+"#token", 300, 2)},
+		{"wrong parameter", true, grant(strings.Replace(page, "user_code", "device_code", 1), 300, 2)},
+		{"blank code", true, grant(strings.TrimSuffix(page, "display"), 300, 2)},
+		{"other client", true, grant(strings.Replace(page, AndroidProfile().ClientID, WebClientID, 1), 300, 2)},
+		{"other code", true, grant(page+"2", 300, 2)},
+		{"duplicate client", true, grant(page+"&client_id=other", 300, 2)},
+		{"duplicate code", true, grant(page+"&user_code=another", 300, 2)},
+		{"extra parameter", true, grant(page+"&redirect=elsewhere", 300, 2)},
+		{"missing expiry", true, missingExpiry},
+		{"zero interval", true, grant(page, 300, 0)},
+		{"interval exceeds expiry", true, grant(page, 1, 2)},
 		{"missing access", false, map[string]any{"refresh_token": "refresh", "sub": "sub", "expires_in": 3600}},
 		{"missing refresh", false, map[string]any{"access_token": "access", "sub": "sub", "expires_in": 3600}},
 		{"missing subject", false, map[string]any{"access_token": "access", "refresh_token": "refresh", "expires_in": 3600}},

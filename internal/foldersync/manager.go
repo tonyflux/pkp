@@ -132,6 +132,19 @@ func (m *Manager) readBaseline(v *pairRecord) (map[string]baseline, error) {
 		b.Version != v.Version || treeDigest(b) != v.BaselineHash || !validBaseline(b.Entries) {
 		return nil, errors.Join(ErrRepair, err)
 	}
+	// Read into a detached snapshot: recovery during removal does not hold mu.
+	s := *v.Snapshot
+	v.excludeLegacyMirrors(&s, b.Entries)
+	if len(s.private) != 0 {
+		for rel := range b.Entries {
+			if s.private.blocks(rel, v.Identity, false) {
+				delete(b.Entries, rel)
+			}
+		}
+	}
+	m.mu.Lock()
+	v.Snapshot.private, v.Snapshot.Skipped = s.private, s.Skipped
+	m.mu.Unlock()
 	return b.Entries, nil
 }
 
@@ -196,6 +209,9 @@ func (p Pair) clone() Pair {
 	if p.DeletePlan != nil {
 		p.DeletePlan = new(p.DeletePlan.clone())
 	}
+	if p.RemovalReview != nil {
+		p.RemovalReview = &RemovalReview{ID: p.RemovalReview.ID, Items: slices.Clone(p.RemovalReview.Items)}
+	}
 	return p
 }
 
@@ -223,7 +239,7 @@ func (m *Manager) Summaries() []PairSummary {
 	out := make([]PairSummary, 0, len(m.pairs))
 	for _, r := range m.pairs {
 		p := &r.record.Pair
-		out = append(out, PairSummary{ID: p.ID, Account: p.Account, State: p.State, HasIssues: len(p.Issues) != 0, Progress: p.Progress})
+		out = append(out, PairSummary{ID: p.ID, Account: p.Account, State: p.State, HasIssues: len(p.Issues) != 0 || p.RemovalReview != nil, Progress: p.Progress})
 	}
 	m.mu.Unlock()
 	if len(out) > 1 {
@@ -252,6 +268,9 @@ func (m *Manager) Overview() Overview {
 			DetailsVersion: r.detailsVersion, ActivityCount: len(p.Activities),
 			IssueCount: len(p.Issues), HasDeletePlan: p.DeletePlan != nil,
 		}
+		if p.RemovalReview != nil {
+			row.RemovalReviewID = p.RemovalReview.ID
+		}
 		row.Deletes = maps.Clone(p.Deletes)
 		out.Pairs = append(out.Pairs, row)
 	}
@@ -270,7 +289,7 @@ func (m *Manager) Details(account, id string) *PairDetails {
 		return nil
 	}
 	p := r.record.Pair.clone()
-	return &PairDetails{Version: r.detailsVersion, Issues: p.Issues, Activities: p.Activities, DeletePlan: p.DeletePlan}
+	return &PairDetails{Version: r.detailsVersion, Issues: p.Issues, Activities: p.Activities, DeletePlan: p.DeletePlan, RemovalReview: p.RemovalReview}
 }
 
 func (m *Manager) notify() {
@@ -300,18 +319,13 @@ func (m *Manager) startLocked(r *runtimePair) {
 }
 func (m *Manager) loop(r *runtimePair) {
 	defer m.wg.Done()
-	m.mu.Lock()
-	identity := r.record.Identity
-	m.mu.Unlock()
-	stopWatch, _ := syncfs.Watch(m.ctx, identity, func() {
-		select {
-		case r.hints <- struct{}{}:
-		default:
+	var watched syncfs.Identity
+	var stopWatch func()
+	defer func() {
+		if stopWatch != nil {
+			stopWatch()
 		}
-	})
-	if stopWatch != nil {
-		defer stopWatch()
-	}
+	}()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -321,22 +335,26 @@ func (m *Manager) loop(r *runtimePair) {
 		case <-r.stop:
 			return
 		case <-r.wake:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
 			timer.Reset(0)
 		case <-r.hints:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
 			timer.Reset(7 * time.Second)
 		case <-timer.C:
+			// Start wakes this same loop after an edit, including when paused.
+			m.mu.Lock()
+			identity := r.record.Identity
+			m.mu.Unlock()
+			if stopWatch == nil || watched != identity {
+				if stopWatch != nil {
+					stopWatch()
+				}
+				watched = identity
+				stopWatch, _ = syncfs.Watch(m.ctx, identity, func() {
+					select {
+					case r.hints <- struct{}{}:
+					default:
+					}
+				})
+			}
 			m.reconcile(r)
 			timer.Reset(2 * time.Minute)
 		}
@@ -449,7 +467,7 @@ func (m *Manager) BeginEdit(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err = m.settlePending(ctx, r, false); err != nil {
+	if err = m.settlePending(ctx, r, false, ""); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -492,7 +510,7 @@ func (m *Manager) Preview(ctx context.Context, c Config) (Preview, error) {
 		m.mu.Lock()
 		pending := false
 		for _, op := range old.record.Operations {
-			if op.started() {
+			if op.started() || op.hasSubmission() {
 				pending = true
 				break
 			}
@@ -515,12 +533,16 @@ func (m *Manager) Preview(ctx context.Context, c Config) (Preview, error) {
 		m.mu.Lock()
 		r := old.record
 		owner = r.Owner
-		if !resetBaseline(r.Pair.Config, c) && !r.Repair {
-			// runMu excludes baseline/snapshot writers through planning.
-			// The pending preview only retains the newly collected snapshot.
-			base = r.Baseline
-			previous = r.Snapshot
-			oldRoot = new(r.Root)
+		if id.SameDirectory(r.Identity) {
+			if !resetBaseline(r.Pair.Config, c) && !r.Repair {
+				// runMu pins both maps; planning only reads the current generation.
+				base = r.Baseline
+				previous = r.Snapshot
+				oldRoot = new(r.Root)
+			} else if r.Snapshot != nil {
+				// Reset comparison data, not known private subtrees.
+				previous = &snapshot{Skipped: r.Snapshot.Skipped}
+			}
 		}
 		m.mu.Unlock()
 	}
@@ -594,12 +616,18 @@ func (m *Manager) Start(ctx context.Context, previewID string) (Pair, *Preview, 
 	c := pending.preview.Config
 	var base map[string]baseline
 	var oldRoot *Node
+	rebind := false
 	if pending.old != nil {
 		pending.old.runMu.Lock()
 		defer pending.old.runMu.Unlock()
 		m.mu.Lock()
+		if !pending.old.editing || m.previews[previewID] != pending {
+			m.mu.Unlock()
+			return Pair{}, nil, ErrChanged
+		}
 		r := pending.old.record
-		if !resetBaseline(r.Pair.Config, c) && !r.Repair {
+		rebind = !pending.identity.SameDirectory(r.Identity)
+		if !rebind && !resetBaseline(r.Pair.Config, c) && !r.Repair {
 			// The existing pair owns this map until the checked cutover below.
 			base = r.Baseline
 			oldRoot = new(r.Root)
@@ -614,9 +642,23 @@ func (m *Manager) Start(ctx context.Context, previewID string) (Pair, *Preview, 
 		return Pair{}, nil, err
 	}
 	p := makePlan(c, pending.identity, s, base)
+	// The edit holds runMu and has no started operations. Release only the
+	// original pair's empty stage, outside the manager lock, after revalidation.
+	if rebind && !p.preview.Blocked && p.fingerprint == pending.fingerprint {
+		old := pending.old.record.Identity
+		if old.Path != pending.identity.Path {
+			// A disconnected old volume would look like a missing stage.
+			if err = syncfs.Validate(old); err != nil {
+				return Pair{}, nil, err
+			}
+		}
+		if err = m.releaseStage(ctx, pending.old); err != nil {
+			return Pair{}, nil, err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.previews[previewID] != pending || m.pairs[c.ID] != pending.old || m.withdrawals[c.Account]%2 != 0 {
+	if m.previews[previewID] != pending || m.pairs[c.ID] != pending.old || m.withdrawals[c.Account]%2 != 0 || pending.old != nil && !pending.old.editing {
 		return Pair{}, nil, context.Canceled
 	}
 	if err := m.editableLocked(pending.old); err != nil {

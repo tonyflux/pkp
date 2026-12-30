@@ -3,6 +3,8 @@
 package services
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -52,11 +54,23 @@ func (s *testDesktopService) portal(method string, fd dbus.UnixFD, options map[s
 	data := make([]byte, 64)
 	n, _ := file.Read(data)
 	s.calls <- testDesktopCall{method: method, contents: string(data[:n])}
+	return s.reply(options)
+}
+
+func (s *testDesktopService) OpenURI(parent, uri string, options map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
+	s.calls <- testDesktopCall{method: "OpenURI", uris: []string{uri}}
+	return s.reply(options)
+}
+
+func (s *testDesktopService) reply(options map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
 	token, ok := options["handle_token"].Value().(string)
 	if !ok {
 		return "", dbus.MakeFailedError(fmt.Errorf("missing handle token"))
 	}
 	handle := dbus.ObjectPath("/org/freedesktop/portal/desktop/request/test/" + token)
+	if s.response.Load() == 3 {
+		return handle, nil // leave the request pending until the caller's deadline
+	}
 	// Emitting before the method reply exercises the response subscription race.
 	if err := s.conn.Emit(handle, "org.freedesktop.portal.Request.Response", s.response.Load(), map[string]dbus.Variant{}); err != nil {
 		return "", dbus.MakeFailedError(err)
@@ -116,6 +130,29 @@ func TestLinuxFileManagerDBusProtocol(t *testing.T) {
 		uri, err := linuxFileURI(tc.path)
 		if err != nil || call.method != tc.method || len(call.uris) != 1 || call.uris[0] != uri {
 			t.Fatalf("unexpected file manager call: %+v, %v", call, err)
+		}
+	}
+}
+
+func TestLinuxSignInPortal(t *testing.T) {
+	service := startTestDesktopService(t, "org.freedesktop.portal.Desktop", "org.freedesktop.portal.OpenURI")
+	const page = "https://mypikpak.com/auth?type=apple&init=1&origin=abc%252Bdef"
+	for _, response := range []uint32{0, 1, 2, 3} {
+		service.response.Store(response)
+		limit := time.Second
+		if response == 3 {
+			limit = 150 * time.Millisecond
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		err := openSignInPage(ctx, page)
+		cancel()
+		want := []string{"opened", "failed", "failed", "unknown"}[response]
+		if signInLaunchResult(err) != want || (response == 3 && !errors.Is(err, context.DeadlineExceeded)) {
+			t.Fatalf("response %d: %v", response, err)
+		}
+		call := desktopTestCall(t, service)
+		if call.method != "OpenURI" || len(call.uris) != 1 || call.uris[0] != page {
+			t.Fatalf("unexpected browser dispatch: %+v", call)
 		}
 	}
 }

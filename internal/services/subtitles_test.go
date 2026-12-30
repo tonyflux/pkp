@@ -13,6 +13,42 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
+func TestSubtitleStyleStartupRejectionRetriesSameStyle(t *testing.T) {
+	p := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
+	d := NewDriveService(DriveOptions{ConfigDir: t.TempDir(), NoIndexSync: true, Logger: quiet()}, p)
+	// Bypass validation to force a real native rejection at the last property,
+	// after mpv has already changed scale and position.
+	style := SubtitleStyle{Scale: 1.5, Raise: 20, Color: "invalid"}
+	if err := d.native.applyStyle(style); err != nil {
+		t.Fatal(err)
+	}
+	reject := p.onStyleFailure
+	p.onStyleFailure = func(failed SubtitleStyle) {
+		if !p.startMu.TryLock() {
+			t.Fatal("startup held startMu while notifying the settings writer")
+		}
+		p.startMu.Unlock()
+		reject(failed)
+	}
+	t.Cleanup(func() { _ = p.ServiceShutdown() })
+	if err := p.ServiceStartup(t.Context(), application.ServiceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.MpvVersion(); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.mpv.SetProperty(t.Context(), "sub-scale", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.native.applyStyle(style); err == nil {
+		t.Fatal("startup rejection left the queued style cached as applied")
+	}
+	var scale float64
+	if err := p.mpv.GetProperty(t.Context(), "sub-scale", &scale); err != nil || scale != style.Scale {
+		t.Fatalf("same style not retried in mpv: scale=%v, %v", scale, err)
+	}
+}
+
 // Subtitle Style reaches mpv, is saved, survives into a new DriveService (the next
 // start) and refuses what mpv could not draw; the two shifts hold for one
 // video and are back at 0 for the next.

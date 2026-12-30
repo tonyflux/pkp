@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PlayHistoryPage, RecentPlay } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import type { Account, PlayHistoryPage, RecentPlay } from "../bindings/github.com/tonyflux/pkp/internal/services";
 
 const backend = vi.hoisted(() => {
   const answers = new Map<string, (...args: unknown[]) => unknown>();
@@ -17,7 +17,8 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => ({
   MenuBarService: backend.service(), NotifyService: backend.service(), TelemetryService: backend.service(),
 }));
 
-import { clearPlayHistory, drive, loadPlayHistory, loadPlays, playHistory, player, resumePlay, ui } from "./store";
+import { accounts, clearPlayHistory, collapsePlayer, drive, forgetPlay, loadPlayHistory, loadPlays, playbackRoaming, playHistory, player, refreshRoamedPlays, resumePlay, stopPlayback, ui } from "./store";
+import { dropAccountMediaLibrary, loadMediaLibrary, mediaLibrary } from "./medialibrary";
 
 const record = (id: string, position = 40, duration = 100): RecentPlay => ({
   fileId: id, name: `${id}.mp4`, thumbnail: "", position, duration,
@@ -29,8 +30,11 @@ const ids = () => playHistory.list.map((play) => play.fileId).sort();
 const calls = (name: string) => backend.calls.filter((call) => call.name === name);
 
 beforeEach(() => {
+  dropAccountMediaLibrary(mediaLibrary.account);
   backend.answers.clear();
+  playbackRoaming.clear();
   backend.calls.length = 0;
+  accounts.list = [{ id: "a" } as Account];
   drive.status = { accountId: "a", configured: true } as typeof drive.status;
   drive.plays = [record("old")];
   drive.playsLoaded = true;
@@ -48,7 +52,7 @@ beforeEach(() => {
   backend.answers.set("RecentPlays", () => []);
   backend.answers.set("ClearPlays", () => null);
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("playback history", () => {
   it("shows local records before cloud history finishes", async () => {
@@ -101,6 +105,94 @@ describe("playback history", () => {
     expect(playHistory.loading).toBe(false);
   });
 
+  it("does not let a late local snapshot undo a one-tick rewind", async () => {
+    backend.answers.set("LocalPlayHistory", () => [record("a", 40), record("z", 88)]);
+    backend.answers.set("PlayHistoryPage", () => page([{ ...record("z", 12), playedAt: "2026-10-22T08:00:00.000000001Z" }]));
+    await loadPlayHistory();
+    expect(playHistory.list[0]).toMatchObject({ fileId: "z", position: 12 });
+  });
+  it("compares official events by wall time and PKP rewinds by revision", async () => {
+    const fast = "2026-10-22T09:00:00Z";
+    const rewind = { ...record("pkp", 12), revision: fast };
+    backend.answers.set("LocalPlayHistory", () => [rewind, { ...record("mobile", 10), revision: fast }]);
+    backend.answers.set("PlayHistoryPage", () => page([
+      { ...record("pkp", 77), revision: "2026-10-22T08:30:00Z", playedAt: "2026-10-22T08:30:00Z" },
+      { ...remote("mobile", 60), playedAt: "2026-10-22T08:20:00Z" },
+    ]));
+    await loadPlayHistory();
+    expect(playHistory.list.map(r => [r.fileId, r.position])).toEqual([["pkp", 12], ["mobile", 60]]);
+  });
+
+  it.each(["clear", "forget", "remote", "stop"])("invalidates the cached works and ignores late history on %s", async action => {
+    let resolve!: (rows: RecentPlay[]) => void;
+    const slow = new Promise<RecentPlay[]>(done => { resolve = done; });
+    backend.answers.set("LocalPlayHistory", () => [record("old", 99)]);
+    backend.answers.set("MediaLibraryOverrides", () => ({}));
+    backend.answers.set("MediaLibraryHistory", () => slow);
+    backend.answers.set("MediaLibraryPage", () => ({ account: "a", ready: true, revision: "r", total: 1, next: "", files: [
+      { entry: { id: "old", category: "video", name: "Movie.2026.mp4", parentId: "", size: 100, modifiedTime: "" }, ancestors: [] },
+    ] }));
+    await loadMediaLibrary("a", true, "r");
+    expect(mediaLibrary.works[0].finished).toBe(true);
+    backend.answers.set("MediaLibraryHistory", () => action === "stop" ? [record("old", 28)] : []);
+    backend.answers.set("LocalPlayHistory", () => []);
+    if (action === "clear") expect(await clearPlayHistory()).toBe(true);
+    else if (action === "forget") await forgetPlay(record("old"));
+    else if (action === "stop") {
+      player.presentation = "bar";
+      player.owner = "a";
+      await stopPlayback();
+    } else refreshRoamedPlays("a", { historyChanged: true, forgotten: ["old"] });
+    resolve([record("old", 99)]);
+    await loadMediaLibrary("a", false, "r");
+    expect(mediaLibrary.works[0]).toMatchObject({ progress: action === "stop", finished: false });
+    expect(mediaLibrary.works[0].episodes[0].versions[0].history).toEqual(action === "stop" ? record("old", 28) : null);
+    expect(calls("MediaLibraryPage")).toHaveLength(1);
+  });
+
+  it.each(["pause", "collapse", "clear during read"])("updates a cached work from the live position without a cloud walk on %s", async action => {
+    const entry = { id: "old", category: "video", name: "Movie.2026.mp4", parentId: "", size: 100, modifiedTime: "" };
+    backend.answers.set("MediaLibraryOverrides", () => ({}));
+    backend.answers.set("MediaLibraryPage", () => ({ account: "a", ready: true, revision: "r", total: 1, next: "", files: [{ entry, ancestors: [] }] }));
+    backend.answers.set("MediaLibraryHistory", () => []);
+    await loadMediaLibrary("a", true, "r");
+    let resolve!: (play: RecentPlay) => void;
+    const live = new Promise<RecentPlay>(done => { resolve = done; });
+    backend.answers.set("LocalPlaybackPosition", () => live);
+    Object.assign(player, { owner: "a", playlist: [entry], index: 0, presentation: "immersive", returnRoute: "files" });
+    player.state.paused = false;
+    await Promise.resolve();
+    if (action === "pause") player.state.paused = true;
+    else collapsePlayer();
+    await Promise.resolve();
+    expect(calls("LocalPlaybackPosition").at(-1)?.args).toEqual(["a", "old"]);
+    if (action === "clear during read") await clearPlayHistory();
+    resolve(record("old", 30));
+    await live;
+    await loadMediaLibrary("a", false, "r");
+    expect(mediaLibrary.works[0].progress).toBe(action !== "clear during read");
+    expect(calls("MediaLibraryPage")).toHaveLength(1);
+    expect(calls("MediaLibraryHistory")).toHaveLength(1);
+    player.state.paused = false;
+    dropAccountMediaLibrary("a");
+  });
+
+  it("a clear also retires the works view's first local read while grouping is still pending", async () => {
+    let resolve!: (rows: RecentPlay[]) => void;
+    const late = new Promise<RecentPlay[]>(done => { resolve = done; });
+    backend.answers.set("LocalPlayHistory", () => late);
+    backend.answers.set("MediaLibraryOverrides", () => ({}));
+    backend.answers.set("MediaLibraryHistory", () => late);
+    backend.answers.set("MediaLibraryPage", () => ({ account: "a", ready: true, revision: "r", total: 1, next: "", files: [
+      { entry: { id: "old", category: "video", name: "Movie.2026.mp4", parentId: "", size: 100, modifiedTime: "" }, ancestors: [] },
+    ] }));
+    const load = loadMediaLibrary("a");
+    expect(await clearPlayHistory()).toBe(true);
+    resolve([record("old", 99)]);
+    await load;
+    expect(mediaLibrary.works[0].episodes[0].versions[0].history).toBeNull();
+  });
+
   it("shares an in-flight local read and cloud sync between repeated loads", async () => {
     // @ts-expect-error TypeScript 4.9 lacks ES2024 Promise declarations; tests run on Node 24.
     const localResult = Promise.withResolvers<RecentPlay[]>();
@@ -140,6 +232,21 @@ describe("playback history", () => {
     expect(playHistory.list.find((play) => play.fileId === "same")?.position).toBe(85);
     expect(playHistory.loading).toBe(false);
     expect(playHistory.syncing).toBe(false);
+  });
+
+  it("preserves a newer official winner with a local copy on cached reopen", async () => {
+    const pkp = { ...record("same", 10), revision: "2026-10-22T09:00:00Z" };
+    const phone = { ...record("same", 60), playedAt: "2026-10-22T08:20:00Z" };
+    backend.answers.set("LocalPlayHistory", () => [pkp]);
+    backend.answers.set("PlayHistoryPage", () => page([phone]));
+    await loadPlayHistory();
+    expect(playHistory.list).toEqual([phone]);
+    await loadPlayHistory(false);
+    expect(calls("PlayHistoryPage")).toHaveLength(1);
+    expect(playHistory.list).toEqual([phone]);
+    backend.answers.set("LocalPlayHistory", () => [{ ...pkp, playedAt: phone.playedAt }]);
+    await loadPlayHistory(false);
+    expect(playHistory.list).toEqual([phone]);
   });
 
   it("refreshes an expired cloud snapshot on automatic reopen", async () => {
@@ -325,6 +432,59 @@ describe("playback history", () => {
     expect(drive.plays).toEqual([]);
   });
 
+  it.each(["new position", "unconfirmed", "finished"])("distinguishes a zero history offset from an intentional restart: %s", async kind => {
+    vi.useFakeTimers();
+    accounts.list[0].roaming = true;
+    backend.answers.set("FileDetail", () => ({ id: "old", name: "old.mp4", category: "video", playable: true }));
+    backend.answers.set("SyncPlaybackHistory", () => {
+      if (kind === "unconfirmed") throw new Error("offline");
+      return { historyChanged: false };
+    });
+    backend.answers.set("PlaybackPosition", () => record("old", kind === "unconfirmed" ? 0 : 55));
+    await resumePlay(record("old", kind === "finished" ? 100 : 0));
+    if (kind === "finished") {
+      expect(calls("PlaybackPosition")).toHaveLength(0);
+      expect(calls("PlayFileAtSpeed")[0].args).toEqual(["a", "old", 1]);
+    } else {
+      expect(calls("SyncPlaybackHistory")[0].args).toEqual(["a"]);
+      expect(calls("ResumeFileAtSpeed")[0].args).toEqual(["a", "old", kind === "unconfirmed" ? 0 : 55, 1, kind === "unconfirmed"]);
+      expect(calls("PlayFileAtSpeed")).toHaveLength(0);
+    }
+  });
+  it.each(["clear", "forget", "forget another file"])("only cancels affected resumes during file lookup: %s", async (action) => {
+    // @ts-expect-error TypeScript 4.9 lacks ES2024 Promise declarations; tests run on Node 24.
+    const detail = Promise.withResolvers<unknown>();
+    backend.answers.set("FileDetail", () => detail.promise);
+    backend.answers.set("PlaybackPosition", () => record("old", 55));
+    const pending = resumePlay(record("old"));
+    if (action === "clear") expect(await clearPlayHistory()).toBe(true);
+    else await forgetPlay(record(action === "forget" ? "old" : "other"));
+    detail.resolve({ id: "old", name: "old.mp4", category: "video", playable: true });
+    await pending;
+    expect(calls("PlayFileAtSpeed")).toHaveLength(0);
+    if (action === "forget another file") {
+      expect(calls("ResumeFileAtSpeed").map((call) => call.args.slice(0, 3))).toEqual([["a", "old", 55]]);
+    } else {
+      expect(calls("ResumeFileAtSpeed")).toHaveLength(0);
+      expect(player.presentation).toBe("off");
+    }
+  });
+
+  it.each(["newer", "observed", "unrelated fast revision"])("compares a delayed clear with the actual play during file lookup: %s", async kind => {
+    // @ts-expect-error TypeScript 4.9 lacks ES2024 Promise declarations; tests run on Node 24.
+    const detail = Promise.withResolvers<unknown>();
+    backend.answers.set("FileDetail", () => detail.promise);
+    const cutoff = "2026-10-22T08:00:00Z";
+    const revision = "2026-10-22T08:00:00.000000001Z";
+    const latest = { ...record("a", 51), revision, playedAt: kind === "newer" ? revision : cutoff, seenClear: kind === "observed" ? cutoff : undefined };
+    backend.answers.set("PlaybackPosition", () => latest);
+    const pending = resumePlay(latest);
+    refreshRoamedPlays("a", { historyChanged: true, clearedAt: cutoff });
+    detail.resolve({ id: "a", name: "a.mp4", category: "video", playable: true });
+    await pending;
+    if (kind === "unrelated fast revision") expect(calls("ResumeFileAtSpeed")).toHaveLength(0);
+    else expect(calls("ResumeFileAtSpeed")[0].args).toEqual(["a", "a", 51, 1, false]);
+  });
   it("does not start a video after its file-detail request is overtaken by an account switch", async () => {
     // @ts-expect-error TypeScript 4.9 lacks ES2024 Promise declarations; tests run on Node 24.
     const result = Promise.withResolvers<unknown>();

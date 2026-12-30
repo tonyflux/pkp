@@ -29,12 +29,6 @@ func playingDrive(t *testing.T, video func() string, tweak ...func(*DriveOptions
 // routes handles (it reports whether it did).
 func playingDriveWith(t *testing.T, routes func(http.ResponseWriter, *http.Request) bool, video func() string, tweak ...func(*DriveOptions)) (*DriveService, *PlayerService) {
 	t.Helper()
-	player := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
-	if err := player.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
-		t.Fatalf("player startup: %v", err)
-	}
-	t.Cleanup(func() { _ = player.ServiceShutdown() })
-
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if authAndTokenRoutes(w, r) {
 			return
@@ -63,7 +57,13 @@ func playingDriveWith(t *testing.T, routes func(http.ResponseWriter, *http.Reque
 	for _, f := range tweak {
 		f(&opts)
 	}
+	// As in main, install the drive callbacks before the player starts sampling.
+	player := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
 	d := NewDriveService(opts, player)
+	if err := player.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
+		t.Fatalf("player startup: %v", err)
+	}
+	t.Cleanup(func() { _ = player.ServiceShutdown() })
 	if err := d.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
 		t.Fatalf("drive startup: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestPlayFileAtSpeed(t *testing.T) {
 	if got := getSpeed(); got != 1.5 {
 		t.Fatalf("speed = %v, want 1.5", got)
 	}
-	if _, err := d.ResumeFileAtSpeed("", "f1", 1, 0.75); err != nil {
+	if _, err := d.ResumeFileAtSpeed("", "f1", 1, 0.75, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := getSpeed(); got != 0.75 {
@@ -190,6 +190,31 @@ func TestPlayFileAtSpeed(t *testing.T) {
 	}
 	if got := getSpeed(); got != 0.75 {
 		t.Fatalf("legacy playback speed = %v, want 0.75", got)
+	}
+}
+
+func TestResumeFileAtSpeedProvisionalClose(t *testing.T) {
+	clip, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media, _ := serveClip(t, clip)
+	d, p := playingDrive(t, func() string { return videoJSON(media.URL+"/origin", media.URL+"/t480") })
+	s, _ := d.active()
+	log := s.playLog()
+	if err := log.opened(playRecord{FileID: "f1", Name: "film", Position: 3600, Duration: 7200, PlayedAt: "2026-01-01T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, start := range []float64{0, 1} {
+		if _, err := d.ResumeFileAtSpeed(s.key, "f1", start, 0.5, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.StopPlayback(); err != nil {
+			t.Fatal(err)
+		}
+		if plays := log.list(); len(plays) != 1 || plays[0].Position != 3600 {
+			t.Fatalf("short provisional open at %v overwrote cloud progress: %+v", start, plays)
+		}
 	}
 }
 
@@ -229,7 +254,7 @@ func TestPlayFileAtSpeedDuringLinkLookup(t *testing.T) {
 			go func() {
 				var err error
 				if tc.resume {
-					_, err = d.ResumeFileAtSpeed("", "f1", 1, 1.5)
+					_, err = d.ResumeFileAtSpeed("", "f1", 1, 1.5, false)
 				} else {
 					_, err = d.PlayFileAtSpeed("", "f1", 1)
 				}
@@ -272,7 +297,8 @@ func TestQualitySwitchKeepsPlace(t *testing.T) {
 		t.Fatalf("play: %v", err)
 	}
 	waitFor(t, 20*time.Second, "duration to be known", func() bool { return p.State().Duration > 1.5 })
-	q := p.State().Quality
+	before := p.State()
+	q := before.Quality
 	if len(q.Options) != 2 || q.Current != OriginKey || q.Choice != AutoQuality {
 		t.Fatalf("quality after play = %+v, want auto on the original of two options", q)
 	}
@@ -302,6 +328,9 @@ func TestQualitySwitchKeepsPlace(t *testing.T) {
 		t.Errorf("the switch showed %d jumps, first %s", len(bad), bad[0])
 	}
 	state := p.State()
+	if state.PlayID != before.PlayID {
+		t.Fatalf("switch replaced play %d with %d", before.PlayID, state.PlayID)
+	}
 	if !state.Paused {
 		t.Error("the switch resumed a paused video")
 	}
@@ -340,6 +369,7 @@ func TestFailedQualitySwitchStaysOnCurrent(t *testing.T) {
 	}
 	landedNear(t, p, 1.0)
 
+	before := p.State()
 	stop := watchState(p, func(s PlayerState) string {
 		if s.Error != "" || s.Duration <= 0 {
 			return fmt.Sprintf("err=%q dur=%.2f", s.Error, s.Duration)
@@ -349,10 +379,13 @@ func TestFailedQualitySwitchStaysOnCurrent(t *testing.T) {
 	if err := d.SetPlaybackQuality("480"); err != nil {
 		t.Fatalf("switch: %v", err)
 	}
-	waitFor(t, 20*time.Second, "the switch to fail", func() bool {
-		q := p.State().Quality
-		return q.Failed == "480" && q.Switching == ""
+	waitFor(t, 20*time.Second, "the original to settle after the switch failed", func() bool {
+		s := p.State()
+		return s.Quality.Failed == "480" && s.LoadID != 0
 	})
+	if err := p.SelectTrack("subtitle", 0, before.PlayID, before.LoadID); err != errNotPlaying {
+		t.Fatalf("pre-fallback menu still applied: %v", err)
+	}
 	landedNear(t, p, 1.0)
 	if bad := stop(); len(bad) > 0 {
 		t.Errorf("the failed switch surfaced as a player failure: %v", bad[0])
@@ -427,22 +460,46 @@ func TestQualitySwitchKeepsTrackChoice(t *testing.T) {
 	if _, err := d.PlayFile("", "f1"); err != nil {
 		t.Fatalf("play: %v", err)
 	}
-	waitFor(t, 20*time.Second, "duration to be known", func() bool { return p.State().Duration > 1.5 })
+	waitForTrackLoad(t, p)
 	if err := p.SetPaused(true); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
-	tracks, err := p.Tracks()
+	list, err := p.Tracks()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if selectedID(tracks, "sub") == 0 {
+	if selectedID(list.Tracks, "sub") == 0 {
 		t.Fatal("the fixture's default subtitle was not picked, so the test proves nothing")
 	}
-	jpn := matchTrack(tracks, "audio", trackRef{known: true, lang: "jpn"})
-	if err := p.SelectTrack("audio", jpn); err != nil {
+	jpn := matchTrack(list.Tracks, "audio", trackRef{known: true, lang: "jpn"})
+	if err := p.SelectTrack("audio", jpn, list.PlayID, list.LoadID); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.SelectTrack("subtitle", 0); err != nil {
+	if err := p.SelectTrack("subtitle", 0, list.PlayID, list.LoadID); err != nil {
+		t.Fatal(err)
+	}
+	if s := d.LocalSettings(); s.AudioLanguage != "ja" || s.SubtitleLanguage != "off" {
+		t.Fatalf("manual choices not saved: %q, %q", s.AudioLanguage, s.SubtitleLanguage)
+	}
+	// While the link is being fetched, mpv still has the old IDs and no swap yet.
+	p.mu.Lock()
+	ticket := p.beginSwitchLocked("480", "480", false).ticket
+	p.mu.Unlock()
+	if _, err := p.Tracks(); err != errNotPlaying {
+		t.Fatalf("listed tracks during the link lookup: %v", err)
+	}
+	if err := p.SelectTrack("audio", 1, list.PlayID, list.LoadID); err != errNotPlaying {
+		t.Fatalf("changed audio during the link lookup: %v", err)
+	}
+	p.failSwitch(ticket, "480", errNotPlaying)
+	if after, err := p.Tracks(); err != nil || after.LoadID != list.LoadID || selectedID(after.Tracks, "audio") != jpn {
+		t.Fatalf("lookup failure lost the current selection: %v, %v", after, err)
+	}
+	// Roaming changes during playback apply at the next play, not in the
+	// middle of this one, even when the rendition reloads.
+	if err := d.updateSettings(func(s *LocalSettings) {
+		s.AudioLanguage, s.SubtitleLanguage = "en", "zh"
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -477,6 +534,9 @@ func TestQualitySwitchKeepsTrackChoice(t *testing.T) {
 	if err := d.SetPlaybackQuality(OriginKey); err != errSwitchBusy {
 		t.Errorf("switch during pending restoration = %v, want busy", err)
 	}
+	if got := d.LocalSettings().PlaybackQuality; got != "480" {
+		t.Errorf("rejected switch changed the saved preference to %q", got)
+	}
 	metadataMu.Lock()
 	after := metadata
 	failMetadata = false
@@ -493,31 +553,75 @@ func TestQualitySwitchKeepsTrackChoice(t *testing.T) {
 	waitFor(t, 10*time.Second, "the quality switch to finish restoring tracks", func() bool {
 		return p.State().Quality.Switching == ""
 	})
+	if err := p.SelectTrack("audio", 1, list.PlayID, list.LoadID); err != errNotPlaying {
+		t.Fatalf("previous rendition could still choose audio: %v", err)
+	}
 	waitFor(t, 10*time.Second, "the japanese track with subtitles off", func() bool {
-		tracks, err := p.Tracks()
+		current, err := p.Tracks()
 		if err != nil {
 			return false
 		}
-		audio := selectedTrack(tracks, "audio")
-		return audio.lang == "jpn" && selectedID(tracks, "sub") == 0
+		audio := selectedTrack(current.Tracks, "audio")
+		return audio.lang == "jpn" && selectedID(current.Tracks, "sub") == 0
 	})
+	// An extraction that missed the switch still observes the original's off choice.
+	p.setExtracted(p.State().PlayID, []extSub{{lang: "chi", data: "1\n00:00:00,000 --> 00:00:02,000\nLate\n"}})
+	if current, err := p.Tracks(); err != nil || selectedID(current.Tracks, "sub") != 0 {
+		t.Fatalf("late extraction re-enabled subtitles: %v, %v", current, err)
+	}
+	if s := d.LocalSettings(); s.AudioLanguage != "en" || s.SubtitleLanguage != "zh" {
+		t.Fatalf("switch rewrote preferences: %q, %q", s.AudioLanguage, s.SubtitleLanguage)
+	}
+	for _, tc := range []struct {
+		audio, sub, wantAudio string
+		show                  bool
+	}{
+		{"ja", "off", "jpn", false},
+		{"fr", "fr", "eng", true}, // Neither language matches: use the file's defaults.
+	} {
+		if err := d.updateSettings(func(s *LocalSettings) {
+			s.AudioLanguage, s.SubtitleLanguage = tc.audio, tc.sub
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.PlayFile("", "f1"); err != nil {
+			t.Fatal(err)
+		}
+		waitForTrackLoad(t, p)
+		current, err := p.Tracks()
+		if got := p.State().Quality.Current; got != "480" {
+			t.Fatalf("next playback used %q instead of the accepted 480 choice", got)
+		}
+		if err != nil || selectedTrack(current.Tracks, "audio").lang != tc.wantAudio || (selectedID(current.Tracks, "sub") > 0) != tc.show {
+			t.Fatalf("next play with %q/%q: %v, %v", tc.audio, tc.sub, current, err)
+		}
+	}
 }
 
 func TestQualitySwitchRemainsBusyDuringRecovery(t *testing.T) {
-	for _, phase := range []string{"reverting", "restoring"} {
+	for _, phase := range []string{"switching", "reverting", "restoring"} {
 		t.Run(phase, func(t *testing.T) {
 			p := &PlayerService{
 				fileID: "f1", gen: 7,
 				state: PlayerState{Quality: QualityState{Current: OriginKey, Choice: OriginKey}},
 			}
-			if phase == "reverting" {
+			d := &DriveService{configDir: t.TempDir(), player: p, log: quiet()}
+			switch phase {
+			case "switching":
+				p.state.Quality.Switching = "480"
+			case "reverting":
 				p.swap = &swap{reverting: true}
-			} else {
+			case "restoring":
 				p.restoring = 1
 			}
 			before := p.state.Quality
-			if _, err := p.beginSwitch("f1", "480", "480", false); err != errSwitchBusy {
-				t.Errorf("switch during %s = %v, want busy", phase, err)
+			for _, choice := range []string{OriginKey, "480"} {
+				if err := d.SetPlaybackQuality(choice); err != errSwitchBusy {
+					t.Errorf("choose %s during %s = %v, want busy", choice, phase, err)
+				}
+			}
+			if got := d.LocalSettings().PlaybackQuality; got != AutoQuality {
+				t.Errorf("rejected choice changed next playback to %q", got)
 			}
 			if p.gen != 7 || p.state.Quality.Choice != before.Choice || p.state.Quality.Switching != before.Switching {
 				t.Errorf("rejected switch mutated the pending recovery: gen=%d quality=%+v", p.gen, p.state.Quality)
@@ -652,9 +756,15 @@ func TestInitialLoadAutoStepsDown(t *testing.T) {
 		t.Fatalf("loaded video triggered initial-load step down %d times", loadedCalls)
 	}
 
-	// Fires once when initial Loading exceeds initialLoadLimit under auto quality.
+	// A preference write can fail without another mpv event to wake the clock.
 	p.state.Loading = true
 	p.loadSince = time.Now().Add(-time.Second)
+	p.savingQuality = true
+	if !p.checkStall() {
+		t.Fatal("stalled load lost its timer during a quality reservation")
+	}
+	p.savingQuality = false
+	// Fires once when initial Loading exceeds initialLoadLimit under auto quality.
 	p.checkStall()
 	waitFor(t, time.Second, "initial load stall callback", func() bool {
 		mu.Lock()

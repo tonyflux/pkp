@@ -297,7 +297,7 @@ func TestShortcutRename(t *testing.T) {
 				t.Helper()
 				q := NewExternalOpenService()
 				q.OpenArgs([]string{"pkp", file}, dir)
-				pending := q.Pending()
+				pending := q.Pending(t.Context(), 0)
 				if len(pending) != 1 || pending[0].Kind != "shortcut" {
 					t.Fatalf("lost shortcut launch: %+v", pending)
 				}
@@ -393,6 +393,8 @@ func TestShortcutDesktopFolderWithoutDetail(t *testing.T) {
 			page.Files = []drive.File{film}
 		case "ambiguous":
 			page.Files = []drive.File{shortcutVideo("ambiguous"), film}
+		case "paginated":
+			page.Files, page.NextPageToken = []drive.File{shortcutVideo("paginated")}, "more"
 		case "gone":
 			page.Files = []drive.File{}
 		case "busy":
@@ -422,7 +424,7 @@ func TestShortcutDesktopFolderWithoutDetail(t *testing.T) {
 	if child, err := d.ShortcutChild(previewTestContext(main), browser.ID(), got.Entry.ID, "film"); err != nil || child.Account != s.key || !child.Entry.Playable {
 		t.Fatalf("child: %+v %v", child, err)
 	}
-	for _, id := range []string{"gone", "ambiguous", "busy", "unavailable"} {
+	for _, id := range []string{"gone", "ambiguous", "paginated", "busy", "unavailable"} {
 		_, err := exportOne(t.Context(), d, s.key, id, dir)
 		if err == nil || (id == "busy" || id == "unavailable") && err.Error() == errShortcutCloud.Error() {
 			t.Fatalf("%s: %v", id, err)
@@ -634,6 +636,62 @@ func TestShortcutLegacyFile(t *testing.T) {
 	}
 	if got, err := d.ResolveShortcut(t.Context(), renamed); err != nil || got.Confirm || got.Entry.ID != "old" {
 		t.Fatalf("legacy file did not upgrade on original open: %+v %v", got, err)
+	}
+}
+
+func TestShortcutApprovalExpiresWithLogin(t *testing.T) {
+	d, s := shortcutFixture(t, shortcutVideo)
+	dir := t.TempDir()
+	name, err := exportOne(t.Context(), d, s.key, "movie", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := shortcutPath(filepath.Join(dir, name))
+	_, old, _, err := d.localShortcut(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Location, old.Origin = shortcutLocation(filepath.Join(dir, "previous.pkp")), ""
+	body, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.configDir, "shortcuts-"+s.key, old.Key), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first, err := d.ResolveShortcut(t.Context(), path)
+	if err != nil || first.Remember == "" {
+		t.Fatalf("missing original review: %+v %v", first, err)
+	}
+	client, _ := s.api()
+	signIn(t, d, SignInRequest{Login: "user@example.com", Password: "pw"})
+	if live, _ := s.api(); live != client {
+		t.Fatal("expected online sign-in to reuse the current client")
+	}
+	if _, err := d.RememberShortcut(t.Context(), path, first.Remember); err != errShortcutInvalid {
+		t.Fatalf("approval survived online sign-in: %v", err)
+	}
+	first, err = d.ResolveShortcut(t.Context(), path)
+	if err != nil || first.Remember == "" {
+		t.Fatalf("missing review after sign-in: %+v %v", first, err)
+	}
+	d.expire(s, client)
+	if got, err := d.ResolveShortcut(t.Context(), path); err != nil || got.Account != s.key || got.Entry.ID != "" || got.Confirm {
+		t.Fatalf("opening should request login for owner: %+v %v", got, err)
+	}
+	if got, err := d.RememberShortcut(t.Context(), path, first.Remember); err != nil || got.Account != s.key || got.Entry.ID != "" || got.Remember != "" || got.Confirm {
+		t.Fatalf("binding should request login for owner: %+v %v", got, err)
+	}
+	seedSession(t, d, "user@example.com")
+	if _, err := d.RememberShortcut(t.Context(), path, first.Remember); err != errShortcutInvalid {
+		t.Fatalf("approval survived session expiry: %v", err)
+	}
+	fresh, err := d.ResolveShortcut(t.Context(), path)
+	if err != nil || !fresh.Confirm || fresh.Remember == "" {
+		t.Fatalf("missing fresh confirmation: %+v %v", fresh, err)
+	}
+	if got, err := d.RememberShortcut(t.Context(), path, fresh.Remember); err != nil || got.Confirm || got.Entry.ID != old.ID {
+		t.Fatalf("fresh approval failed: %+v %v", got, err)
 	}
 }
 

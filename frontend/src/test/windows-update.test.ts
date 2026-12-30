@@ -31,7 +31,7 @@ describe("Windows updates", () => {
     const button = Array.from(host.querySelectorAll("button")).find((item) => item.textContent?.includes("Restart & Update"));
     expect(button).toBeDefined();
     button!.click();
-    expect(installUpdate).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(installUpdate).toHaveBeenCalledOnce());
     expect(host.textContent).toContain("confirming quit and any Windows prompt");
     expect(host.textContent).toContain("Quit other PKP windows first");
     updates.state.error = "installLocation"; await nextTick();

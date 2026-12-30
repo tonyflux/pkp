@@ -1,10 +1,7 @@
 package winframe
 
 import (
-	"context"
 	"log/slog"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,9 +14,6 @@ const (
 	saveDelay = 500 * time.Millisecond
 	// The screen cache can lag behind the window's own ready event.
 	readyWait = 3 * time.Second
-	// The page is local. Account and network calls, including App Lock, need
-	// not finish before Vue mounts the splash or the lock screen.
-	pageWait = 15 * time.Second
 )
 
 // Keeper places a hidden window once its runtime is ready and remembers its normal frame.
@@ -42,24 +36,23 @@ type Keeper struct {
 
 // Attach starts a hidden window registered with Window.Add, not NewWithOptions.
 // Only Run returning proves the native creation pump has unwound.
-func Attach(app *application.App, window *application.WebviewWindow, path string, log *slog.Logger, ready func(uint), failed func()) *Keeper {
+func Attach(app *application.App, window *application.WebviewWindow, path string, log *slog.Logger, hooks PageHooks) *Keeper {
 	k := &Keeper{window: window, path: path, log: log}
 	place := sync.OnceFunc(func() { k.place(app) })
 	k.page = pageWatch{
-		ctx: app.Context(), invoke: application.InvokeAsync, failed: failed,
+		ctx: app.Context(), invoke: application.InvokeAsync, failed: hooks.Failed, hooks: hooks, ping: k.ping,
 		ready: func(page uint) {
 			go func() {
 				place()
 				if app.Context().Err() == nil {
-					application.InvokeAsync(func() { ready(page) })
+					application.InvokeAsync(func() { hooks.Placed(page) })
 				}
 			}()
 		},
-		reload: func() {
-			log.Warn("window: main page not ready, reloading once")
-			// ForceReload is a no-op on Windows. A fresh navigation also
-			// works if JavaScript on the first page never ran.
-			window.SetURL("/")
+		reload: func(navigation string) {
+			// Windows ForceReload is a no-op. Wails owns controller rebuilds;
+			// a new navigation must not accept delayed GETs from the old one.
+			window.SetURL("/?pkp-retry=" + navigation)
 		},
 	}
 	start := sync.OnceFunc(func() {
@@ -90,121 +83,6 @@ func Attach(app *application.App, window *application.WebviewWindow, path string
 	window.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) { k.flush() })
 	app.OnShutdown(k.flush)
 	return k
-}
-
-// PageLoading issues the identity embedded in this document, even on renderer recovery.
-func (k *Keeper) PageLoading() uint { return k.page.loading() }
-
-// Mounted comes over the same native bridge as Wails' untagged runtime:ready,
-// but only after Vue mounts. Never combine signals from two documents.
-func (k *Keeper) Mounted(message string) {
-	if raw, ok := strings.CutPrefix(message, "pkp:mounted:"); ok {
-		if id, err := strconv.ParseUint(raw, 10, strconv.IntSize); err == nil {
-			k.page.mounted(uint(id))
-		}
-	}
-}
-
-type pageWatch struct {
-	ctx            context.Context
-	invoke         func(func())
-	ready          func(uint)
-	reload, failed func()
-	mu             sync.Mutex
-	generation     uint
-	native, loaded bool
-	retried        bool
-	timer          *time.Timer
-}
-
-func (p *pageWatch) loading() uint {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.generation++
-	p.loaded = false
-	// A retry's own navigation must not replenish its budget.
-	if p.native && p.timer == nil && p.ctx.Err() == nil {
-		p.arm()
-	}
-	return p.generation
-}
-
-func (p *pageWatch) started() {
-	p.mu.Lock()
-	p.native = true
-	p.advance()
-}
-
-func (p *pageWatch) mounted(id uint) {
-	p.mu.Lock()
-	if id == 0 || id != p.generation || p.loaded {
-		p.mu.Unlock()
-		return
-	}
-	p.loaded = true
-	p.advance()
-}
-
-// Called with mu held. Run and the first document can finish in either order.
-func (p *pageWatch) advance() {
-	if !p.native || p.ctx.Err() != nil {
-		p.mu.Unlock()
-		return
-	}
-	if !p.loaded {
-		p.arm()
-		p.mu.Unlock()
-		return
-	}
-	if p.timer != nil {
-		p.timer.Stop()
-		p.timer = nil
-	}
-	p.retried = false
-	id := p.generation
-	p.mu.Unlock()
-	p.ready(id)
-}
-
-func (p *pageWatch) stop() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.timer != nil {
-		p.timer.Stop()
-		p.timer = nil
-	}
-}
-
-// Caller holds mu. Check the exact deadline on the UI thread, not only
-// when the timer fires: a newer page may have already finished loading.
-func (p *pageWatch) arm() {
-	var timer *time.Timer
-	timer = time.AfterFunc(pageWait, func() {
-		if p.ctx.Err() != nil {
-			return
-		}
-		p.invoke(func() {
-			p.mu.Lock()
-			if p.ctx.Err() != nil || p.timer != timer {
-				p.mu.Unlock()
-				return
-			}
-			// Invalidate the old document before SetURL, not when the next GET arrives.
-			p.generation++
-			if p.retried {
-				p.native = false
-				p.timer = nil
-				p.mu.Unlock()
-				p.failed()
-				return
-			}
-			p.retried = true
-			p.arm()
-			p.mu.Unlock()
-			p.reload()
-		})
-	})
-	p.timer = timer
 }
 
 // place gives the window its frame — the saved one fitted to the screens

@@ -63,7 +63,8 @@ func TestAudioDetailsReadsThePlayingFile(t *testing.T) {
 	if _, err := p.AudioDetails("f2"); !errors.Is(err, errNotPlaying) {
 		t.Errorf("another file: %v", err)
 	}
-	if _, err := p.openVideo("other-account", "f1", srv.URL+"/song.mp3", nil, QualityState{}, 0, nil, 0); err != nil {
+	track := playTrack{account: "other-account", fileID: "f1"}
+	if _, err := p.openVideo(track, srv.URL+"/song.mp3", nil, QualityState{}, trackLanguages{}, 0, nil, 0, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	other, err := p.audioDetails("f1", func(context.Context, string) (audiotags.Tags, error) {

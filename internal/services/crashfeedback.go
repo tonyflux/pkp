@@ -38,6 +38,7 @@ type CrashFeedbackReport struct {
 	Text      string `json:"text"`
 	Path      string `json:"path"`
 	Truncated bool   `json:"truncated"`
+	Startup   bool   `json:"startup"`
 }
 
 type crashDecision struct {
@@ -87,6 +88,7 @@ func (s *CrashFeedbackService) pendingReport(server bool) (*CrashFeedbackReport,
 	if err != nil {
 		return nil, err
 	}
+	startupSuffix := crashlog.StartupReportSuffix()
 	for _, dir := range s.dirs {
 		entries, err := os.ReadDir(dir)
 		if errors.Is(err, os.ErrNotExist) {
@@ -97,7 +99,8 @@ func (s *CrashFeedbackService) pendingReport(server bool) (*CrashFeedbackReport,
 		}
 		slices.Reverse(entries)
 		for _, entry := range entries {
-			if !strings.HasPrefix(entry.Name(), "PKP-Crash-") || !strings.HasSuffix(entry.Name(), ".log") || !entry.Type().IsRegular() {
+			if !strings.HasPrefix(entry.Name(), "PKP-Crash-") || !strings.HasSuffix(entry.Name(), ".log") ||
+				strings.HasSuffix(entry.Name(), startupSuffix) || !entry.Type().IsRegular() {
 				continue
 			}
 			path := filepath.Join(dir, entry.Name())
@@ -160,7 +163,8 @@ func (s *CrashFeedbackService) pendingReport(server bool) (*CrashFeedbackReport,
 				}
 			}
 			s.key = key
-			s.pending = &CrashFeedbackReport{ID: decision.ID, Text: text, Path: path, Truncated: truncated}
+			s.pending = &CrashFeedbackReport{ID: decision.ID, Text: text, Path: path, Truncated: truncated,
+				Startup: strings.Contains(entry.Name(), "-startup-")}
 			copy := *s.pending
 			return &copy, nil
 		}

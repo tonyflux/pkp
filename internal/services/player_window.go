@@ -61,6 +61,14 @@ type PlayerSession struct {
 	StopOnClose          bool                  `json:"stopOnClose"`
 	ResumePrompt         *PlaybackResumePrompt `json:"resumePrompt"`
 	ResumePromptInPlayer bool                  `json:"resumePromptInPlayer"`
+	ResumeNotice         *PlaybackResumeNotice `json:"resumeNotice"`
+}
+
+// PlaybackResumeNotice offers a restart only for the play that actually resumed.
+type PlaybackResumeNotice struct {
+	ID        int64   `json:"id"` // PlayerState.PlayID, including on replay of the same file
+	Position  float64 `json:"position"`
+	ExpiresAt int64   `json:"expiresAt"` // Unix milliseconds, shared by both windows
 }
 
 // PlayerCommand is a session change asked for in the separate window.
@@ -71,7 +79,7 @@ type PlayerCommand struct {
 	Index int `json:"index"`
 	// Mode is the play mode for "mode", as in PlayerSession.
 	Mode string `json:"mode,omitempty"`
-	// PromptID identifies the resume question answered by the player window.
+	// PromptID identifies the resume question or restart notice in the player window.
 	PromptID int64 `json:"promptId,omitempty"`
 }
 
@@ -101,15 +109,22 @@ const playerWindowURL = "/?window=player"
 // buttons in that title bar, and it is never maximised — its shape is the
 // picture's.
 func (p *PlayerService) OpenWindow(audio bool) (uint, error) {
+	return p.openWindow(audio, nil)
+}
+
+func (p *PlayerService) openWindow(audio bool, delivery *shortcutDelivery) (uint, error) {
 	p.openWindowMu.Lock()
 	defer p.openWindowMu.Unlock()
+	if !delivery.current() {
+		return 0, context.Canceled
+	}
 	p.popoutMu.Lock()
 	if p.popout != nil {
 		popout := p.popout
 		p.popoutMu.Unlock()
 		live := false
 		p.onSurfaceThread(func() {
-			if p.windowClosing || !p.liveSurfaceWindow(popout) {
+			if p.windowClosing || !p.liveSurfaceWindow(popout) || !delivery.bindPlayer(popout.ID()) {
 				return
 			}
 			live = true
@@ -214,7 +229,7 @@ func (p *PlayerService) OpenWindow(audio bool) (uint, error) {
 	popout.Run()
 	opened := false
 	p.onSurfaceThread(func() {
-		if p.windowClosing {
+		if p.windowClosing || !delivery.bindPlayer(popout.ID()) {
 			return
 		}
 		p.popoutMu.Lock()
@@ -251,6 +266,30 @@ func (p *PlayerService) awaitPlayerWindow(popout *application.WebviewWindow, rea
 		closed.Close()
 	}
 	return 0, i18n.New("无法打开播放窗口")
+}
+
+// A successful replacement can switch between music and video. Resize the
+// existing window without an OpenWindow call that could recreate a closed one.
+func (p *PlayerService) setPopoutKind(id uint, audio bool) {
+	p.popoutMu.Lock()
+	changed := p.popout != nil && p.popout.ID() == id && p.popoutAudio != audio
+	p.popoutMu.Unlock()
+	if !changed {
+		return
+	}
+	p.onSurfaceThread(func() {
+		p.popoutMu.Lock()
+		window := p.popout
+		if p.windowClosing || window == nil || window.ID() != id {
+			p.popoutMu.Unlock()
+			return
+		}
+		p.popoutAudio = audio
+		p.popoutMu.Unlock()
+		if application.Get() != nil {
+			p.configurePopoutOnSurface(window, audio)
+		}
+	})
 }
 
 func (p *PlayerService) configurePopoutOnSurface(window *application.WebviewWindow, audio bool) {
@@ -370,8 +409,15 @@ func (p *PlayerService) HostVideo(ctx context.Context) error {
 // CloseWindow puts the video back in the main window and closes the separate
 // one.
 func (p *PlayerService) CloseWindow() error {
+	return p.closeWindow(0)
+}
+
+func (p *PlayerService) closeWindow(expected uint) error {
 	p.openWindowMu.Lock()
 	defer p.openWindowMu.Unlock()
+	if expected != 0 && !p.hasPopout(expected) {
+		return nil
+	}
 	var popout *application.WebviewWindow
 	var err error
 	p.onSurfaceThread(func() { popout, err = p.returnHome(nil) })
@@ -382,6 +428,12 @@ func (p *PlayerService) CloseWindow() error {
 		popout.Close()
 	}
 	return nil
+}
+
+func (p *PlayerService) hasPopout(id uint) bool {
+	p.popoutMu.Lock()
+	defer p.popoutMu.Unlock()
+	return p.popout != nil && p.popout.ID() == id
 }
 
 // poppedOut is whether the separate player window has the video now.
@@ -422,7 +474,10 @@ func (p *PlayerService) returnHome(expected *application.WebviewWindow) (*applic
 }
 
 func (p *PlayerService) closePopout(popout *application.WebviewWindow) error {
-	_, err := p.returnHome(popout)
+	closed, err := p.returnHome(popout)
+	if closed != nil && p.shortcutClosed != nil {
+		p.shortcutClosed(closed.ID())
+	}
 	return err
 }
 

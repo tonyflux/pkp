@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Window } from "@wailsio/runtime";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { Events, Window } from "@wailsio/runtime";
 import AccountIdentity from "./AccountIdentity.vue";
 import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
@@ -14,6 +14,7 @@ import SelectMenu, { type SelectOption } from "./SelectMenu.vue";
 import SubtitleSettings from "./SubtitleSettings.vue";
 import PlaylistQueue from "./PlaylistQueue.vue";
 import PlaybackTimeline from "./PlaybackTimeline.vue";
+import PlaybackResumeToast from "./PlaybackResumeToast.vue";
 import RangeSlider from "./RangeSlider.vue";
 import SeekSettings from "./SeekSettings.vue";
 import { accountLabel, bytes } from "../format";
@@ -24,7 +25,7 @@ import { trackDetail, trackLabel } from "../tracks";
 import { modes, useNextUp, usePlayerKeys } from "../transport";
 import { seekInterval } from "../seek";
 import { PlayerService } from "../../bindings/github.com/tonyflux/pkp/internal/services";
-import type { Chapter, Track } from "../../bindings/github.com/tonyflux/pkp/internal/services";
+import type { Chapter, TrackList } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import {
   accounts,
   playingElsewhere,
@@ -42,6 +43,7 @@ import {
   player,
   playerCommands,
   popOut,
+  resumeToast,
   returnToMain,
   run,
   setFullscreen,
@@ -69,7 +71,7 @@ const sidebarOpen = computed({
 });
 const listButton = ref<HTMLButtonElement>();
 
-const tracks = ref<Track[]>([]);
+const trackList = shallowRef<TrackList>();
 const chapters = ref<Chapter[]>([]);
 const stage = ref<HTMLElement>();
 const pointerIdle = ref(false);
@@ -104,8 +106,8 @@ const { showNext, dismissNext } = useNextUp();
 // noise. The folder path is what the user actually recognises.
 const locationLabel = computed(() => drive.trail.map((c) => c.name).join(" / ") || t("全部文件"));
 
-const subtitles = computed(() => tracks.value.filter((tr) => tr.type === "sub"));
-const audios = computed(() => tracks.value.filter((tr) => tr.type === "audio"));
+const subtitles = computed(() => trackList.value?.tracks?.filter((tr) => tr.type === "sub") ?? []);
+const audios = computed(() => trackList.value?.tracks?.filter((tr) => tr.type === "audio") ?? []);
 const activeSub = computed(() => subtitles.value.find((tr) => tr.selected)?.id ?? 0);
 const audioValue = computed(() => String(audios.value.find((tr) => tr.selected)?.id ?? 0));
 
@@ -137,7 +139,7 @@ watch([subtitleAccount, () => ai.value.available, () => ai.value.requiresMembers
 watch(subtitleOpen, (open) => open && refreshAIMembership());
 watch(moreOpen, (open) => open && folded.value.includes("subtitles") && refreshAIMembership());
 watch(sidebarOpen, (open) => open && !bare.value && refreshAIMembership());
-const showSubtitles = computed(() => subtitles.value.length > 0 || ai.value.available);
+const showSubtitles = computed(() => !!trackList.value && (subtitles.value.length > 0 || ai.value.available));
 const subValue = computed(() => (ai.value.on ? `ai:${ai.value.language}` : String(activeSub.value)));
 const subOptions = computed<SelectOption<string>[]>(() => [
   { value: "0", label: t("关") },
@@ -244,29 +246,59 @@ function closeWindow() {
 useStage(stage, () => (bare.value ? 0 : 18));
 
 let tracksRequest = 0;
+let tracksRetry: number | undefined;
+let tracksFailures = 0;
 let disposed = false;
 async function refreshTracks() {
-  if (disposed) return;
+  window.clearTimeout(tracksRetry);
+  const { playId, loadId, loading, quality } = state.value;
+  if (disposed || !loadId || loading || quality.switching) return;
   const request = ++tracksRequest;
-  const [trackList, c] = await Promise.all([
-    PlayerService.Tracks().catch(() => []),
+  const [list, c] = await Promise.all([
+    PlayerService.Tracks().catch(() => undefined),
     PlayerService.Chapters().catch(() => []),
   ]);
   if (request !== tracksRequest) return;
-  tracks.value = trackList ?? [];
+  if (!list) {
+    // A paused file may never emit another tracks event. A new query or
+    // context cancels this chain, including after a popout is destroyed.
+    if (tracksFailures < 3) {
+      const delay = 250 * 2 ** tracksFailures;
+      tracksFailures++;
+      tracksRetry = window.setTimeout(() => {
+        if (request === tracksRequest) void refreshTracks();
+      }, delay);
+    }
+    return;
+  }
+  // A native reload can beat the state event in either window.
+  if (list.playId !== playId || list.loadId !== loadId) {
+    invalidateTracks();
+    return;
+  }
+  tracksFailures = 0;
+  trackList.value = list;
   chapters.value = c ?? [];
 }
 
-function setTrack(kind: "audio" | "subtitle", id: string) {
+function selectAudio(id: string) {
+  const list = trackList.value;
+  if (!list) return;
   void run(t("切换轨道"), async () => {
-    await PlayerService.SelectTrack(kind, Number(id));
-    await refreshTracks();
+    try {
+      await PlayerService.SelectTrack("audio", Number(id), list.playId, list.loadId);
+    } finally {
+      // mpv may have switched even if saving the language failed.
+      if (trackList.value?.playId === list.playId && trackList.value.loadId === list.loadId) await refreshTracks();
+    }
   });
 }
 
 let subtitleChoice = 0;
 let subtitleQueue = Promise.resolve();
 function selectSubtitle(value: string) {
+  const list = trackList.value;
+  if (!list) return;
   const choice = ++subtitleChoice;
   subtitleQueue = subtitleQueue.then(async () => {
     if (choice !== subtitleChoice) return;
@@ -279,41 +311,52 @@ function selectSubtitle(value: string) {
           return;
         }
       }
-      await playerCommands.aiSubtitles(true, value.slice(3));
+      await playerCommands.aiSubtitles(true, value.slice(3), list.playId, list.loadId);
       if (choice !== subtitleChoice) return;
       await refreshTracks();
       return;
     }
     await run(t("切换轨道"), async () => {
-      // State events lag commands; finish stopping AI before selecting a native track.
-      if (ai.value.available && !(await playerCommands.aiSubtitles(false, ""))) return;
-      if (choice !== subtitleChoice) return;
-      await PlayerService.SelectTrack("subtitle", Number(value));
-      if (choice !== subtitleChoice) return;
-      await refreshTracks();
+      try {
+        // State events lag commands; stop AI on this same load before selecting a native track.
+        if (ai.value.available && !(await playerCommands.aiSubtitles(false, "", list.playId, list.loadId))) return;
+        if (choice !== subtitleChoice) return;
+        await PlayerService.SelectTrack("subtitle", Number(value), list.playId, list.loadId);
+      } finally {
+        if (choice === subtitleChoice) await refreshTracks();
+      }
     });
   });
 }
 
-function invalidateSubtitleChoices() {
+function invalidateTracks() {
   subtitleChoice++;
   tracksRequest++;
+  tracksFailures = 0;
+  window.clearTimeout(tracksRetry);
+  trackList.value = undefined;
+  if (chapters.value.length) chapters.value = [];
 }
-// A raw track ID belongs to this view's current file and rendition only.
-watch(
-  [
-    subtitleAccount,
-    () => player.presentation,
-    () => player.index,
-    () => nowPlaying.value?.id,
-    () => state.value.source,
-    () => state.value.loading,
-    () => state.value.quality.current,
-    () => state.value.quality.switching,
-  ],
-  invalidateSubtitleChoices,
-  { flush: "sync" },
-);
+// Clear both menus before another click; fetch after session updates have batched.
+const trackContext = [
+  subtitleAccount,
+  () => player.presentation,
+  () => state.value.playId,
+  () => state.value.loadId,
+  () => player.index,
+  () => nowPlaying.value?.id,
+  () => state.value.source,
+  () => state.value.loading,
+  () => state.value.quality.current,
+  () => state.value.quality.switching,
+];
+watch(trackContext, () => {
+  invalidateTracks();
+  const request = tracksRequest;
+  queueMicrotask(() => {
+    if (request === tracksRequest) void refreshTracks();
+  });
+}, { flush: "sync" });
 
 function toggleMute() {
   void playerCommands.mute(!state.value.muted);
@@ -540,29 +583,16 @@ watch(
   },
 );
 
-// Tracks and chapters only exist once a file is loaded, so they are re-read
-// whenever the playlist cursor moves or a new duration arrives — and after a
-// quality switch, whose rendition may carry other tracks (the transcodes
-// have no subtitles).
-watch(
-  [() => player.index, () => state.value.quality.current],
-  (_, __, onCleanup) => {
-    const timer = window.setTimeout(refreshTracks, 600);
-    onCleanup(() => window.clearTimeout(timer));
-  },
-);
-watch(
-  () => state.value.duration,
-  (d) => d > 0 && refreshTracks(),
-);
-
 // Re-read native tracks when AI connects, stops or fails before a state event arrives.
 watch(
   [() => ai.value.on, () => ai.value.status, () => ai.value.errorRevision, () => ai.value.error],
   () => void refreshTracks(),
 );
 
+let offTracks: (() => void) | undefined;
 onMounted(() => {
+  // Native language selection and extracted subtitles can finish after the file loads.
+  offTracks = Events.On("player:tracks", () => void refreshTracks());
   window.addEventListener("keydown", onKey);
   void refreshTracks();
   watchEntries();
@@ -571,7 +601,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
-  invalidateSubtitleChoices();
+  offTracks?.();
+  invalidateTracks();
   window.removeEventListener("keydown", onKey);
   window.clearTimeout(idleTimer);
   window.clearTimeout(noticeTimer);
@@ -704,6 +735,7 @@ onBeforeUnmount(() => {
               {{ revealFileLabel }}
             </button>
           </div>
+          <PlaybackResumeToast v-else-if="resumeToast" :key="resumeToast.id" :notice="resumeToast" class="next" :class="{ beside: listOpen }" />
           <div v-else-if="showNext" key="next" class="next" :class="{ low: controlsHidden, beside: listOpen }">
             <span class="next-text">
               <span class="next-label">{{ player.mode === "one" ? t("即将重播") : t("即将播放") }}</span>
@@ -795,7 +827,7 @@ onBeforeUnmount(() => {
                     :options="audioOptions"
                     :value="audioValue"
                     :current="audioLabel"
-                    @choose="setTrack('audio', $event)"
+                    @choose="selectAudio"
                     @done="close"
                     @close="close"
                   />
@@ -863,7 +895,7 @@ onBeforeUnmount(() => {
                   :options="audioOptions"
                   :value="audioValue"
                   :current="audioLabel"
-                  @choose="setTrack('audio', $event)"
+                  @choose="selectAudio"
                   @done="closeMore"
                   @close="closeMore"
                 />
@@ -1047,7 +1079,7 @@ onBeforeUnmount(() => {
               :label="t('音轨')"
               :model-value="audioValue"
               :options="audioOptions"
-              @update:model-value="setTrack('audio', $event)"
+              @update:model-value="selectAudio"
             >
               <Icon name="waveform" :size="18" />
               <span>{{ t("音轨") }}</span>
@@ -1594,6 +1626,11 @@ onBeforeUnmount(() => {
 
 @container stage (max-width: 600px) {
   .next:not(.low) { bottom: 180px; }
+}
+
+/* Keep the restart button stationary as the mouse wakes the dock. */
+@container stage (max-width: 600px) and (max-height: 310px) {
+  .next.resume-toast { bottom: 159px; padding-block: 5px; }
 }
 
 /* No trailing button: even padding on both ends. */

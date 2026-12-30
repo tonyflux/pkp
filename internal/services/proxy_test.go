@@ -106,6 +106,32 @@ func TestApplyProxySavesAndInstalls(t *testing.T) {
 	}
 }
 
+func TestApplyProxyUnreadableSettingsPreservePasswordAndRoute(t *testing.T) {
+	vault := &memoryVault{}
+	svc := newProxyService(t, vault, "")
+	draft := ProxyInput{Mode: "custom", Scheme: "http", Host: "127.0.0.1", Port: 8080, Username: "user", Password: "original"}
+	if _, err := svc.ApplyProxy(draft); err != nil {
+		t.Fatal(err)
+	}
+	const broken = `{"appLock":true,`
+	if err := os.WriteFile(svc.settingsPath(), []byte(broken), 0600); err != nil {
+		t.Fatal(err)
+	}
+	draft.Password, draft.Port = "replacement", 8081
+	if _, err := svc.ApplyProxy(draft); err == nil {
+		t.Fatal("changed proxy despite unreadable configuration")
+	}
+	if _, err := svc.ForgetProxyPassword(); err == nil {
+		t.Fatal("forgot password despite unreadable configuration")
+	}
+	if password, err := vault.Password(proxyPasswordAccount); err != nil || password != "original" || netproxy.Current().Password != "original" {
+		t.Fatal("proxy password or active route changed", err)
+	}
+	if data, err := os.ReadFile(svc.settingsPath()); err != nil || string(data) != broken {
+		t.Fatal("replaced damaged settings", err)
+	}
+}
+
 func TestApplyProxyRefusesInvalidAndKeepsTheOldOne(t *testing.T) {
 	svc := newProxyService(t, &memoryVault{}, "")
 	if _, err := svc.ApplyProxy(ProxyInput{Mode: "custom", Scheme: "http", Host: "127.0.0.1", Port: 8080}); err != nil {

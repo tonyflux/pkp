@@ -41,6 +41,9 @@ const EventPlayerProgress = "player:progress"
 // per frame; at 60fps that is 60 events/s of which 55 are invisible to a human.
 const stateInterval = 200 * time.Millisecond
 
+// Coalesce paused scrubbing on the existing player tick, even below playSaveStep.
+const pausedSeekDelay = 400 * time.Millisecond
+
 // seekHoldLimit bounds how long a seek target stands in for time-pos if mpv
 // never reports landing — a stuck bar would be worse than one late jump.
 const seekHoldLimit = 3 * time.Second
@@ -53,6 +56,8 @@ type seekHold struct {
 	target  float64
 	since   time.Time
 	limit   time.Duration
+	// A restart may arrive before the first new time-pos sample.
+	awaitingPosition bool
 }
 
 // commandTimeout is the context handed to every mpv call. libmpv is linked
@@ -105,7 +110,11 @@ type PlayerProgress struct {
 
 // PlayerState is the snapshot pushed to the frontend.
 type PlayerState struct {
-	Sequence     uint64  `json:"sequence"`
+	Sequence uint64 `json:"sequence"`
+	// PlayID changes on each open or stop, never on a rendition switch.
+	PlayID int64 `json:"playId"`
+	// LoadID identifies the current rendition, zero while tracks are unavailable.
+	LoadID       uint64  `json:"loadId"`
 	Running      bool    `json:"running"`
 	Idle         bool    `json:"idle"`
 	Source       string  `json:"source"`
@@ -211,23 +220,23 @@ type PlayerService struct {
 	startMu  sync.Mutex
 	started  bool // written under startMu and mu; read under either
 	attachMu sync.Mutex
-	// loadMu orders the decisions that end in a loadfile — open, stop, a
-	// switch, the way back from a failed one — so none of them replaces a
-	// file another has just started.
+	// loadMu orders opens, stops, rendition switches, seeks and progress
+	// writes so none of them acts on a file another has just replaced.
 	loadMu sync.Mutex
 	// speedGen counts successful explicit speed changes, under loadMu.
 	speedGen uint64
 
-	mu        sync.Mutex
-	state     PlayerState
-	dirty     bool
-	fullState bool
-	emitting  bool
-	seek      seekHold
-	current   stream.Handle
-	window    *application.WebviewWindow
-	attached  bool
-	headless  bool
+	mu         sync.Mutex
+	state      PlayerState
+	dirty      bool
+	fullState  bool
+	emitting   bool
+	seek       seekHold
+	seekSaveAt time.Time
+	current    stream.Handle
+	window     *application.WebviewWindow
+	attached   bool
+	headless   bool
 
 	// Quality switching, also under mu. fileID is the drive file
 	// DriveService opened, the one the quality state describes; "" after a
@@ -238,13 +247,20 @@ type PlayerService struct {
 	fileID         string
 	account        string
 	gen            uint64
+	savingQuality  bool // reserves manual admission while the settings file is written
 	pendingLowered bool
 	swap           *swap
+	// While loadfile is deciding whether to replace the play, events may
+	// arrive before its return. Replay them against the accepted context.
+	openEvents []mpv.Event
 	// loads counts the files mpv has loaded (file-loaded), quality
 	// switches included; subs are the playing video's extracted subtitles
 	// and the load they were last added to.
 	loads uint64
-	// restoring is the load whose quality-switch tracks are still settling.
+	// firstLoad is the first file-loaded expected for this play. Subsequent
+	// loads are quality switches, which restore the current selection instead.
+	firstLoad uint64
+	// restoring is the load whose tracks are still settling.
 	restoring uint64
 	subs      extSubs
 	held      heldFigures
@@ -258,11 +274,21 @@ type PlayerService struct {
 	// left, reported as playback moves, when another file replaces it and
 	// on stop, with the account it belongs to. Set once, before playback
 	// starts; track follows the file.
-	onPlayback func(account, fileID string, position, duration float64)
+	onPlayback func(playTrack)
 	// onAudioTrack restarts AI captions when the selected sound changes.
 	onAudioTrack func()
-	track        playTrack
-	audio        *audioMemo
+	// Startup can reject a style queued before mpv was available.
+	onStyleFailure func(SubtitleStyle)
+	// Order explicit choices through the settings write without holding the
+	// playback locks across filesystem work or roaming notifications.
+	choiceMu      sync.Mutex
+	onTrackChoice func(subtitle bool, language string) error
+	trackSettings func() LocalSettings
+	// Under loadMu: desired tracks for this play, including late subtitles.
+	languages trackLanguages
+	track     playTrack
+	// audio is the music page's last read of a file's tags and cover.
+	audio *audioMemo
 
 	previewMu sync.Mutex
 	previews  map[previewOwnerKey]*previewWindow
@@ -279,12 +305,13 @@ type PlayerService struct {
 	// picture, the display size last seen; shaped, the proportions the
 	// window was last shaped for (0 for none yet); and buttons, whether its
 	// page wants the traffic lights shown.
-	popoutMu    sync.Mutex
-	popout      *application.WebviewWindow
-	picture     [2]int
-	shaped      float64
-	buttons     bool
-	popoutAudio bool
+	popoutMu       sync.Mutex
+	popout         *application.WebviewWindow
+	picture        [2]int
+	shaped         float64
+	buttons        bool
+	popoutAudio    bool
+	shortcutClosed func(uint)
 
 	stopOnce sync.Once
 	stop     chan struct{}
@@ -497,6 +524,8 @@ func NewPlayerService(opts PlayerOptions) *PlayerService {
 		mpv: mpv.New(mpv.Options{
 			Headless: opts.Headless,
 			Logger:   log,
+			// A numeric ID from the last file must not override this one's defaults.
+			Extra: map[string]string{"reset-on-next-file": "aid,sid"},
 		}),
 		stream: stream.NewServer(log),
 		stop:   make(chan struct{}),
@@ -594,13 +623,16 @@ func (p *PlayerService) MpvVersion() (string, error) {
 // sent upstream on every request — that is where credentials, User-Agent and
 // Referer belong. The returned string is the local URL mpv was given.
 func (p *PlayerService) Open(rawURL string, headers map[string]string) (string, error) {
-	return p.openVideo("", "", rawURL, headers, QualityState{}, 0, nil, 0)
+	var languages trackLanguages
+	if p.trackSettings != nil {
+		languages = p.trackSettings().trackLanguages()
+	}
+	return p.openVideo(playTrack{}, rawURL, headers, QualityState{}, languages, 0, nil, 0, nil, nil)
 }
 
-// openVideo is Open for a drive file of account: fileID and its renditions
-// are what later quality switches work from. start > 0 opens it that many
-// seconds in.
-func (p *PlayerService) openVideo(account, fileID, rawURL string, headers map[string]string, quality QualityState, start float64, speed *float64, speedGen uint64) (string, error) {
+// openVideo is Open for a drive file: the account and file ID on track
+// carry across quality switches. start > 0 opens it that many seconds in.
+func (p *PlayerService) openVideo(track playTrack, rawURL string, headers map[string]string, quality QualityState, languages trackLanguages, start float64, speed *float64, speedGen uint64, delivery *shortcutDelivery, opened func(int64)) (string, error) {
 	if strings.TrimSpace(rawURL) == "" {
 		return "", i18n.New("没有可播放的地址")
 	}
@@ -629,10 +661,7 @@ func (p *PlayerService) openVideo(account, fileID, rawURL string, headers map[st
 		p.setLoading(false)
 		return "", err
 	}
-	// The video being replaced stops being switchable at once, and a switch
-	// still loading for it is dropped before mpv reports anything about the
-	// new file. loadMu keeps any switch from loading until the new file and
-	// its generation are in place.
+	// Serialize replacement with stops, quality switches and track commands.
 	p.loadMu.Lock()
 	defer p.loadMu.Unlock()
 	if speed != nil && speedGen != p.speedGen {
@@ -654,41 +683,35 @@ func (p *PlayerService) openVideo(account, fileID, rawURL string, headers map[st
 			return "", errors.Join(err, restoreErr)
 		}
 	}
-	p.mu.Lock()
-	p.gen++
-	p.fileID, p.account = "", ""
-	p.fullState = true // snapshotLocked also clears the previous account's quota
-	p.subs = extSubs{}
-	p.dropAudioLocked()
-	p.dropSwapLocked()
-	p.loadSince = time.Now()
-	p.loadStart = start
-	outAccount, outID, outPos, outDur, outOK := p.track.end()
-	p.mu.Unlock()
-	p.reportPlayback(outAccount, outID, outPos, outDur, outOK)
-	p.resetShifts(ctx)
-	if err := p.load(ctx, handle.URL, start); err != nil {
+	playID, outgoing, err := p.replaceFile(handle, rawURL, quality, languages, start, func() error {
+		if !delivery.current() {
+			return context.Canceled
+		}
+		return p.mpv.LoadFile(ctx, handle.URL, start)
+	})
+	if err != nil {
 		if speed != nil {
 			err = errors.Join(err, p.mpv.SetProperty(ctx, "speed", previousSpeed))
 		}
 		p.stream.Unpublish(handle.ID)
-		p.setLoading(false)
 		return "", err
 	}
-
-	p.mu.Lock()
-	if p.current.ID != "" {
-		p.stream.Unpublish(p.current.ID)
+	p.resetShifts(ctx)
+	paused := delivery != nil && !delivery.unlocked()
+	p.setLoadPause(ctx, paused)
+	if !paused && delivery != nil && !delivery.unlocked() {
+		// Lock may have paused the outgoing file while loadfile was running.
+		p.setLoadPause(ctx, true)
 	}
-	p.current = handle
-	p.gen++
-	p.fileID, p.account = fileID, account
-	p.track = playTrack{account: account, fileID: fileID}
-	p.state.Quality = quality
-	p.state.Source = rawURL
-	p.state.EOF = false
-	p.state.Error = ""
-	p.stall.reset(time.Now())
+
+	// Register history in load order before exposing the new track to saves.
+	p.reportPlayback(outgoing)
+	if opened != nil {
+		opened(playID)
+	}
+	p.mu.Lock()
+	p.fileID, p.account = track.fileID, track.account
+	p.track = track
 	p.markDirtyLocked()
 	p.mu.Unlock()
 
@@ -709,31 +732,72 @@ func (p *PlayerService) setLoading(on bool) {
 	p.mu.Unlock()
 }
 
-// load replaces the current file and makes sure it plays. keep-open leaves
-// mpv paused on the last frame of the previous file, and the pause property
-// is global: without this the next file in a playlist loads and sits still.
-// start > 0 opens the file that many seconds in, as a quality switch does.
-func (p *PlayerService) load(ctx context.Context, target string, start float64) error {
-	if err := p.mpv.LoadFile(ctx, target, start); err != nil {
-		return err
+// Caller holds loadMu. Only a successful loadfile replaces the old play;
+// decode errors after acceptance belong to the new one. Never hold mu across
+// the native command or block mpv's event goroutine on it.
+func (p *PlayerService) replaceFile(handle stream.Handle, rawURL string, quality QualityState, languages trackLanguages, start float64, load func() error) (int64, playTrack, error) {
+	p.mu.Lock()
+	p.openEvents = []mpv.Event{}
+	p.mu.Unlock()
+	err := load()
+	p.mu.Lock()
+	var outgoing playTrack
+	if err == nil {
+		p.gen++
+		p.fileID, p.account = "", ""
+		p.firstLoad, p.restoring = p.loads+1, 0
+		p.languages = languages
+		p.subs = extSubs{}
+		p.dropAudioLocked()
+		p.dropSwapLocked()
+		p.seek = seekHold{}
+		p.seekSaveAt = time.Time{}
+		outgoing = p.track.end()
+		if p.current.ID != "" {
+			p.stream.Unpublish(p.current.ID)
+		}
+		p.current = handle
+		p.state.PlayID = int64(p.gen)
+		p.state.Quality = quality
+		p.state.Source = rawURL
+		p.state.Error = ""
+		p.state.EOF = false
+		p.state.Loading = true
+		p.loadSince = time.Now()
+		p.stall.reset(p.loadSince)
+		p.loadStart = start
+	} else {
+		p.state.Loading = false
 	}
-	return p.mpv.SetProperty(ctx, "pause", false)
+	playID := p.state.PlayID
+	for _, ev := range p.openEvents {
+		p.applyEventLocked(ev)
+	}
+	p.openEvents = nil
+	p.markDirtyLocked()
+	p.mu.Unlock()
+	return playID, outgoing, err
 }
 
-// reportPlayback hands a file's last position to onPlayback; ok false is a
-// file mpv never reported figures for. Called without p.mu.
-func (p *PlayerService) reportPlayback(account, fileID string, position, duration float64, ok bool) {
-	if ok && p.onPlayback != nil {
-		p.onPlayback(account, fileID, position, duration)
+// keep-open leaves the last frame paused. A rejected pause change cannot
+// undo an accepted loadfile or give the outgoing URL back to mpv.
+func (p *PlayerService) setLoadPause(ctx context.Context, paused bool) {
+	if err := p.mpv.SetProperty(ctx, "pause", paused); err != nil {
+		p.log.Warn("player: could not set pause after load", "error", err)
 	}
 }
 
-// lastPlayed is where the drive file playing now was last seen, and whose
-// it is; ok is false when there is none, or mpv has not reported on it yet.
-func (p *PlayerService) lastPlayed() (account, fileID string, position, duration float64, ok bool) {
+// Called without p.mu, including on replacement and stop.
+func (p *PlayerService) reportPlayback(track playTrack) {
+	if track.valid && p.onPlayback != nil {
+		p.onPlayback(track)
+	}
+}
+
+func (p *PlayerService) lastPlayed() playTrack {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.track.last()
+	return p.track
 }
 
 type previewWindow struct {
@@ -877,45 +941,69 @@ func (p *PlayerService) SetPaused(paused bool) error {
 
 // Seek jumps by delta seconds, forward or backward.
 func (p *PlayerService) Seek(delta float64) error {
-	p.mu.Lock()
-	target := p.state.Position + delta
-	if p.seek.pending {
-		target = p.seek.target + delta
-	}
-	duration := p.state.Duration
-	p.mu.Unlock()
-	target = max(0, target)
-	if duration > 0 {
-		target = min(target, duration)
-	}
-	return p.seekTo(target, "relative", delta)
+	return p.seekTo("relative", delta)
 }
 
 // SeekTo jumps to an absolute position in seconds.
 func (p *PlayerService) SeekTo(position float64) error {
-	return p.seekTo(position, "absolute", position)
+	return p.seekTo("absolute", position)
 }
 
 // seekTo sends the seek and reports target as the position until mpv has
 // actually landed. Between the command and mpv's playback-restart, time-pos
 // still describes the old place; showing that for a tick made the progress
 // bar jump back to where it was and then forward again.
-func (p *PlayerService) seekTo(target float64, mode string, amount float64) error {
+func (p *PlayerService) seekTo(mode string, amount float64) error {
 	p.mu.Lock()
-	p.seek = seekHold{pending: true, target: target, since: time.Now()}
-	p.stall.jumped(time.Now())
+	playID := p.state.PlayID
+	p.mu.Unlock()
+
+	// Compose relative seeks in native command order, never across a new play.
+	p.loadMu.Lock()
+	defer p.loadMu.Unlock()
+	p.mu.Lock()
+	if p.state.PlayID != playID {
+		p.mu.Unlock()
+		return errNotPlaying
+	}
+	previous := p.seek
+	target := amount
+	if mode == "relative" {
+		base := p.state.Position
+		if previous.pending || previous.awaitingPosition {
+			base = previous.target
+		}
+		target = max(0, base+amount)
+		if p.state.Duration > 0 {
+			target = min(target, p.state.Duration)
+		}
+	}
+	now := time.Now()
+	p.seek = seekHold{pending: true, target: target, since: now, awaitingPosition: true}
+	p.stall.jumped(now)
 	p.markDirtyLocked()
 	p.mu.Unlock()
 
 	err := p.withContext(func(ctx context.Context) error {
 		return p.mpv.Command(ctx, "seek", amount, mode)
 	})
+	p.mu.Lock()
 	if err != nil {
-		p.mu.Lock()
-		p.seek.pending = false
+		p.seek = previous
 		p.markDirtyLocked()
-		p.mu.Unlock()
+	} else if p.track.record != nil {
+		// Stop or replacement can precede the next sample, even on a normal resume.
+		p.track.position, p.track.valid = target, true
+		p.track.sampledAt, p.track.lastMotion = now, now
+		p.track.paused = false
+		// A pause property change may still be in flight. Decide at the next sample.
+		p.seekSaveAt = time.Now().Add(pausedSeekDelay)
+		p.scheduleLocked()
+		if p.state.Duration > 0 {
+			p.track.duration = p.state.Duration
+		}
 	}
+	p.mu.Unlock()
 	return err
 }
 
@@ -956,18 +1044,30 @@ func (p *PlayerService) SetSpeed(speed float64) error {
 
 // StopPlayback unloads the current file and revokes its proxy handle.
 func (p *PlayerService) StopPlayback() error {
+	return p.stopPlayback(0)
+}
+
+func (p *PlayerService) stopPlayback(expected int64) error {
 	p.loadMu.Lock()
 	defer p.loadMu.Unlock()
 	p.mu.Lock()
+	if expected != 0 && p.state.PlayID != expected {
+		p.mu.Unlock()
+		return nil
+	}
 	p.gen++
 	p.fileID, p.account = "", ""
-	p.fullState = true // snapshotLocked also clears the previous account's quota
+	p.firstLoad, p.restoring = 0, 0
+	p.languages = trackLanguages{}
+	p.markDirtyLocked() // snapshotLocked also clears the previous account's quota
 	p.subs = extSubs{}
 	p.dropAudioLocked()
 	p.dropSwapLocked()
-	outAccount, outID, outPos, outDur, outOK := p.track.end()
+	p.seek = seekHold{}
+	p.seekSaveAt = time.Time{}
+	outgoing := p.track.end()
 	p.mu.Unlock()
-	p.reportPlayback(outAccount, outID, outPos, outDur, outOK)
+	p.reportPlayback(outgoing)
 	var err error
 	if p.mpv.Running() {
 		err = p.withContext(func(ctx context.Context) error {
@@ -980,6 +1080,7 @@ func (p *PlayerService) StopPlayback() error {
 		p.stream.Unpublish(p.current.ID)
 		p.current = stream.Handle{}
 	}
+	p.state.PlayID = int64(p.gen)
 	p.state.Quality = QualityState{}
 	p.state.Source = ""
 	p.state.Position = 0
@@ -1086,8 +1187,45 @@ func screenshotPath(dir, name string, position float64) string {
 	}
 }
 
-// Tracks lists the video, audio and subtitle tracks of the loaded file.
-func (p *PlayerService) Tracks() ([]Track, error) {
+// TrackList binds mpv's reusable track numbers to the load that supplied them.
+type TrackList struct {
+	PlayID int64   `json:"playId"`
+	LoadID uint64  `json:"loadId"`
+	Tracks []Track `json:"tracks"`
+}
+
+// Caller holds mu. The link lookup already makes the menu unavailable.
+func (p *PlayerService) trackLoadLocked() uint64 {
+	if !p.state.Running || p.state.Loading || p.state.Error != "" || p.state.Quality.Switching != "" || !p.tracksSettledLocked() {
+		return 0
+	}
+	return p.loads
+}
+
+func (p *PlayerService) tracksSettledLocked() bool {
+	return p.firstLoad != 0 && p.loads >= p.firstLoad && p.swap == nil && p.restoring == 0
+}
+
+func (p *PlayerService) currentMenuLocked(playID int64, loadID uint64) bool {
+	return loadID != 0 && p.state.PlayID == playID && p.trackLoadLocked() == loadID
+}
+
+// Tracks reads the identity and the menu in one transaction with loadfile.
+func (p *PlayerService) Tracks() (TrackList, error) {
+	p.loadMu.Lock()
+	defer p.loadMu.Unlock()
+	p.mu.Lock()
+	play, load := p.state.PlayID, p.trackLoadLocked()
+	p.mu.Unlock()
+	if load == 0 {
+		return TrackList{}, errNotPlaying
+	}
+	tracks, err := p.readTracks()
+	return TrackList{PlayID: play, LoadID: load, Tracks: tracks}, err
+}
+
+// Caller holds loadMu, including when restoring tracks before publishing a menu.
+func (p *PlayerService) readTracks() ([]Track, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
 	if err := p.ensureRunning(ctx); err != nil {
@@ -1133,9 +1271,36 @@ func (p *PlayerService) Chapters() ([]Chapter, error) {
 	return chapters, nil
 }
 
-// SelectTrack switches the active track. kind is "video", "audio" or
-// "subtitle"; an id below 1 disables that stream.
-func (p *PlayerService) SelectTrack(kind string, id int) error {
+// SelectTrack switches a track only on the play and load listed by Tracks.
+// kind is "video", "audio" or "subtitle"; an id below 1 disables that stream.
+func (p *PlayerService) SelectTrack(kind string, id int, playID int64, loadID uint64) error {
+	p.choiceMu.Lock()
+	defer p.choiceMu.Unlock()
+	p.loadMu.Lock()
+	p.mu.Lock()
+	stale := !p.currentMenuLocked(playID, loadID)
+	p.mu.Unlock()
+	if stale {
+		p.loadMu.Unlock()
+		return errNotPlaying
+	}
+	lang, err := p.chooseTrack(kind, id)
+	p.loadMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if kind == "audio" && p.onAudioTrack != nil {
+		p.onAudioTrack()
+	}
+	if lang != "" {
+		return p.onTrackChoice(kind == "subtitle", lang)
+	}
+	return nil
+}
+
+// selectTrack changes mpv only. In particular AI captions hiding native
+// subtitles is not an explicit request to disable them in later videos.
+func (p *PlayerService) selectTrack(kind string, id int) error {
 	var property string
 	switch kind {
 	case "video":
@@ -1152,13 +1317,9 @@ func (p *PlayerService) SelectTrack(kind string, id int) error {
 	if id < 1 {
 		value = "no"
 	}
-	err := p.withContext(func(ctx context.Context) error {
+	return p.withContext(func(ctx context.Context) error {
 		return p.mpv.SetProperty(ctx, property, value)
 	})
-	if err == nil && kind == "audio" && p.onAudioTrack != nil {
-		p.onAudioTrack()
-	}
-	return err
 }
 
 // State returns the latest known player state without touching mpv.
@@ -1175,6 +1336,7 @@ func (p *PlayerService) State() PlayerState {
 // two renditions. Caller holds p.mu.
 func (p *PlayerService) snapshotLocked() PlayerState {
 	state := p.state
+	state.LoadID = p.trackLoadLocked()
 	if state.AISubtitles.Quota.Account != p.account {
 		state.AISubtitles.Quota = AISubtitleQuota{}
 	}
@@ -1213,7 +1375,14 @@ func (p *PlayerService) withContext(fn func(context.Context) error) error {
 // property observations, which do not survive a process restart.
 func (p *PlayerService) ensureRunning(ctx context.Context) error {
 	p.startMu.Lock()
-	defer p.startMu.Unlock()
+	var rejected SubtitleStyle
+	defer func() {
+		// Settings commits take native.mu before startMu, never the reverse.
+		p.startMu.Unlock()
+		if rejected != (SubtitleStyle{}) && p.onStyleFailure != nil {
+			p.onStyleFailure(rejected)
+		}
+	}()
 
 	if !p.started {
 		return mpv.ErrNotRunning
@@ -1240,7 +1409,7 @@ func (p *PlayerService) ensureRunning(ctx context.Context) error {
 	// mpv's options outlive a file but not mpv. A style it refuses leaves
 	// subtitles as they come, not the player unusable.
 	if err := p.applySubtitleStyle(ctx, style); err != nil {
-		p.log.Warn("player: subtitle style not applied", "error", err)
+		rejected = style
 	}
 	return nil
 }
@@ -1248,17 +1417,29 @@ func (p *PlayerService) ensureRunning(ctx context.Context) error {
 func (p *PlayerService) onMpvEvent(ev mpv.Event) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// Property ticks need no buffering until the first lifecycle event.
+	if p.openEvents != nil && (ev.Name != mpv.EventPropertyChange || len(p.openEvents) != 0) {
+		p.openEvents = append(p.openEvents, ev)
+		return
+	}
+	p.applyEventLocked(ev)
+}
 
+func (p *PlayerService) applyEventLocked(ev mpv.Event) {
 	switch ev.Name {
 	case "property-change":
 		buffering := p.state.Buffering
+		applyProperty(&p.state, ev.Property, ev.Data)
 		switch ev.Property {
-		case "time-pos", "demuxer-cache-duration", "cache-speed", "cache-buffering-state":
-			applyProperty(&p.state, ev.Property, ev.Data)
+		case "time-pos":
+			if p.seek.awaitingPosition && !p.seek.pending && string(ev.Data) != "null" {
+				p.seek.awaitingPosition = false
+			}
+			fallthrough
+		case "demuxer-cache-duration", "cache-speed", "cache-buffering-state":
 			p.scheduleLocked()
 			return
 		}
-		applyProperty(&p.state, ev.Property, ev.Data)
 		if p.state.Buffering != buffering {
 			p.stall.edge(p.state.Buffering, time.Now())
 		}
@@ -1275,11 +1456,13 @@ func (p *PlayerService) onMpvEvent(ev mpv.Event) {
 		} else {
 			p.seek.pending = false
 			// mpv must not be called from its own event goroutine.
-			go p.attachExtracted()
+			if p.firstLoad != 0 && (p.languages != (trackLanguages{}) || len(p.subs.items) != 0) {
+				p.restoring = p.loads
+				go p.selectInitialTracks(p.loads)
+			}
 		}
 	case mpv.EventPlaybackRestart:
-		// time-pos is authoritative again from here on, and the new
-		// rendition has said its own duration and size.
+		// Subsequent time-pos samples describe the new position.
 		p.seek.pending = false
 		p.held = heldFigures{}
 	case "end-file":
@@ -1287,6 +1470,9 @@ func (p *PlayerService) onMpvEvent(ev mpv.Event) {
 		// its position hold has to outlive that.
 		if p.swap == nil {
 			p.seek.pending = false
+			if ev.Reason != "eof" {
+				p.seekSaveAt = time.Time{}
+			}
 		}
 		// A replace first ends the previous file ("stop"); only a failure
 		// of the new one ends the load.
@@ -1297,6 +1483,7 @@ func (p *PlayerService) onMpvEvent(ev mpv.Event) {
 			if p.swapFailedLocked() {
 				break
 			}
+			p.seekSaveAt = time.Time{}
 			p.state.Error = "playback failed"
 			if p.stream.Archived(p.current.ID) {
 				p.state.Error = errArchivedMessage()
@@ -1306,6 +1493,7 @@ func (p *PlayerService) onMpvEvent(ev mpv.Event) {
 			p.loadStart = 0
 		}
 	case mpv.EventShutdown:
+		p.seekSaveAt = time.Time{}
 		p.state.Running = false
 		p.state.Idle = true
 		p.state.Paused = false
@@ -1322,6 +1510,8 @@ func (p *PlayerService) onMpvEvent(ev mpv.Event) {
 }
 
 func (p *PlayerService) markDirtyLocked() {
+	// State() may observe a new play or track menu before the next event tick.
+	p.state.Sequence++
 	p.fullState = true
 	p.scheduleLocked()
 }
@@ -1378,13 +1568,9 @@ func (p *PlayerService) emitLoop() {
 			// Keep reporting while a seek is in flight, so a stale time-pos
 			// never replaces the target on screen.
 			p.dirty = p.seek.pending
-			save := p.track.observe(p.fileID, state)
-			track := p.track
 			p.mu.Unlock()
 			p.notePicture(state.displayW, state.displayH)
-			if save {
-				p.reportPlayback(track.account, track.fileID, track.position, track.duration, true)
-			}
+			p.samplePlayback()
 
 			if app := application.Get(); app != nil {
 				if state.Sequence == base {
@@ -1396,6 +1582,43 @@ func (p *PlayerService) emitLoop() {
 			}
 		}
 	}
+}
+
+// Sample and write in the same order as seeks and final saves. A held UI
+// position is not a sample, nor is the cached time-pos from before a seek.
+func (p *PlayerService) samplePlayback() {
+	// Don't delay UI events behind a synchronous native command.
+	if !p.loadMu.TryLock() {
+		p.mu.Lock()
+		p.scheduleLocked()
+		p.mu.Unlock()
+		return
+	}
+	defer p.loadMu.Unlock()
+	p.mu.Lock()
+	fresh := !p.seek.pending && !p.seek.awaitingPosition && !p.state.Seeking
+	if !p.seekSaveAt.IsZero() && p.state.Paused && time.Now().Before(p.seekSaveAt) {
+		// Don't let a large intermediate jump trigger a periodic save either.
+		p.scheduleLocked()
+		p.mu.Unlock()
+		return
+	}
+	save := fresh && p.track.observe(p.fileID, p.state)
+	if !p.seekSaveAt.IsZero() {
+		p.seekSaveAt = time.Time{}
+		if p.state.Paused {
+			// With no fresh time-pos the accepted target is still authoritative.
+			p.track.saved = p.track.position
+			save = true
+		}
+	}
+	if !save {
+		p.mu.Unlock()
+		return
+	}
+	track := p.track
+	p.mu.Unlock()
+	p.reportPlayback(track)
 }
 
 // applyProperty folds one mpv property-change into the state. mpv sends null

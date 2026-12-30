@@ -10,6 +10,7 @@ import LANPreparationPicker from "./LANPreparationPicker.vue";
 import FileViewSwitch from "./FileViewSwitch.vue";
 import PickerItems from "./PickerItems.vue";
 import { inSelectMenu } from "../dom";
+import { outsideCredentials } from "../folderdialog";
 import * as DriveService from "../../bindings/github.com/tonyflux/pkp/internal/services/driveservice";
 import type { FolderChoice } from "../../bindings/github.com/tonyflux/pkp/internal/services/models";
 import { accounts, appLocked, notify, openNav, trailPath } from "../store";
@@ -252,7 +253,8 @@ function searchFolders(query: string) {
     try {
       const result = await DriveService.SearchFolders(account, query.trim());
       if (generation !== folderSearchGeneration || account !== draft.accountId) return;
-      folderSearchReady.value = result.ready; folderMatches.value = result.folders ?? [];
+      folderSearchReady.value = result.ready;
+      folderMatches.value = (result.folders ?? []).filter(outsideCredentials);
     } catch (error) {
       if (generation === folderSearchGeneration) folderSearchError.value = lanError(error);
     } finally {
@@ -465,7 +467,7 @@ async function saveName() { const item = space.value; if (!item || !rename.value
             <p v-if="!draft.accountId" class="folder-placeholder"><Icon name="folder" :size="22"/>{{ t('lan|先选择来源账号，再选择共享目录。') }}</p>
             <div v-else-if="cloudChosen && !cloudPickerOpen" class="folder-selection chosen" data-lan-chosen-directory>
               <span class="folder-mark"><Icon name="folder" :size="22"/></span>
-              <div class="folder-copy"><small class="folder-choice-status"><Icon name="check" :size="14"/>{{ t('lan|已选择此目录') }}</small><strong :title="chosenTrail.at(-1)?.name ?? t('lan|云盘根目录')">{{ chosenTrail.at(-1)?.name ?? t('lan|云盘根目录') }}</strong><details v-if="chosenTrail.length" class="folder-path"><summary :title="cloudPath"><span>{{ cloudPath }}</span></summary></details><p v-else class="folder-root-warning">{{ t('lan|选择云盘根目录将共享此账号下的全部文件，请确认范围。') }}</p></div>
+              <div class="folder-copy"><small class="folder-choice-status"><Icon name="check" :size="14"/>{{ t('lan|已选择此目录') }}</small><strong :title="chosenTrail.at(-1)?.name ?? t('lan|云盘根目录')">{{ chosenTrail.at(-1)?.name ?? t('lan|云盘根目录') }}</strong><details v-if="chosenTrail.length" class="folder-path"><summary :title="cloudPath"><span>{{ cloudPath }}</span></summary></details><p v-else class="folder-root-warning">{{ t('lan|选择根目录将共享整个云盘（不含 /.pkp 文件夹）。请确认范围。') }}</p></div>
               <button type="button" :disabled="lan.busy" data-lan-change-cloud @click="editCloud">{{ t('lan|更改目录') }}</button>
             </div>
             <div v-else class="folder-picker" data-lan-cloud-picker>
@@ -503,7 +505,7 @@ async function saveName() { const item = space.value; if (!item || !rename.value
                 </PickerItems>
               </div>
               <div v-if="!folderSearchActive" class="folder-current"><span>{{ t('lan|当前目录') }}</span><strong :title="currentFolder">{{ currentFolder }}</strong></div>
-              <p v-if="!folderSearchActive && folderReady && !trail.length" class="folder-root-warning"><Icon name="info" :size="16"/>{{ t('lan|选择云盘根目录将共享此账号下的全部文件，请确认范围。') }}</p>
+              <p v-if="!folderSearchActive && folderReady && !trail.length" class="folder-root-warning"><Icon name="info" :size="16"/>{{ t('lan|选择根目录将共享整个云盘（不含 /.pkp 文件夹）。请确认范围。') }}</p>
               <div class="folder-actions"><button v-if="cloudChosen" type="button" @click="cancelCloud">{{ t('取消') }}</button><button type="button" class="primary" :disabled="folderSearchActive || folderLoading || !folderReady || !!folderError" data-lan-choose-cloud @click="chooseCloud">{{ t('选择这个文件夹') }}</button></div>
             </div>
           </div>
@@ -511,6 +513,7 @@ async function saveName() { const item = space.value; if (!item || !rename.value
         <label class="check"><input v-model="draft.allowPrepare" type="checkbox"/>{{ t('lan|允许准备文件') }}</label>
         <p>{{ t('lan|开启后，访客访问云盘文件或需要转码播放的视频时，将由本机执行下载或转码，并占用网络、磁盘与 CPU 资源（本地目录仅生成兼容副本）。') }}</p>
         <p>{{ t('lan|拥有共享密码的访客可查看此文件夹内的文件（含隐藏文件），请勿选择包含敏感内容的文件夹。') }}</p>
+        <p v-if="draft.kind === 'local'">{{ t('lan|本地共享排除 .pkp 和 .pkp-sync 文件夹、符号链接及目录联接。普通 .pkp 快捷方式文件仍会共享。') }}</p>
       </template>
       <template v-else-if="modal === 'password'"><p>{{ t('lan|密码独立于应用锁和云盘登录，两次输入一致即可。密码不会显示在二维码中。') }}</p><label class="field">{{ t('lan|共享密码') }}<input v-model="password" :type="showPassword ? 'text' : 'password'" autocomplete="new-password" required /></label><label class="field">{{ t('lan|再次输入密码') }}<input v-model="repeat" :type="showPassword ? 'text' : 'password'" autocomplete="new-password" required /></label><button type="button" :aria-pressed="showPassword" @click="showPassword = !showPassword">{{ showPassword ? t('隐藏密码') : t('显示密码') }}</button><p v-if="lan.status?.hasPassword">{{ t('lan|所有访客将退出登录，正在进行的下载和播放会中断；已下载的文件无法收回。本机准备任务不会自动取消。') }}</p></template>
       <p v-else-if="modal === 'start'">{{ t('lan|当前使用未加密的 HTTP 协议，同一网络下的设备可能会截获密码和文件内容。请仅在家庭或受信任的 Wi-Fi 网络中使用。') }}</p>
@@ -520,7 +523,6 @@ async function saveName() { const item = space.value; if (!item || !rename.value
       <p v-else-if="modal === 'cancel'">{{ t('lan|取消此电脑准备？所有等待此任务的访客都会受到影响。保留原件，未完成副本不会发布。') }}</p>
       <p v-else-if="modal === 'resume'">{{ t('lan|恢复会重新核验来源和准备权限，并继续占用网络、磁盘和算力。') }}</p>
       <p v-else>{{ t('lan|停用或移除将中断此空间的访问和传输，准备任务将保持等待状态；不会删除源文件和已完成的结果。重新启用后，持有密码的访客可继续读取。') }}</p>
-      <p v-if="modal === 'create' && draft.kind === 'local'">{{ t('lan|文件夹内的隐藏文件也会被共享，请勿选择包含敏感内容的文件夹（快捷方式、符号链接等不会被共享）。') }}</p>
       <label v-if="needsAcknowledgement" class="check"><input v-model="acknowledged" type="checkbox" data-lan-ack/>{{ t('lan|不再提醒此类操作') }}</label><p v-if="modalError" class="error" role="alert">{{ modalError }}</p>
       </div><footer><button type="button" :disabled="lan.busy || picking" @click="close">{{ t('lan|暂不操作') }}</button><button class="primary" data-lan-confirm :disabled="!canSubmit">{{ lan.busy ? t('lan|正在处理') : title }}</button></footer>
     </form></section></div></Teleport>

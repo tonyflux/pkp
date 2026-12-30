@@ -3,18 +3,20 @@ import { computed } from "vue";
 import { accountName } from "../store";
 import { bytes, shownPath, stamp } from "../format";
 import { t } from "../i18n";
-import { confirmSyncDialog, dialogPair as pair, syncDetails, syncDialog, syncDirectionName, type SyncNode } from "../syncstore";
+import { confirmSyncDialog, dialogPair as pair, sync, syncActionName, syncDetails, syncDialog, syncDirectionName, type SyncNode } from "../syncstore";
 import SyncModal from "./SyncModal.vue";
 import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
 const latest = computed(() => pair.value && syncDetails(pair.value));
-const title = computed(() => syncDialog.kind === "remove" ? t("移除同步") : syncDialog.kind === "deletes" ? t("这次删除需要审阅") : t("保留冲突的两个版本"));
-const reviewing = computed(() => !latest.value && !!pair.value && (syncDialog.kind === "deletes" ? pair.value.hasDeletePlan : syncDialog.kind === "conflict" && pair.value.issueCount > 0));
+const reviewID = computed(() => syncDialog.kind === "remove" ? pair.value?.removalReviewId : "");
+const review = computed(() => reviewID.value ? latest.value?.removalReview : null);
+const title = computed(() => reviewID.value ? t("核对并移除") : syncDialog.kind === "remove" ? t("移除同步") : syncDialog.kind === "deletes" ? t("这次删除需要审阅") : t("保留冲突的两个版本"));
+const reviewing = computed(() => !latest.value && !!pair.value && (syncDialog.kind === "deletes" ? pair.value.hasDeletePlan : syncDialog.kind === "conflict" ? pair.value.issueCount > 0 : !!reviewID.value));
 const changed = computed(() => {
   if (reviewing.value) return false;
   if (syncDialog.kind === "deletes") return !syncDialog.preview || latest.value?.deletePlan?.id !== syncDialog.preview.id;
   if (syncDialog.kind === "conflict") return !latest.value?.issues.some(issue => issue.id === syncDialog.issue?.id && issue.keepName === syncDialog.issue?.keepName);
-  return false;
+  return syncDialog.reviewID !== reviewID.value || (!!reviewID.value && review.value?.id !== reviewID.value);
 });
 const deletions = computed(() => syncDialog.preview?.changes.filter((change) => change.action === "trash") ?? []);
 const sources = computed(() => [{ label: t("本地文件夹"), node: syncDialog.issue?.local }, { label: t("云端文件夹"), node: syncDialog.issue?.cloud }] as { label: string; node: SyncNode | null | undefined }[]);
@@ -31,7 +33,20 @@ const mapping = computed(() => {
   <SyncModal v-if="syncDialog.kind && pair" :title="title" :busy="syncDialog.working" @close="syncDialog.kind = ''">
     <p class="owner">{{ pair.name }} · {{ t("所属账号") }} · {{ accountName(pair.account) }}</p>
     <div class="roots"><p>{{ t("本地文件夹") }}: {{ pair.localPath }}</p><p>{{ t("云端文件夹") }}: {{ shownPath(pair.cloudPath) }}</p></div>
-    <template v-if="syncDialog.kind === 'remove'">
+    <p v-if="reviewing" role="status">{{ sync.error || t("正在加载…") }}</p>
+    <template v-if="review">
+      <p class="warning" role="alert">{{ t("同步已暂停。以下受保护路径可能已发生变更，PKP 不会自动继续或撤销这些操作。") }}</p>
+      <p>{{ t("请核对本地和云端文件、临时副本及回收站，先将需要保留的版本备份到不参与同步或共享的位置。") }}</p>
+      <ul class="batch"><li v-for="(item, index) in review.items" :key="index">
+        <strong>{{ item.path }}</strong>
+        <small>{{ syncActionName(item.action === 'keep-both' ? 'conflict' : item.action) }} {{ syncDirectionName(item.direction) }}</small>
+        <small v-if="item.from">{{ item.action === 'keep-both' ? t('保留名称') : t('原相对路径') }}: {{ item.from }}</small>
+        <small v-if="item.temp">{{ t("可能的云端临时名称") }}: {{ item.temp }}</small>
+        <small v-if="item.oldName">{{ t("原文件可能已改名为") }}: {{ item.oldName }}</small>
+      </li></ul>
+      <label class="ack"><input v-model="syncDialog.acknowledged" type="checkbox" :disabled="changed || syncDialog.working" /><span>{{ t("我已核对两端并保留所需文件，确认移除同步，不再恢复这些操作。") }}</span></label>
+    </template>
+    <template v-else-if="syncDialog.kind === 'remove' && !reviewID">
       <p>{{ t("停用并移除此同步任务后，已同步的本地与云端文件均会保留。") }}</p>
       <p class="hint">{{ t("进行中的步骤将在完成后停止，已发往云端的请求无法撤回；后续如需同步，需重新创建并预览计划。") }}</p>
     </template>
@@ -57,11 +72,12 @@ const mapping = computed(() => {
     <p v-if="changed" class="error" role="alert">{{ t("计划已变化，请关闭后重新审阅。") }}</p>
     <p v-if="syncDialog.error" class="error" role="alert">{{ syncDialog.error }}</p>
     <template #footer>
-      <button data-autofocus :disabled="syncDialog.working" @click="syncDialog.kind = ''">{{ syncDialog.kind === 'remove' ? t("保留同步") : syncDialog.kind === 'deletes' ? t("暂不删除") : t("稍后处理") }}</button>
-      <button :class="syncDialog.kind === 'conflict' ? 'primary' : 'confirm-danger'" :disabled="syncDialog.working || reviewing || changed || (syncDialog.kind === 'deletes' && !syncDialog.acknowledged) || (syncDialog.kind === 'conflict' && !syncDialog.issue?.keepName)" @click="confirmSyncDialog"><Orbit v-if="syncDialog.working" :size="16" />{{ syncDialog.working ? t("正在处理…") : syncDialog.kind === 'remove' ? t("确认移除") : syncDialog.kind === 'deletes' ? t("确认这批删除") : t("保留两者") }}</button>
+      <button data-autofocus :disabled="syncDialog.working" @click="syncDialog.kind = ''">{{ syncDialog.kind === 'remove' && !reviewID ? t("保留同步") : syncDialog.kind === 'deletes' ? t("暂不删除") : t("稍后处理") }}</button>
+      <button :class="syncDialog.kind === 'conflict' ? 'primary' : 'confirm-danger'" :disabled="syncDialog.working || reviewing || changed || ((review || syncDialog.kind === 'deletes') && !syncDialog.acknowledged) || (syncDialog.kind === 'conflict' && !syncDialog.issue?.keepName)" @click="confirmSyncDialog"><Orbit v-if="syncDialog.working" :size="16" />{{ syncDialog.working ? t("正在处理…") : syncDialog.kind === 'remove' ? t("确认移除") : syncDialog.kind === 'deletes' ? t("确认这批删除") : t("保留两者") }}</button>
     </template>
   </SyncModal>
 </template>
 <style scoped>
+ul.batch{user-select:text;white-space:pre-wrap}
 .owner{margin-top:0;color:var(--fg-dim);font-size:13px;overflow-wrap:anywhere}.roots{background:var(--glass-inset);border-radius:12px;padding:10px 14px;font-size:13px;margin-bottom:20px}.roots p{margin:5px 0}.path{display:flex;gap:10px;font-size:17px;overflow-wrap:anywhere}.path svg{flex:none}.sources{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:20px 0}.sources>div{background:var(--glass-inset);border:1px solid var(--line);padding:16px;border-radius:12px;min-width:0}.sources strong{font-size:13px}.sources p{margin:8px 0}.sources code{font-size:11px;overflow-wrap:anywhere;white-space:normal}.sources summary{cursor:pointer;font-size:12px}.names{font-size:13px}.names dt{color:var(--fg-dim);margin-top:12px}.names dd{margin:5px 0;overflow-wrap:anywhere;font-weight:600}.count{font-size:22px;font-weight:600}.batch{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:20px 0}.batch summary{cursor:pointer;min-height:28px;overflow-wrap:anywhere}.batch ul{padding:0;list-style:none}.batch li{padding:10px 0;border-top:1px solid var(--line);display:grid;gap:4px;overflow-wrap:anywhere}.batch small{color:var(--fg-dim)}.ack{display:flex;gap:10px;align-items:flex-start;font-size:13px}.ack input{width:18px;height:18px;flex:none;accent-color:var(--accent)}@media(max-width:460px){.sources{grid-template-columns:1fr}}
 </style>
