@@ -6,7 +6,7 @@ import Thumb from "./Thumb.vue";
 import SelectMenu from "./SelectMenu.vue";
 import { accounts, currentId, drive, locateEntry, play, ui, videoWorksShown } from "../store";
 import { clock, shownPath } from "../format";
-import { num, t } from "../i18n";
+import { i18n, num, t } from "../i18n";
 import { inSelectMenu } from "../dom";
 import { useCommand } from "../shortcuts";
 import {
@@ -30,11 +30,42 @@ const titleInput = ref<HTMLInputElement>();
 let opener: HTMLElement | null = null;
 const form = ref<LibraryOverride>({ workId: "", title: "", type: "movie", year: 0, season: 1, episode: 1 });
 const rows = computed(() => filterLibrary(mediaLibrary.works, props.query, { folderId: props.folderId, starred: props.starred }));
-const work = computed(() => rows.value.find((value) => value.key === selected.value) ?? null);
+const work = computed(() => {
+  const key = selected.value;
+  return key ? rows.value.find(value => value.key === key) : null;
+});
+const versionCount = computed(() => {
+  if (mediaLibrary.loaded && rows.value === mediaLibrary.works) return mediaLibrary.files.length;
+  let count = 0;
+  for (const value of rows.value) for (const episode of value.episodes) count += episode.versions.length;
+  return count;
+});
 const shown = computed(() => rows.value.slice(0, page.value * 60));
-const seasons = computed(() => [...new Set(work.value?.episodes.map((episode) => episode.season) ?? [])]);
-const episodes = computed(() => (work.value?.episodes ?? []).filter((episode) => season.value === null || episode.season === season.value));
-const shownEpisodes = computed(() => episodes.value.slice(0, episodePage.value * 80));
+const seasons = computed(() => {
+  const result: number[] = [];
+  for (const episode of work.value?.episodes ?? []) {
+    if (result.at(-1) !== episode.season) result.push(episode.season);
+  }
+  return result;
+});
+const finishedCount = computed(() => work.value?.episodes.reduce((sum, item) => sum + Number(item.finished), 0) ?? 0);
+const episodes = computed(() => {
+  const all = work.value?.episodes ?? [];
+  const selectedSeason = season.value;
+  return selectedSeason === null ? all : all.filter(episode => episode.season === selectedSeason);
+});
+const shownEpisodes = computed(() => {
+  const result: { episode: LibraryEpisode; picked: LibraryVersion }[] = [];
+  const all = episodes.value;
+  const end = Math.min(all.length, episodePage.value * 80);
+  for (let i = 0; i < end; i++) {
+    const episode = all[i];
+    const id = versions.value[episode.key];
+    const selected = id ? episode.versions.find(value => value.entry.id === id) : undefined;
+    result.push({ episode, picked: selected ?? preferredVersion(episode) });
+  }
+  return result;
+});
 const manualWorks = computed(() => mediaLibrary.works.filter((value) => value.manual));
 const groupOptions = computed(() => [
   { value: "", label: t("新建独立作品") },
@@ -45,10 +76,6 @@ const groupOptions = computed(() => [
 ]);
 const typeOptions = computed(() => [{ value: "movie" as const, label: t("电影") }, { value: "series" as const, label: t("剧集") }]);
 const usable = computed(() => !!currentId.value && currentId.value === mediaLibrary.account && !accounts.switching && !!drive.status?.configured && mediaLibrary.ready);
-
-function picked(episode: LibraryEpisode): LibraryVersion {
-  return episode.versions.find((value) => value.entry.id === versions.value[episode.key]) ?? preferredVersion(episode);
-}
 
 function open(value: LibraryWork) {
   selected.value = value.key;
@@ -168,7 +195,7 @@ useCommand("back", () => { if (ui.route === "files" && videoWorksShown.value && 
     <p v-if="mediaLibrary.historyLoading" class="history-note" role="status">{{ t("正在同步播放记录，不影响浏览和播放。") }}</p>
     <p v-if="mediaLibrary.loading && mediaLibrary.total" class="history-note" role="status">{{ t("已读取 {done} / {total} 个视频，正在生成作品视图…", { done: mediaLibrary.read, total: mediaLibrary.total }) }}</p>
     <div v-if="!work" class="works-summary">
-      <span>{{ mediaLibrary.loading ? t("已展示 {n} 部作品 · 已读取 {files} 个视频", { n: rows.length, files: mediaLibrary.read }) : t("{n} 部作品 · {files} 个视频", { n: rows.length, files: rows.reduce((sum, value) => sum + value.episodes.reduce((count, episode) => count + episode.versions.length, 0), 0) }) }}</span>
+      <span>{{ mediaLibrary.loading ? t("已展示 {n} 部作品 · 已读取 {files} 个视频", { n: rows.length, files: mediaLibrary.read }) : t("{n} 部作品 · {files} 个视频", { n: rows.length, files: versionCount }) }}</span>
     </div>
     <div class="scroll">
       <div v-if="mediaLibrary.loading && !mediaLibrary.works.length" class="empty" role="status"><Orbit :size="26" /><h2>{{ t("正在生成作品视图") }}</h2></div>
@@ -180,7 +207,7 @@ useCommand("back", () => { if (ui.route === "files" && videoWorksShown.value && 
       <template v-else-if="work">
         <div class="work-actions">
           <span class="type">{{ work.type === 'unknown' ? t("未识别") : work.type === 'series' ? t("剧集") : t("电影") }}</span>
-          <span>{{ t("已看完 {done} / {total} 集", { done: work.episodes.filter((episode) => episode.finished).length, total: work.episodes.length }) }}</span>
+          <span>{{ t("已看完 {done} / {total} 集", { done: finishedCount, total: work.episodes.length }) }}</span>
           <button class="primary" :disabled="!usable" @click="start(continueLibrary(work))"><Icon name="play" :size="15" filled />{{ work.progress ? t("继续播放") : t("从头播放") }}</button>
         </div>
         <p v-if="work.type === 'unknown'" class="explain">{{ t("无法可靠识别的文件单独保留。可手动分组，不会更改云盘文件。") }}</p>
@@ -189,22 +216,22 @@ useCommand("back", () => { if (ui.route === "files" && videoWorksShown.value && 
           <button v-for="value in seasons" :key="value" :class="{ on: season === value }" @click="season = value">{{ value === 0 ? t("特别篇") : t("第 {n} 季", { n: value }) }}</button>
         </div>
         <ol class="episodes">
-          <li v-for="episode in shownEpisodes" :key="episode.key" class="episode">
+          <li v-for="{ episode, picked } in shownEpisodes" :key="episode.key" class="episode">
             <div class="episode-body">
-              <h2>{{ work.type === 'series' ? t("第 {season} 季 · 第 {episode} 集", { season: episode.season, episode: episode.episode }) : picked(episode).entry.name }}</h2>
-              <p class="filename" :title="picked(episode).entry.name">{{ picked(episode).entry.name }}</p>
-              <p class="path">{{ shownPath(picked(episode).entry.path) }}</p>
+              <h2>{{ work.type === 'series' ? t("第 {season} 季 · 第 {episode} 集", { season: episode.season, episode: episode.episode }) : picked.entry.name }}</h2>
+              <p class="filename" :title="picked.entry.name">{{ picked.entry.name }}</p>
+              <p class="path">{{ shownPath(picked.entry.path) }}</p>
               <span v-if="episode.finished" class="finished">{{ t("已看完") }}</span>
-              <span v-else-if="picked(episode).progress">{{ t("已播放 {time}", { time: clock(picked(episode).history!.position) }) }}</span>
+              <span v-else-if="picked.progress">{{ t("已播放 {time}", { time: clock(picked.history!.position) }) }}</span>
               <span v-else>{{ t("暂无观看记录") }}</span>
-              <progress v-if="picked(episode).history && picked(episode).history!.duration > 0" :value="Math.min(picked(episode).history!.position, picked(episode).history!.duration)" :max="picked(episode).history!.duration" :aria-label="t('观看进度')" />
+              <progress v-if="picked.history && picked.history!.duration > 0" :value="Math.min(picked.history!.position, picked.history!.duration)" :max="picked.history!.duration" :aria-label="t('观看进度')" />
             </div>
             <div class="episode-actions">
-              <SelectMenu v-if="episode.versions.length > 1" :model-value="picked(episode).entry.id" :options="episode.versions.map((version) => ({ value: version.entry.id, label: version.entry.name, detail: version.version }))" :label="t('版本')" @update:model-value="versions[episode.key] = $event" />
+              <SelectMenu v-if="episode.versions.length > 1" :model-value="picked.entry.id" :options="episode.versions.map((version) => ({ value: version.entry.id, label: version.entry.name, detail: version.version }))" :label="t('版本')" @update:model-value="versions[episode.key] = $event" />
               <div>
-                <button :disabled="!usable" @click="start(picked(episode))"><Icon name="play" :size="14" filled />{{ picked(episode).progress ? t("继续播放") : t("播放") }}</button>
-                <button :disabled="!usable" @click="locate(picked(episode))">{{ t("定位") }}</button>
-                <button :disabled="!usable || mediaLibrary.loading" @click="edit(picked(episode))">{{ t("手动分组") }}</button>
+                <button :disabled="!usable" @click="start(picked)"><Icon name="play" :size="14" filled />{{ picked.progress ? t("继续播放") : t("播放") }}</button>
+                <button :disabled="!usable" @click="locate(picked)">{{ t("定位") }}</button>
+                <button :disabled="!usable || mediaLibrary.loading" @click="edit(picked)">{{ t("手动分组") }}</button>
               </div>
             </div>
           </li>
@@ -213,7 +240,7 @@ useCommand("back", () => { if (ui.route === "files" && videoWorksShown.value && 
       </template>
       <template v-else-if="shown.length">
         <ul class="works">
-          <li v-for="value in shown" :key="value.key">
+          <li v-for="value in shown" :key="value.key" v-memo="[value, i18n.locale]">
             <button class="work-card" @click="open(value)">
               <div class="art"><Thumb :src="value.episodes[0].versions[0].entry.thumbnail" :alt="value.title" lazy><Icon name="video" :size="34" /></Thumb><span class="work-kind">{{ value.type === 'unknown' ? t("未识别") : value.type === 'series' ? t("剧集") : t("电影") }}</span></div>
               <div class="meta">

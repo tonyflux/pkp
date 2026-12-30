@@ -247,7 +247,10 @@ function read(input: string, episodic: readonly boolean[] = [], folder = false):
   const starts: number[] = [];
   const r: Reading = { title: "", year: null, season: null, episode: null, special: false, tagged: false, roles: new Map() };
   const scan = (re: RegExp, accept: (m: RegExpMatchArray) => boolean) => {
-    for (const m of [...text.matchAll(re)]) {
+    // Match the original span even as accepted marks are blanked in text.
+    const source = text;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(source)) !== null) {
       if (!accept(m)) continue;
       const i = m.index!;
       text = text.slice(0, i) + " ".repeat(m[0].length) + text.slice(i + m[0].length);
@@ -301,14 +304,11 @@ function read(input: string, episodic: readonly boolean[] = [], folder = false):
 
   // A year that opens the title is the title ("1917", "2012"), unless it is all there is.
   const begin = contentFrom(text, prefixEnd);
-  const years = [...text.matchAll(YEAR)];
-  if (years.some((m) => m.index !== begin)) {
-    scan(YEAR, (m) => {
-      if (m.index === begin) return false;
-      r.year = Number(m[1]);
-      return true;
-    });
-  }
+  scan(YEAR, (m) => {
+    if (m.index === begin) return false;
+    r.year = Number(m[1]);
+    return true;
+  });
 
   const looseEpisode = (m: RegExpMatchArray) => {
     const n = numOf(m[1]);
@@ -412,26 +412,32 @@ function fileStem(g: MediaGroup, name: string): string {
  * its year only when it names the same work as the file (or the file names
  * none).
  */
-function fromFolders(dir: readonly string[], scopeName: string, nameTitle: string) {
-  const names = [...dir].reverse();
-  const scope = scopeName.split("/").pop()?.trim();
-  if (scope) names.push(scope);
+function fromFolders(dir: readonly string[], scopeName: string, nameTitle: string, cache?: Map<string, Reading>) {
+  const scope = scopeName && scopeName.split("/").pop()?.trim();
   let title = "";
   let year: number | null = null;
   let season: number | null = null;
   let special = false;
-  names.forEach((name, i) => {
-    const r = read(name.normalize("NFKC"), [], true);
-    if (i === 0 && r.special) special = true;
+  for (let i = dir.length - 1; i >= (scope ? -1 : 0); i--) {
+    const name = i < 0 ? scope! : dir[i];
+    let r = cache?.get(name);
+    if (!r) {
+      r = read(name.normalize("NFKC"), [], true);
+      if (cache?.size === 1024) cache.clear();
+      cache?.set(name, r);
+    }
+    if (i === dir.length - 1 && r.special) special = true;
     if (season === null && r.season && "value" in r.season) season = r.season.value;
-    if (title || !r.title) return;
-    title = r.title;
-    if (r.year !== null && (!nameTitle || titleKey(nameTitle) === titleKey(r.title))) year = r.year;
-  });
+    if (!title && r.title) {
+      title = r.title;
+      if (r.year !== null && (!nameTitle || titleKey(nameTitle) === titleKey(r.title))) year = r.year;
+    }
+    if (title && season !== null) break;
+  }
   return { title, year, season, special };
 }
 
-function readGroup(g: MediaGroup, scopeName: string, videoDirs: ReadonlySet<string>): Facts {
+function readGroup(g: MediaGroup, scopeName: string, videoDirs?: ReadonlySet<string>, foldersCache?: Map<string, Reading>): Facts {
   const dir = g.files[0]?.dir ?? [];
   const facts: Facts = {
     group: g,
@@ -456,7 +462,7 @@ function readGroup(g: MediaGroup, scopeName: string, videoDirs: ReadonlySet<stri
   else if (dir.some((d) => SAMPLE_DIR.test(d.trim())) || g.files.every((f) => SAMPLE_NAME.test(splitName(f.name).stem))) {
     facts.junk = t("样片，不是正片");
   } else if (g.files.every((f) => PROMO_NAME.test(f.name))) facts.junk = t("广告或宣传文件");
-  else if (g.kind === "other" && exts.every((e) => IMAGE_EXT[e]) && g.size.max < TINY_IMAGE && videoDirs.has(dir.join("/"))) {
+  else if (g.kind === "other" && exts.every((e) => IMAGE_EXT[e]) && g.size.max < TINY_IMAGE && videoDirs?.has(dir.join("/"))) {
     facts.junk = t("视频旁的小图片，多为广告或预览图");
   } else if (g.kind === "other") facts.aside = t("不是视频、音频或字幕");
   else if (dir.some((d) => EXTRAS.test(d.trim()))) facts.aside = t("花絮、预告等附加内容");
@@ -479,7 +485,7 @@ function readGroup(g: MediaGroup, scopeName: string, videoDirs: ReadonlySet<stri
       r.episode = { variable: k };
     }
   }
-  const folders = fromFolders(dir, scopeName, r.title);
+  const folders = fromFolders(dir, scopeName, r.title, foldersCache);
   facts.title = r.title || folders.title;
   facts.year = r.year ?? folders.year;
   facts.season = r.season && "value" in r.season ? r.season.value : r.season ? null : folders.season;
@@ -494,6 +500,15 @@ function readGroup(g: MediaGroup, scopeName: string, videoDirs: ReadonlySet<stri
     facts.language = tags.size === 1 ? [...tags][0] : "";
   }
   return facts;
+}
+
+// An empty value is permanently ambiguous: a third file cannot break the tie.
+function rememberSibling(titles: Map<string, string>, f: Facts) {
+  if (f.group.kind !== "video" || f.special || !f.title) return;
+  const dir = (f.group.files[0]?.dir ?? []).join("/");
+  const previous = titles.get(dir);
+  if (previous === undefined) titles.set(dir, f.title);
+  else if (previous && previous !== f.title) titles.set(dir, "");
 }
 
 /**
@@ -534,20 +549,16 @@ function* readAllSteps(groups: readonly MediaGroup[], scopeName: string): Genera
     f.special = video.special;
     f.tagged = video.tagged;
   }
-  const series = new Map<string, Set<string>>();
+  const series = new Map<string, string>();
   for (let i = 0; i < all.length; i++) {
     if (i % 64 === 63) yield;
-    const f = all[i];
-    if (f.group.kind !== "video" || f.junk || f.aside || f.special || !f.title) continue;
-    const dir = (f.group.files[0]?.dir ?? []).join("/");
-    series.set(dir, (series.get(dir) ?? new Set()).add(f.title));
+    rememberSibling(series, all[i]);
   }
   for (let i = 0; i < all.length; i++) {
     if (i % 64 === 63) yield;
     const f = all[i];
     if (!f.special || f.title || f.junk || f.aside) continue;
-    const titles = series.get((f.group.files[0]?.dir ?? []).join("/"));
-    if (titles?.size === 1) f.title = [...titles][0];
+    f.title = series.get((f.group.files[0]?.dir ?? []).join("/")) ?? "";
   }
   return all;
 }
@@ -605,8 +616,7 @@ export function parseGroups(groups: readonly MediaGroup[], scopeName: string): P
   }
 }
 
-/** The library can yield between batches without losing cross-file special/sidecar inference. */
-export function* parseGroupsSteps(groups: readonly MediaGroup[], scopeName: string): Generator<void, ParsedGroup[]> {
+function* parseGroupsSteps(groups: readonly MediaGroup[], scopeName: string): Generator<void, ParsedGroup[]> {
   const all = yield* readAllSteps(groups, scopeName);
   const parsed: ParsedGroup[] = [];
   for (let i = 0; i < all.length; i++) {
@@ -614,6 +624,35 @@ export function* parseGroupsSteps(groups: readonly MediaGroup[], scopeName: stri
     if (i % 64 === 63) yield;
   }
   return parsed;
+}
+
+/** Videos have no sidecars to resolve. Only unnamed specials need to wait for later siblings. */
+export function* parseVideoSteps(count: number, video: (index: number) => MediaGroup, accept: (index: number, identity: Identity | null) => void): Generator<void> {
+  const folders = new Map<string, Reading>();
+  const titles = new Map<string, string>();
+  const pending: number[] = [];
+  function classify(i: number, f: Facts) {
+    const parsed = decide(f);
+    accept(i, parsed.confidence === "high" ? parsed.identity : null);
+  }
+  for (let i = 0; i < count; i++) {
+    const f = readGroup(video(i), "", undefined, folders);
+    rememberSibling(titles, f);
+    if (f.special && !f.title && f.episodeKnown) pending.push(i);
+    else classify(i, f);
+    if (i % 64 === 63) yield;
+  }
+  for (let j = 0; j < pending.length; j++) {
+    const i = pending[j];
+    const group = video(i);
+    const title = titles.get(group.files[0].dir.join("/"));
+    if (title) {
+      const f = readGroup(group, "", undefined, folders);
+      f.title = title;
+      classify(i, f);
+    } else accept(i, null);
+    if (j % 64 === 63) yield;
+  }
 }
 
 /* ---------------- TMDB exact match ---------------- */

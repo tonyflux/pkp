@@ -2,7 +2,7 @@ import { markRaw, reactive } from "vue";
 import { DriveService } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import type { Entry, RecentPlay } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import { splitName, titleKey, versionTag, type MediaGroup } from "./media";
-import { parseGroupsSteps } from "./parse";
+import { parseVideoSteps } from "./parse";
 import { playFinished, playHasProgress } from "./plays";
 import { t } from "./i18n";
 
@@ -37,9 +37,8 @@ function singleton(file: LibraryFile, id: string): MediaGroup {
   return { id, kind: "video", pattern: file.entry.name, files: [media], dirs: [media.dir], exts: { [media.ext]: 1 }, size: { min: media.size, max: media.size }, variables: [], samples: [media] };
 }
 
-function ancestryKey(file: LibraryFile, title: string, series: boolean): string {
+function ancestryKey(file: LibraryFile, key: string, series: boolean): string {
   if (!series) return file.entry.parentId;
-  const key = titleKey(title);
   // A named work folder is an identity boundary, including two same-named folders.
   for (let i = file.ancestors.length - 1; i >= 0; i--) {
     const ancestor = file.ancestors[i];
@@ -63,23 +62,33 @@ export function groupLibrary(files: readonly LibraryFile[], histories: readonly 
   }
 }
 
-function* groupLibrarySteps(files: readonly LibraryFile[], histories: readonly RecentPlay[], overrides: Readonly<Record<string, LibraryOverride>>): Generator<void, LibraryWork[]> {
+function latestHistory(histories: readonly RecentPlay[]) {
   const history = new Map<string, RecentPlay>();
   for (const record of histories) {
     const old = history.get(record.fileId);
     if (!old || record.playedAt > old.playedAt) history.set(record.fileId, record);
   }
-  const groups: MediaGroup[] = [];
-  for (let i = 0; i < files.length; i++) {
-    groups.push(singleton(files[i], String(i)));
-    if (i % 64 === 63) yield;
-  }
-  const parsed = yield* parseGroupsSteps(groups, "");
-  const works = new Map<string, LibraryWork & { byEpisode: Map<string, LibraryEpisode> }>();
-  for (let i = 0; i < files.length; i++) {
+  return history;
+}
+
+function updateEpisode(episode: LibraryEpisode) {
+  episode.finished = episode.versions.some((v) => v.finished);
+  episode.progress = !episode.finished && episode.versions.some((v) => v.progress);
+}
+
+function updateWork(work: LibraryWork) {
+  work.finished = work.episodes.every((e) => e.finished);
+  work.progress = !work.finished && work.episodes.some((e) => e.finished || e.progress);
+}
+
+function* groupLibrarySteps(files: readonly LibraryFile[], histories: readonly RecentPlay[], overrides: Readonly<Record<string, LibraryOverride>>): Generator<void, LibraryWork[]> {
+  const history = latestHistory(histories);
+  const first = new Map<string, number>();
+  const multiEpisode = new Map<LibraryWork, Map<string, LibraryEpisode>>();
+  const out: LibraryWork[] = [];
+  yield* parseVideoSteps(files.length, i => singleton(files[i], String(i)), (i, identity) => {
     const file = files[i];
     const override = Object.prototype.hasOwnProperty.call(overrides, file.entry.id) ? overrides[file.entry.id] : undefined;
-    const identity = parsed[i].confidence === "high" ? parsed[i].identity : null;
     let type: LibraryWork["type"] = "unknown";
     if (override) type = override.type;
     else if (identity?.type === "movie") type = "movie";
@@ -89,45 +98,71 @@ function* groupLibrarySteps(files: readonly LibraryFile[], histories: readonly R
     const season = type === "series" ? override?.season ?? identity?.season ?? 1 : 0;
     const episode = type === "series" ? override?.episode ?? identity?.episode ?? 0 : 0;
     // Unknown identities and unnumbered episodes are never coalesced.
-    const boundary = override ? ["manual", override.workId] : type === "unknown" || type === "movie" && !year || type === "series" && !episode ? ["file", file.entry.id] : ["rules", ancestryKey(file, title, type === "series")];
-    const key = JSON.stringify([...boundary, type, titleKey(title), year]);
-    let work = works.get(key);
-    if (!work) {
-      work = { key, title, type, year, manual: !!override, episodes: [], byEpisode: new Map(), finished: false, progress: false };
-      works.set(key, work);
-    }
+    const normalized = titleKey(title);
+    const separate = type === "unknown" || type === "movie" && !year || type === "series" && !episode;
+    const boundary = override ? override.workId : separate ? file.entry.id : ancestryKey(file, normalized, type === "series");
+    const key = JSON.stringify([override ? "manual" : separate ? "file" : "rules", boundary, type, normalized, year]);
+    const index = first.get(key);
     const episodeKey = `${season}:${episode}`;
-    let item = work.byEpisode.get(episodeKey);
-    if (!item) {
-      item = { key: episodeKey, season, episode, versions: [], finished: false, progress: false };
-      work.byEpisode.set(episodeKey, item);
-      work.episodes.push(item);
-    }
     const record = history.get(file.entry.id) ?? null;
-    item.versions.push({ entry: file.entry, ancestors: file.ancestors, version: versionTag(file.entry.name), history: record, finished: !!record && playFinished(record.position, record.duration), progress: !!record && playHasProgress(record.position, record.duration) && !playFinished(record.position, record.duration) });
+    const finished = !!record && playFinished(record.position, record.duration);
+    const version = { entry: file.entry, ancestors: file.ancestors, version: versionTag(file.entry.name), history: record, finished, progress: !!record && !finished && playHasProgress(record.position, record.duration) };
+    if (index === undefined) {
+      const item = { key: episodeKey, season, episode, versions: [version], finished, progress: version.progress };
+      out[i] = { key, title, type, year, manual: !!override, episodes: [item], finished, progress: version.progress };
+      first.set(key, i);
+      return;
+    }
+    const work = out[index];
+    // An unnamed special can resolve last but supply the first spelling and stable sort position.
+    if (i < index) {
+      work.title = title;
+      out[i] = work;
+      first.set(key, i);
+    }
+    const head = work.episodes[0];
+    if (head.key === episodeKey) {
+      head.versions.push(version);
+      return;
+    }
+    let byEpisode = multiEpisode.get(work);
+    if (!byEpisode) multiEpisode.set(work, byEpisode = new Map());
+    const item = byEpisode.get(episodeKey);
+    if (item) item.versions.push(version);
+    else {
+      const episodeItem = { key: episodeKey, season, episode, versions: [version], finished, progress: version.progress };
+      byEpisode.set(episodeKey, episodeItem);
+      work.episodes.push(episodeItem);
+    }
+  });
+  multiEpisode.clear();
+  let count = 0;
+  for (let i = 0; i < out.length; i++) {
     if (i % 64 === 63) yield;
-  }
-  const out: LibraryWork[] = [];
-  for (const work of works.values()) {
-    work.episodes.sort((a, b) => a.season - b.season || a.episode - b.episode);
+    const work = out[i];
+    if (!work || first.get(work.key) !== i) continue;
+    out[count++] = work;
+    if (work.episodes.length === 1 && work.episodes[0].versions.length === 1) continue;
+    if (work.episodes.length > 1) work.episodes.sort((a, b) => a.season - b.season || a.episode - b.episode);
     for (const episode of work.episodes) {
-      episode.versions.sort((a, b) => natural.compare(a.entry.name, b.entry.name) || a.entry.id.localeCompare(b.entry.id));
-      episode.finished = episode.versions.some((v) => v.finished);
-      episode.progress = !episode.finished && episode.versions.some((v) => v.progress);
+      if (episode.versions.length > 1) {
+        episode.versions.sort((a, b) => natural.compare(a.entry.name, b.entry.name) || a.entry.id.localeCompare(b.entry.id));
+        updateEpisode(episode);
+      }
       yield;
     }
-    work.finished = work.episodes.every((e) => e.finished);
-    work.progress = !work.finished && work.episodes.some((e) => e.finished || e.progress);
-    const { byEpisode: _, ...value } = work;
-    out.push(value);
-    yield;
+    updateWork(work);
   }
+  out.length = count;
+  first.clear();
   const compare = (a: LibraryWork, b: LibraryWork) => natural.compare(a.title, b.title) || a.year - b.year || a.key.localeCompare(b.key);
   // Bound native sort calls too: a drive full of unrelated videos can have one work per file.
   for (let start = 0; start < out.length; start += 256) {
-    out.splice(start, Math.min(256, out.length - start), ...out.slice(start, start + 256).sort(compare));
+    const run = out.slice(start, start + 256).sort(compare);
+    for (let i = 0; i < run.length; i++) out[start + i] = run[i];
     yield;
   }
+  if (out.length <= 256) return out;
   let sorted = out;
   let buffer = new Array<LibraryWork>(out.length);
   for (let width = 256; width < out.length; width *= 2) {
@@ -161,42 +196,77 @@ async function groupLibraryAsync(files: readonly LibraryFile[], histories: reado
   return null;
 }
 
+// Share whole branches. Only a partial match needs a new list and new watch-state totals.
+function visibleItems<T>(items: T[], pick: (item: T) => T | null): T[] | null {
+  let result: T[] | null = null;
+  let unchanged = true;
+  for (let i = 0; i < items.length; i++) {
+    const value = pick(items[i]);
+    if (unchanged && value === items[i]) continue;
+    if (unchanged && i) result = items.slice(0, i);
+    unchanged = false;
+    if (value) (result ??= []).push(value);
+  }
+  return unchanged ? items : result;
+}
+
 /** Filter individual versions first, so a folder/search view never plays a hidden sibling. */
-export function filterLibrary(works: readonly LibraryWork[], query: string, scope: LibraryScope = {}): LibraryWork[] {
+export function filterLibrary(works: readonly LibraryWork[], query: string, scope: LibraryScope = {}): readonly LibraryWork[] {
   const needle = query.trim().toLocaleLowerCase();
-  if (!needle && !scope.folderId && !scope.starred) return works.slice();
+  if (!needle && !scope.folderId && !scope.starred) return works;
+  const inFolder = (ancestor: LibraryAncestor) => ancestor.id === scope.folderId;
+  const visible = (v: LibraryVersion) =>
+    (!scope.starred || v.entry.starred) &&
+    (!scope.folderId || v.entry.parentId === scope.folderId || v.ancestors.some(inFolder)) &&
+    (!needle || v.entry.name.toLocaleLowerCase().includes(needle)) ? v : null;
+  const match = (episode: LibraryEpisode) => {
+    const versions = visibleItems(episode.versions, visible);
+    if (!versions) return null;
+    if (versions === episode.versions) return episode;
+    const item = { ...episode, versions };
+    updateEpisode(item);
+    return item;
+  };
   const result: LibraryWork[] = [];
   for (const work of works) {
-    const episodes: LibraryEpisode[] = [];
-    for (const episode of work.episodes) {
-      const versions = episode.versions.filter((version) =>
-        (!scope.folderId || version.entry.parentId === scope.folderId || version.ancestors.some((ancestor) => ancestor.id === scope.folderId)) &&
-        (!scope.starred || version.entry.starred) &&
-        (!needle || version.entry.name.toLocaleLowerCase().includes(needle)));
-      if (!versions.length) continue;
-      const finished = versions.some((version) => version.finished);
-      episodes.push({ ...episode, versions, finished, progress: !finished && versions.some((version) => version.progress) });
+    const episodes = visibleItems(work.episodes, match);
+    if (!episodes) continue;
+    if (episodes === work.episodes) result.push(work);
+    else {
+      const item = { ...work, episodes };
+      updateWork(item);
+      result.push(item);
     }
-    if (!episodes.length) continue;
-    const finished = episodes.every((episode) => episode.finished);
-    result.push({ ...work, episodes, finished, progress: !finished && episodes.some((episode) => episode.finished || episode.progress) });
   }
   return result;
 }
 
+// A tie keeps the first version in playlist order, as in a stable sort.
+function latestProgress(episode: LibraryEpisode, best?: LibraryVersion) {
+  for (const version of episode.versions) {
+    if (version.progress && (!best || (version.history?.playedAt ?? "").localeCompare(best.history?.playedAt ?? "") > 0)) best = version;
+  }
+  return best;
+}
+
 export function preferredVersion(episode: LibraryEpisode): LibraryVersion {
-  return episode.versions.filter((v) => v.progress).sort((a, b) => (b.history?.playedAt ?? "").localeCompare(a.history?.playedAt ?? ""))[0] ?? episode.versions[0];
+  return latestProgress(episode) ?? episode.versions[0];
 }
 
 export function continueLibrary(work: LibraryWork): LibraryVersion {
-  const unfinished = work.episodes.filter((e) => !e.finished);
-  const active = unfinished.flatMap((e) => e.versions.filter((v) => v.progress)).sort((a, b) => (b.history?.playedAt ?? "").localeCompare(a.history?.playedAt ?? ""));
-  return active[0] ?? preferredVersion(unfinished[0] ?? work.episodes[0]);
+  let first: LibraryEpisode | undefined;
+  let best: LibraryVersion | undefined;
+  for (const episode of work.episodes) {
+    if (episode.finished) continue;
+    first ??= episode;
+    best = latestProgress(episode, best);
+  }
+  return best ?? first?.versions[0] ?? preferredVersion(work.episodes[0]);
 }
 
 /** One version per episode; the explicitly selected copy wins its own slot. */
 export function libraryQueue(work: LibraryWork, selected: LibraryVersion): Entry[] {
-  return work.episodes.map((episode) => episode.versions.find((v) => v.entry.id === selected.entry.id) ?? preferredVersion(episode)).map((v) => v.entry);
+  return work.episodes.map(episode => (episode.versions.find(v => v.entry.id === selected.entry.id) ?? preferredVersion(episode)).entry);
 }
 
 export const mediaLibrary = reactive({
@@ -222,25 +292,42 @@ export function dropAccountMediaLibrary(account: string) {
   Object.assign(mediaLibrary, { account: "", files: [], history: [], overrides: {}, works: [], loading: false, ready: false, loaded: false, total: 0, read: 0, historyLoading: false, error: "", historyError: "", revision: "", sourceRevision: "" });
 }
 
-/** History enriches already displayed work objects without parsing every filename again. */
-function applyLibraryHistory(rows: RecentPlay[]): void {
-  mediaLibrary.history = markRaw(rows);
-  const history = new Map(rows.map((row) => [row.fileId, row]));
-  for (const work of mediaLibrary.works) {
+/** Only a late cloud reply needs to revisit a grouped snapshot. */
+function updateHistory(works: LibraryWork[]): boolean {
+  const history = latestHistory(mediaLibrary.history);
+  let changed = false;
+  for (let i = 0; i < works.length; i++) {
+    const work = works[i];
+    let workChanged = false;
     for (const episode of work.episodes) {
+      let episodeChanged = false;
       for (const version of episode.versions) {
         const record = history.get(version.entry.id) ?? null;
+        if (version.history === record) continue;
         version.history = record;
         version.finished = !!record && playFinished(record.position, record.duration);
-        version.progress = !!record && playHasProgress(record.position, record.duration) && !version.finished;
+        version.progress = !!record && !version.finished && playHasProgress(record.position, record.duration);
+        episodeChanged = true;
       }
-      episode.finished = episode.versions.some((version) => version.finished);
-      episode.progress = !episode.finished && episode.versions.some((version) => version.progress);
+      if (episodeChanged) {
+        updateEpisode(episode);
+        workChanged = true;
+      }
     }
-    work.finished = work.episodes.every((episode) => episode.finished);
-    work.progress = !work.finished && work.episodes.some((episode) => episode.finished || episode.progress);
+    if (workChanged) {
+      // Invalidate computed details for the affected work, not every card.
+      const updated = { ...work, episodes: work.episodes.slice() };
+      updateWork(updated);
+      works[i] = updated;
+      changed = true;
+    }
   }
-  mediaLibrary.works = markRaw(mediaLibrary.works.slice());
+  return changed;
+}
+
+function publishWorks(works: LibraryWork[], history: RecentPlay[]) {
+  if (history !== mediaLibrary.history) updateHistory(works);
+  mediaLibrary.works = markRaw(works);
 }
 
 export function loadMediaLibrary(account: string, refresh = true, revision = mediaLibrary.sourceRevision): Promise<void> {
@@ -267,7 +354,10 @@ async function readMediaLibrary(account: string, request: number, sourceRevision
   mediaLibrary.historyError = "";
   mediaLibrary.read = 0;
   const historyPromise = DriveService.MediaLibraryHistory(account).then((rows) => {
-    if (current()) applyLibraryHistory(rows ?? []);
+    if (!current()) return;
+    mediaLibrary.history = markRaw(rows ?? []);
+    const works = mediaLibrary.works;
+    if (works.length && updateHistory(works)) mediaLibrary.works = markRaw(works.slice());
   }, (error: unknown) => {
     if (current()) mediaLibrary.historyError = String(error);
   }).finally(() => { if (current()) mediaLibrary.historyLoading = false; });
@@ -284,6 +374,8 @@ async function readMediaLibrary(account: string, request: number, sourceRevision
     let total = 0;
     const files: LibraryFile[] = [];
     const seen = new Set<string>();
+    // IPC repeats the complete ancestor chain on every file under a parent.
+    const paths = new Map<string, LibraryAncestor[]>();
     let previewed = false;
     for (;;) {
       const page = await DriveService.MediaLibraryPage(account, after, previewed ? 2000 : 500);
@@ -297,15 +389,23 @@ async function readMediaLibrary(account: string, request: number, sourceRevision
       revision = page.revision;
       total = page.total;
       for (const file of page.files ?? []) {
-        if (!seen.has(file.entry.id)) { seen.add(file.entry.id); files.push({ entry: file.entry, ancestors: file.ancestors ?? [] }); }
+        const { entry } = file;
+        if (seen.has(entry.id)) continue;
+        seen.add(entry.id);
+        let ancestors = paths.get(entry.parentId);
+        if (!ancestors) {
+          ancestors = file.ancestors ?? [];
+          paths.set(entry.parentId, ancestors);
+        }
+        files.push({ entry, ancestors });
       }
       mediaLibrary.read = files.length;
       mediaLibrary.total = total;
       if (!previewed && page.next) {
-        const works = await groupLibraryAsync(files, mediaLibrary.history, overrides, current);
+        const history = mediaLibrary.history;
+        const works = await groupLibraryAsync(files, history, overrides, current);
         if (!current() || !works) return;
-        mediaLibrary.works = markRaw(works);
-        applyLibraryHistory(mediaLibrary.history);
+        publishWorks(works, history);
         mediaLibrary.ready = true;
         previewed = true;
         // macOS 12 WebKit lacks Promise.withResolvers; yield with its native Promise API.
@@ -318,10 +418,13 @@ async function readMediaLibrary(account: string, request: number, sourceRevision
     }
     if (files.length !== total) throw new Error(t("媒体库索引已更新，请刷新"));
     if (!current()) return;
-    const works = await groupLibraryAsync(files, mediaLibrary.history, overrides, current);
+    seen.clear();
+    paths.clear();
+    const history = mediaLibrary.history;
+    const works = await groupLibraryAsync(files, history, overrides, current);
     if (!current() || !works) return;
-    Object.assign(mediaLibrary, { files: markRaw(files), works: markRaw(works), total, ready: true, loaded: true, revision: revision ?? "", sourceRevision });
-    applyLibraryHistory(mediaLibrary.history);
+    publishWorks(works, history);
+    Object.assign(mediaLibrary, { files: markRaw(files), total, ready: true, loaded: true, revision: revision ?? "", sourceRevision });
   } catch (error) {
     if (current()) mediaLibrary.error = String(error);
   } finally {
@@ -337,9 +440,9 @@ export async function saveLibraryOverride(account: string, fileId: string, value
   if (!current()) return false;
   if (value) mediaLibrary.overrides[fileId] = value;
   else delete mediaLibrary.overrides[fileId];
-  const works = await groupLibraryAsync(mediaLibrary.files, mediaLibrary.history, mediaLibrary.overrides, current);
+  const history = mediaLibrary.history;
+  const works = await groupLibraryAsync(mediaLibrary.files, history, mediaLibrary.overrides, current);
   if (!current() || !works) return false;
-  mediaLibrary.works = markRaw(works);
-  applyLibraryHistory(mediaLibrary.history);
+  publishWorks(works, history);
   return true;
 }

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createApp, nextTick, ref } from "vue";
 import type { Entry, RecentPlay } from "../bindings/github.com/tonyflux/pkp/internal/services";
 
 const backend = vi.hoisted(() => ({ answers: new Map<string, (...args: unknown[]) => unknown>(), calls: [] as { name: string; args: unknown[] }[] }));
@@ -6,6 +7,12 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => ({ DriveS
   backend.calls.push({ name, args });
   return Promise.resolve(backend.answers.get(name)?.(...args));
 } }) }));
+vi.mock("./shortcuts", () => ({ useCommand: vi.fn() }));
+vi.mock("./store", () => ({
+  currentId: ref("a"), accounts: {}, drive: { status: { configured: true } }, ui: { route: "files" }, videoWorksShown: ref(true), play: vi.fn(),
+}));
+import VideoWorksView from "./components/VideoWorksView.vue";
+import { play } from "./store";
 import { cancelMediaLibraryLoad, continueLibrary, dropAccountMediaLibrary, filterLibrary, groupLibrary, libraryQueue, loadMediaLibrary, mediaLibrary, saveLibraryOverride, type LibraryFile, type LibraryOverride } from "./medialibrary";
 
 function file(id: string, name: string, folders: [string, string][] = []): LibraryFile {
@@ -81,12 +88,34 @@ describe("library identities", () => {
     expect(libraryQueue(work, alternate).map((e) => e.id)).toEqual(["e1v2", "e2", "e3"]);
   });
 
+  it("continues the newest unfinished version with stable ties and keeps the explicit play choice", () => {
+    const files = [file("a", "Example.S01E01.1080p.mkv"), file("b", "Example.S01E01.2160p.mkv"), file("c", "Example.S01E02.mkv")];
+    const [tied] = groupLibrary(files, [record("a", 25), record("b", 35), record("c", 45)]);
+    expect(continueLibrary(tied).entry.id).toBe("a");
+    const [newer] = groupLibrary(files, [record("a", 25), record("b", 35, 100, "2026-11-01"), record("c", 45)]);
+    expect(continueLibrary(newer).entry.id).toBe("b");
+    expect(libraryQueue(newer, newer.episodes[0].versions[0]).map(entry => entry.id)).toEqual(["a", "c"]);
+    const [done] = groupLibrary(files, [record("a", 100), record("c", 100)]);
+    expect(continueLibrary(done).entry.id).toBe("a");
+  });
+
   it("manual ids group unknown files without conflating explicit same-title works", () => {
     const files = [file("a", "home-a.mkv"), file("b", "home-b.mkv"), file("c", "home-c.mkv")];
     const works = groupLibrary(files, [], { a: manual, b: { ...manual, episode: 4 }, c: { ...manual, workId: "another-work" } });
     expect(works).toHaveLength(2);
     expect(works.find((w) => w.episodes.length === 2)?.episodes.map((e) => e.episode)).toEqual([3, 4]);
     expect(groupLibrary(files, [])).toHaveLength(3);
+  });
+
+  it("recomputes completion only from visible copies, including partial and missing episodes", () => {
+    const files = ["1.1080p", "1.2160p", "2.1080p", "3.2160p", "4.1080p"].map(id => file(id, `Example.S01E0${id}.mkv`));
+    const works = groupLibrary(files, [record("1.2160p", 99), record("1.1080p", 18), record("2.1080p", 99), record("3.2160p", 40)]);
+    const [hd] = filterLibrary(works, "1080P");
+    expect(hd.episodes.map(e => [e.episode, e.finished, e.progress])).toEqual([[1, false, true], [2, true, false], [4, false, false]]);
+    expect(libraryQueue(hd, continueLibrary(hd)).map(entry => entry.id)).toEqual(["1.1080p", "2.1080p", "4.1080p"]);
+    expect(continueLibrary(hd).entry.id).toBe("1.1080p");
+    expect(works[0].episodes[0].finished).toBe(true);
+    expect(continueLibrary(works[0]).entry.id).toBe("3.2160p");
   });
 
   it("scopes versions to folder descendants, stars and file search without widening playback queues", () => {
@@ -231,6 +260,68 @@ describe("library account lifecycle", () => {
       expect(mediaLibrary.loaded).toBe(false);
       expect(mediaLibrary.loading).toBe(false);
       expect(mediaLibrary.works).toEqual([]);
+    } finally {
+      now.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not let a later conflicting title or a sample lend a special the wrong identity", () => {
+    const files = [file("special", "S00E03.mkv"), file("b", "Example.S01E02.mkv"), file("c", "Other.S01E01.mkv"), file("d", "Example.S01E01.mkv")];
+    expect(groupLibrary(files, []).find(w => w.type === "unknown")?.title).toBe("S00E03.mkv");
+    files[2] = file("c", "Other.S01E01.Sample.mkv");
+    expect(groupLibrary(files, []).find(w => w.title === "Example")?.episodes.map(e => e.key)).toEqual(["0:3", "1:1", "1:2"]);
+  });
+
+  it("updates an open episode's chosen version, queue and card when cloud history arrives", async () => {
+    const files = [file("a", "Example.S01E01.1080p.mkv"), file("b", "Example.S01E01.2160p.mkv"), file("c", "Example.S01E02.mkv")];
+    // @ts-expect-error TypeScript 4.9 lacks ES2024 Promise declarations; tests run on Node 24.
+    const cloud = Promise.withResolvers<RecentPlay[]>();
+    backend.answers.set("MediaLibraryPage", account => ({ account, ready: true, revision: "r", total: 3, next: "", files }));
+    backend.answers.set("MediaLibraryHistory", () => cloud.promise);
+    const host = document.createElement("div");
+    const app = createApp(VideoWorksView, { query: "", starred: false });
+    app.mount(host);
+    try {
+      await loadMediaLibrary("a", false);
+      await nextTick();
+      host.querySelector<HTMLButtonElement>(".work-card")!.click();
+      await nextTick();
+      expect(host.querySelector(".episode .filename")?.textContent).toBe(files[0].entry.name);
+      cloud.resolve([record("b", 30), record("c", 99)]);
+      await cloud.promise;
+      await nextTick();
+      expect(host.querySelector(".episode .filename")?.textContent).toBe(files[1].entry.name);
+      expect(host.querySelector(".work-actions")?.textContent).toContain("1 / 2");
+      host.querySelector<HTMLButtonElement>(".episode-actions > div > button")!.click();
+      expect(play).toHaveBeenCalledWith(files[1].entry, [files[1].entry, files[2].entry], 30);
+      host.querySelector<HTMLButtonElement>(".work-head button")!.click();
+      await nextTick();
+      expect(host.querySelector(".work-card .watch-state")?.textContent).toContain("观看中");
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("uses cloud history that arrives while the classifier yields, even on the final page", async () => {
+    vi.useFakeTimers();
+    let clock = 0;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => clock += 10);
+    try {
+      const files = Array.from({ length: 128 }, (_, i) => file(String(i), `Example.S01E${i + 1}.mkv`));
+      backend.answers.set("MediaLibraryPage", account => ({ account, ready: true, revision: "r", total: files.length, next: "", files }));
+      backend.answers.set("LocalPlayHistory", () => [record("0", 90)]);
+      // @ts-expect-error TypeScript 4.9 lacks ES2024 Promise declarations; tests run on Node 24.
+      const cloud = Promise.withResolvers<RecentPlay[]>();
+      backend.answers.set("MediaLibraryHistory", () => cloud.promise);
+      setTimeout(() => cloud.resolve([record("127", 35)]), 0);
+      const loading = loadMediaLibrary("a");
+      await vi.runAllTimersAsync();
+      await loading;
+      const [work] = mediaLibrary.works;
+      expect(work.episodes[0].finished).toBe(false);
+      expect(continueLibrary(work).entry.id).toBe("127");
+      expect(continueLibrary(work).history?.position).toBe(35);
     } finally {
       now.mockRestore();
       vi.useRealTimers();
