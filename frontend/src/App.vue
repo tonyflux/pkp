@@ -4,24 +4,14 @@ import SceneBackdrop from "./components/SceneBackdrop.vue";
 import FloatingNav from "./components/FloatingNav.vue";
 import FloatingToolbar from "./components/FloatingToolbar.vue";
 import FilesView from "./components/FilesView.vue";
-import FileTasks from "./components/FileTasks.vue";
-import TransfersView from "./components/TransfersView.vue";
-import SharesView from "./components/SharesView.vue";
-import SettingsView from "./components/SettingsView.vue";
-import AssistantView from "./components/AssistantView.vue";
-import CleanupView from "./components/CleanupView.vue";
-import PlayHistoryView from "./components/PlayHistoryView.vue";
-import SyncView from "./components/SyncView.vue";
-import LANView from "./components/LANView.vue";
-import SyncDraft from "./components/SyncDraft.vue";
-import SyncDialogs from "./components/SyncDialogs.vue";
+import { fileTasks } from "./filetasks";
+import { lazyView } from "./lazyView";
 import SavedHistoryDialogs from "./components/SavedHistoryDialogs.vue";
-import { watchSync } from "./syncstore";
+import { sync, syncDialog, watchSync } from "./syncstore";
 import FileViewer from "./components/FileViewer.vue";
 import PlayerView from "./components/PlayerView.vue";
 import MusicPlayer from "./components/MusicPlayer.vue";
 import ContextPanel from "./components/ContextPanel.vue";
-import AssistantCopilotDrawer from "./components/AssistantCopilotDrawer.vue";
 import CompactPlaybackBar from "./components/CompactPlaybackBar.vue";
 import CloudAddSheet from "./components/CloudAddSheet.vue";
 import ShareImportSheet from "./components/ShareImportSheet.vue";
@@ -40,21 +30,36 @@ import AppLockPasswordSheet from "./components/AppLockPasswordSheet.vue";
 import TelemetryNoticeSheet from "./components/TelemetryNoticeSheet.vue";
 import CrashFeedbackSheet from "./components/CrashFeedbackSheet.vue";
 import ConnectivityNotice from "./components/ConnectivityNotice.vue";
-import UpdateSettings from "./components/UpdateSettings.vue";
-import PrivacySettings from "./components/PrivacySettings.vue";
 import UpdateNotice from "./components/UpdateNotice.vue";
 import PlaybackResumePrompt from "./components/PlaybackResumePrompt.vue";
 import { watchUpdates } from "./updatestore";
 import { watchConnectivity } from "./connectivity";
 import { WORKSPACE_QUERY, onMac, onWindows, useMedia } from "./dom";
 import { t } from "./i18n";
-import { accountById, accounts, appLocked, assistant, drive, notify, nowPlaying, openSettings, player, resumePromptInPlayer, settingsFocus, shortcutReview, telemetry, ui, useTelemetryActivity, videoWorksShown } from "./store";
+import { accountById, accounts, appLocked, assistant, drive, notify, nowPlaying, openSettings, player, resumePromptInPlayer, settingsFocus, shortcutReview, telemetry, ui, useBackgroundCleanup, useTelemetryActivity, videoWorksShown } from "./store";
 import AccountIdentity from "./components/AccountIdentity.vue";
 import AssistantConfirmSheet from "./components/AssistantConfirmSheet.vue";
 import AssistantConnectSheet from "./components/AssistantConnectSheet.vue";
 import AssistantConsentSheet from "./components/AssistantConsentSheet.vue";
 import AssistantExtensionFailure from "./components/AssistantExtensionFailure.vue";
 import AssistantMCPApproval from "./components/AssistantMCPApproval.vue";
+
+// The native player and viewer require synchronous mounting for handoff.
+// These branches instead open independently on explicit user actions.
+const FileTasks = lazyView(() => import("./components/FileTasks.vue"));
+const SyncDraft = lazyView(() => import("./components/SyncDraft.vue"));
+const SyncDialogs = lazyView(() => import("./components/SyncDialogs.vue"));
+const UpdateSettings = lazyView(() => import("./components/UpdateSettings.vue"));
+const PrivacySettings = lazyView(() => import("./components/PrivacySettings.vue"));
+const TransfersView = lazyView(() => import("./components/TransfersView.vue"));
+const SharesView = lazyView(() => import("./components/SharesView.vue"));
+const SettingsView = lazyView(() => import("./components/SettingsView.vue"));
+const AssistantView = lazyView(() => import("./components/AssistantView.vue"));
+const CleanupView = lazyView(() => import("./components/CleanupView.vue"));
+const PlayHistoryView = lazyView(() => import("./components/PlayHistoryView.vue"));
+const SyncView = lazyView(() => import("./components/SyncView.vue"));
+const LANView = lazyView(() => import("./components/LANView.vue"));
+const AssistantCopilotDrawer = lazyView(() => import("./components/AssistantCopilotDrawer.vue"));
 
 // The shell stays up while there is an account on screen, signed in or not:
 // an account whose session ended shows Log In Again in place, and
@@ -139,6 +144,7 @@ watch(() => settingsFocus.request, () => {
 }, { flush: "post" });
 
 useTelemetryActivity();
+useBackgroundCleanup();
 onBeforeUnmount(() => ui.shortcutExport?.discard());
 
 onMounted(() => {
@@ -230,7 +236,7 @@ onMounted(() => {
         <AssistantCopilotDrawer v-if="showCopilotDrawer" docked />
       </div>
 
-      <FileTasks v-if="!immersive && !appLocked" />
+      <FileTasks v-if="!immersive && !appLocked && fileTasks.items.length" />
       <CompactPlaybackBar v-if="bar" />
     </main>
 
@@ -243,8 +249,8 @@ onMounted(() => {
     <RenameRulesSheet />
     <RelocateSheet />
     <ExtractSheet />
-    <SyncDraft />
-    <SyncDialogs />
+    <SyncDraft v-if="sync.draftOpen" />
+    <SyncDialogs v-if="syncDialog.kind" />
     <SavedHistoryDialogs />
     <AssistantConsentSheet />
     <AssistantConnectSheet />

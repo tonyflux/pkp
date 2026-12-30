@@ -3,13 +3,14 @@ import { nextTick, onMounted, ref, shallowRef, watch, type Component } from "vue
 import { Window } from "@wailsio/runtime";
 import { DriveService, type ViewerWindowState } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import LockScreen from "./components/LockScreen.vue";
-import { appLocked, bootstrapViewerWindow, dismiss, ui, useTelemetryActivity, viewer, watchAppLock } from "./store";
+import { appLocked, bootstrapViewerWindow, dismiss, ui, useBackgroundCleanup, useTelemetryActivity, viewer, watchAppLock } from "./store";
 import { t } from "./i18n";
 
 const content = shallowRef<Component>();
 const folder = shallowRef<ViewerWindowState | null>(null);
 const failure = ref("");
 useTelemetryActivity();
+useBackgroundCleanup();
 const folderName = ref("");
 watch([() => folderName.value || viewer.entry?.name, appLocked], ([name, locked]) => {
   void Window.SetTitle(locked ? "PKP" : name || "PKP").catch(() => undefined);

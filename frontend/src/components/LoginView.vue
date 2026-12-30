@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
-import LoginProxySheet from "./LoginProxySheet.vue";
+import { lazyView } from "../lazyView";
 import Logo from "./Logo.vue";
 import SignInForm from "./SignInForm.vue";
 import { loadProxySettings, openSettings, openSignUp, proxySettings, ui } from "../store";
 import { PROXY_MODES } from "../proxydraft";
 import { t } from "../i18n";
 
+// Only opening the login network dialog needs the proxy editor.
+const LoginProxySheet = lazyView(() => import("./LoginProxySheet.vue"));
 const form = ref<InstanceType<typeof SignInForm>>();
 const netOpen = ref(false);
 const netButton = ref<HTMLButtonElement>();

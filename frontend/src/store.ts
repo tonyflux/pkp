@@ -100,7 +100,7 @@ import type {
   ViewerWindowState,
 } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import { WORKSPACE_QUERY, keychainName, onLinux, onWindows, settingsAppName } from "./dom";
-import { bytes, maskLogin } from "./format";
+import { accountLabel, bytes } from "./format";
 import { playingLabel } from "./quality";
 import { active, edited, hasChange, nameError, PLAN_LIMIT, problems, summarize, toChanges, treeOf, type Change, type Tree } from "./organizer";
 import { buildPlan, classify, emptiedFolders, groupMedia, type Identity, type MediaGroup, type MediaPlan } from "./media";
@@ -787,7 +787,7 @@ export function setEdgeDockLockedPosition(locked: boolean) {
 
 function applyTransparency() {
   document.documentElement.style.setProperty("--content-opacity", `${ui.contentOpacity}%`);
-  document.documentElement.style.setProperty("--content-blur", ui.contentOpacity < 100 ? "16px" : "0px");
+  document.documentElement.style.setProperty("--content-blur", ui.contentOpacity < 100 ? "blur(16px)" : "none");
   if (ui.reduceTransparency) document.documentElement.dataset.transparency = "reduced";
   else delete document.documentElement.dataset.transparency;
 }
@@ -1245,7 +1245,7 @@ export function openNotifySettings(): void {
 export function useTelemetryActivity(): void {
   let day = "";
   let pending = false;
-  let timer: number;
+  let timer: number | undefined;
   async function record() {
     if (pending || appLocked.value || document.visibilityState !== "visible" || !document.hasFocus()) return;
     const today = new Date().toDateString();
@@ -1260,19 +1260,29 @@ export function useTelemetryActivity(): void {
       pending = false;
     }
   }
-  watch(appLocked, (locked) => {
-    if (!locked) void record();
-  });
-  onMounted(() => {
-    window.addEventListener("focus", record);
-    document.addEventListener("visibilitychange", record);
-    timer = window.setInterval(record, 60_000);
+  // Keep checking the local day across clock/time-zone changes, but only
+  // while this window could actually count as foreground activity.
+  function suspend() {
+    window.clearInterval(timer);
+    timer = undefined;
+  }
+  function foreground() {
+    if (appLocked.value || document.visibilityState !== "visible" || !document.hasFocus()) return suspend();
+    timer ??= window.setInterval(record, 60_000);
     void record();
+  }
+  watch(appLocked, foreground);
+  onMounted(() => {
+    window.addEventListener("focus", foreground);
+    window.addEventListener("blur", suspend);
+    document.addEventListener("visibilitychange", foreground);
+    foreground();
   });
   onBeforeUnmount(() => {
-    window.removeEventListener("focus", record);
-    document.removeEventListener("visibilitychange", record);
-    window.clearInterval(timer);
+    window.removeEventListener("focus", foreground);
+    window.removeEventListener("blur", suspend);
+    document.removeEventListener("visibilitychange", foreground);
+    suspend();
   });
 }
 
@@ -1333,16 +1343,6 @@ export const currentAccount = computed(() => accounts.list.find((a) => a.id === 
 
 export function accountById(id: string): Account | null {
   return accounts.list.find((a) => a.id === id) ?? null;
-}
-
-/**
- * accountLabel is what an account is called on this computer: its Local Note,
- * else the server's nickname, else its masked login. Several accounts may
- * share a label; the masked login next to it tells them apart.
- */
-export function accountLabel(a: Pick<Account, "label" | "nickname" | "login"> & Partial<Pick<Account, "id">> | null | undefined): string {
-  if (!a) return "";
-  return a.label || a.nickname || maskLogin(a.login) || (a.id ? `PikPak · ${a.id.slice(0, 3)}…${a.id.slice(-3)}` : "PikPak");
 }
 
 /** accountName is accountLabel by id; "Original Account" for one no longer here. */
@@ -2344,6 +2344,9 @@ export async function removeAccount(id: string): Promise<boolean> {
  * answered into the void.
  */
 function clearSession() {
+  clearLinkPreviewCache();
+  dropAccountMediaLibrary(currentId.value);
+  clearFolderCovers();
   savedHistoryCancel?.();
   savedHistoryCancel = null;
   savedHistoryNext = null;
@@ -12606,6 +12609,53 @@ export async function testTMDB(): Promise<void> {
 /** openTMDBSite opens themoviedb.org from the attribution's explicit link; nothing else opens it. */
 export function openTMDBSite(): void {
   void Browser.OpenURL("https://www.themoviedb.org/").catch((err: unknown) => notify(t("无法打开网页：{error}", { error: errorText(err) }), "error"));
+}
+
+// One reclaim pass per extended hide, never on mere loss of focus. A
+// suspended WebView may not run its timer until the window is shown again.
+export function useBackgroundCleanup() {
+  const grace = 60_000;
+  let due = 0;
+  let timer: number | undefined;
+  function trim() {
+    due = 0;
+    releaseViewerImages(viewer.url);
+    if (inViewerWindow) return;
+    for (const id of spareCovers) forgetSpareCover(id);
+    clearLinkPreviewCache();
+    // A works view under the player or viewer still owns its selection.
+    const below = ui.route === "player" ? player.returnRoute : ui.route;
+    if (currentId.value && (!videoWorksShown.value || (below !== "files" && below !== "viewer"))) dropAccountMediaLibrary(currentId.value);
+    for (const { id, needsPassword } of accounts.list) {
+      const list = transfers.cloud[id];
+      // A signed-out account cannot fetch its history again. Preserve that
+      // snapshot, visible lists, page walks and in-flight progress polls.
+      if (!list || needsPassword || list.readers || taskReads.has(list) || list.tasks.length === list.incomplete.length || list.incomplete.some(taskMoving)) continue;
+      list.tasks = list.incomplete;
+      list.historyLoaded = false;
+      list.loaded = 0;
+    }
+  }
+  function visibility() {
+    if (document.visibilityState === "hidden") {
+      if (!due) {
+        due = Date.now() + grace;
+        timer = window.setTimeout(trim, grace);
+      }
+      return;
+    }
+    window.clearTimeout(timer);
+    if (due && Date.now() >= due) trim();
+    due = 0;
+  }
+  onMounted(() => {
+    document.addEventListener("visibilitychange", visibility);
+    visibility();
+  });
+  onBeforeUnmount(() => {
+    document.removeEventListener("visibilitychange", visibility);
+    window.clearTimeout(timer);
+  });
 }
 
 /* ---------------- bootstrap ---------------- */

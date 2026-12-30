@@ -4,8 +4,8 @@
 // (expired). Nothing of another account stands in for it meanwhile.
 import { computed } from "vue";
 import AccountAvatar from "./AccountAvatar.vue";
-import { maskLogin } from "../format";
-import { accountById, accountLabel, accounts, currentAccount, currentId, drive, openSignIn, ui } from "../store";
+import { accountLabel, maskLogin } from "../format";
+import { accountById, accounts, currentAccount, currentId, drive, openSignIn, ui } from "../store";
 import { t } from "../i18n";
 
 const props = defineProps<{ state: "switching" | "expired" }>();

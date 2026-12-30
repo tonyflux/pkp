@@ -16,7 +16,6 @@ vi.mock("./store", () => {
   const ui = reactive({ message: "", messageTone: "info", messageSerial: 0, route: "lan" });
   return {
     accounts: reactive({ list: [{ id: "a", login: "a@example.test" }, { id: "b", login: "b@example.test" }], dialog: null }),
-    accountLabel: (account: { id: string } | null) => account?.id ?? "",
     appLock: lock, appLocked: computed(() => !!lock.state?.locked),
     trailPath: (trail: { name: string }[]) => ["全部文件", ...trail.map(item => item.name)].join(" / "),
     openNav: bridge.openNav,

@@ -25,6 +25,30 @@ afterEach(() => {
 });
 
 describe("foreground activity after unlocking", () => {
+  it("suspends when blurred and resumes day changes once per date after focus", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 10, 23, 58));
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    bridge.record.mockResolvedValue(undefined);
+    app = createApp({ setup: useTelemetryActivity, template: "<div />" });
+    app.mount(document.createElement("div"));
+    await nextTick();
+    focus.mockReturnValue(false);
+    window.dispatchEvent(new Event("blur"));
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    focus.mockReturnValue(true);
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(bridge.record).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(bridge.record).toHaveBeenCalledTimes(2);
+    appLock.state = locked;
+    await nextTick();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("records the new day immediately after unlock, but not while locked or unfocused", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 11, 9, 23, 59));

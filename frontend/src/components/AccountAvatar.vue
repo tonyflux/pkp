@@ -5,7 +5,8 @@
 // always says which account it is, so the mark itself is hidden from
 // assistive tech.
 import { computed, ref, watch } from "vue";
-import { accountLabel, accounts } from "../store";
+import { accountLabel } from "../format";
+import { accounts } from "../store";
 import type { Account } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 
 const props = withDefaults(defineProps<{ account: Account | null; size?: number }>(), { size: 40 });

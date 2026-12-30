@@ -4,10 +4,9 @@ import AssistantSheet from "./AssistantSheet.vue";
 import SignInForm from "./SignInForm.vue";
 import AccountIdentity from "./AccountIdentity.vue";
 import { WORKSPACE_QUERY } from "../dom";
-import { maskLogin } from "../format";
+import { accountLabel, maskLogin } from "../format";
 import {
   accountById,
-  accountLabel,
   accountName,
   accounts,
   closeAccountDialog,

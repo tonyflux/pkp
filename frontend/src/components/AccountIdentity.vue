@@ -5,8 +5,7 @@
 // accounts may share a name; the login under it tells them apart.
 import { computed } from "vue";
 import AccountAvatar from "./AccountAvatar.vue";
-import { maskLogin } from "../format";
-import { accountLabel } from "../store";
+import { accountLabel, maskLogin } from "../format";
 import { t } from "../i18n";
 import type { Account } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 

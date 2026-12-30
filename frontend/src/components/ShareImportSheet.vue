@@ -7,8 +7,8 @@ import Orbit from "./Orbit.vue";
 import FileViewSwitch from "./FileViewSwitch.vue";
 import PickerItems from "./PickerItems.vue";
 import SelectMenu, { type SelectOption } from "./SelectMenu.vue";
-import { accountLabel, accounts, appLocked, notify, relocate } from "../store";
-import { bytes, clock, kindLabel, maskLogin } from "../format";
+import { accounts, appLocked, notify, relocate } from "../store";
+import { accountLabel, bytes, clock, kindLabel, maskLogin } from "../format";
 import { t } from "../i18n";
 import type { ShareEntry } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import {

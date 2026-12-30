@@ -9,14 +9,16 @@
 // no collapse button: Files is the way back.
 import { computed, nextTick, ref, watch } from "vue";
 import { N_, t } from "../i18n";
-import AssistantCopilotDrawer from "./AssistantCopilotDrawer.vue";
+import { lazyView } from "../lazyView";
 import Icon from "./Icon.vue";
 import PanelDetails from "./PanelDetails.vue";
 import PanelOverview from "./PanelOverview.vue";
-import { accountLabel, accounts, assistant, bindCopilotContext, currentAccount, drive, setPanelOpen, ui, viewer, type PanelTab } from "../store";
+import { accountLabel } from "../format";
+import { accounts, assistant, bindCopilotContext, currentAccount, drive, setPanelOpen, ui, viewer, type PanelTab } from "../store";
 import { PANEL_DEFAULT_WIDTH, PANEL_WIDE_DEFAULT_WIDTH, useRightPanelResize } from "../panelresize";
 import { vSlide } from "../slide";
 
+const AssistantCopilotDrawer = lazyView(() => import("./AssistantCopilotDrawer.vue"));
 const props = defineProps<{ page?: boolean }>();
 const panelEl = ref<HTMLElement>();
 const {

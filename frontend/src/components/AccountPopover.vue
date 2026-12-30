@@ -6,8 +6,8 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import Icon from "./Icon.vue";
 import AccountIdentity from "./AccountIdentity.vue";
-import { maskLogin } from "../format";
-import { accountLabel, accounts, currentId, openAccountManager, openSignIn, switchAccount, ui } from "../store";
+import { accountLabel, maskLogin } from "../format";
+import { accounts, currentId, openAccountManager, openSignIn, switchAccount, ui } from "../store";
 import type { Account } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import { t } from "../i18n";
 

@@ -6,13 +6,12 @@ import AccountAvatar from "./AccountAvatar.vue";
 import AccountPopover from "./AccountPopover.vue";
 import SavedSearches from "./SavedSearches.vue";
 import { RAIL_QUERY, WORKSPACE_QUERY, modKey, shortcutText, useMedia, useOutsideClick } from "../dom";
-import { bytes, maskLogin } from "../format";
+import { accountLabel, bytes, maskLogin } from "../format";
 import { t } from "../i18n";
 import { fileTaskActiveCount, fileTaskUnseen, fileTasks, taskFinished } from "../filetasks";
 import { syncAttention } from "../syncstore";
 import {
   NAV_KEYS,
-  accountLabel,
   accounts,
   activeTaskCount,
   currentAccount,

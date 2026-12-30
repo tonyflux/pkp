@@ -5,7 +5,6 @@ import Orbit from "./Orbit.vue";
 import FileViewSwitch from "./FileViewSwitch.vue";
 import PickerItems from "./PickerItems.vue";
 import {
-  accountLabel,
   accounts,
   addOffline,
   addTorrent,
@@ -22,7 +21,7 @@ import {
   relocate,
   ui,
 } from "../store";
-import { bytes } from "../format";
+import { accountLabel, bytes } from "../format";
 import type { OfflineResult, TorrentFile } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import { t } from "../i18n";
 import { shareLink } from "../sharelink";

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Entry, ListPage } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import { createApp, nextTick } from "vue";
+import type { DriveStatus, Entry, ListPage } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import { dropAccountMediaLibrary, mediaLibrary } from "./medialibrary";
 
 const backend = vi.hoisted(() => {
   const answers = new Map<string, (...args: unknown[]) => unknown>();
@@ -18,7 +20,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => ({
   MenuBarService: backend.service(), NotifyService: backend.service(), TelemetryService: backend.service(),
 }));
 
-import { bootstrapViewerWindow, closeViewer, drive, loadViewer, openViewer, player, popOut, rememberViewerImage, resolveMarkdownImage, ui, viewer } from "./store";
+import { bootstrapViewerWindow, closeViewer, drive, loadViewer, openViewer, player, popOut, rememberViewerImage, resolveMarkdownImage, stepViewer, ui, useBackgroundCleanup, viewer, viewerIndex } from "./store";
 
 const entry = (id: string, preview = "image"): Entry => ({
   id, name: `${id}.${preview === "image" ? "png" : "txt"}`, parentId: "folder", preview,
@@ -160,6 +162,95 @@ describe("file consumption", () => {
     expect(viewer.natural).toBeNull();
   });
 
+  it("steps relative to the current file when a later page changes the sort order", async () => {
+    // @ts-expect-error TypeScript 4.9 lacks ES2024 Promise declarations; tests run on Node 24.
+    const { promise, resolve: finish } = Promise.withResolvers<ListPage>();
+    backend.answers.set("ViewerList", () => promise);
+    await openViewer(entry("c"), [entry("c"), entry("d")]);
+    expect(viewerIndex.value).toBe(0);
+    finish(page([entry("d"), entry("a"), entry("b"), entry("c")], 0, 4));
+    await nextTick();
+    stepViewer(-1);
+    expect(viewer.entry?.id).toBe("b");
+    stepViewer(1);
+    stepViewer(1);
+    expect(viewer.entry?.id).toBe("d");
+    stepViewer(1);
+    expect(viewer.entry?.id).toBe("d");
+  });
+
+  it("trims old photos after a long hide without closing the displayed file or its playback session", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const app = createApp({ setup: useBackgroundCleanup, render: () => null });
+    app.mount(document.createElement("div"));
+    function change(state: DocumentVisibilityState) {
+      visibility.mockReturnValue(state);
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+    try {
+      for (const id of ["a", "b", "c", "d", "e"]) {
+        await openViewer(entry(id));
+        rememberViewerImage(viewer.url, 2400, 1600);
+      }
+      expect(backend.closed).toEqual(["http://preview/a"]);
+      await openViewer(entry("d"));
+      const shown = viewer.url;
+      player.state.position = 83;
+      change("hidden");
+      await vi.advanceTimersByTimeAsync(10_000);
+      change("visible");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(backend.closed).toEqual(["http://preview/a"]);
+      change("hidden");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(viewer.images.map(image => image.url)).toEqual([shown]);
+      expect(viewer.natural).toEqual({ w: 2400, h: 1600 });
+      expect(player.state.position).toBe(83);
+      expect(backend.closed).not.toContain(shown);
+      closeViewer();
+      expect(backend.closed.sort()).toEqual(["a", "b", "c", "d", "e"].map(id => `http://preview/${id}`));
+    } finally {
+      app.unmount();
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the media view parked beneath playback but releases an unused library on hide", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const app = createApp({ setup: useBackgroundCleanup, render: () => null });
+    const status = drive.status;
+    const previous = { category: ui.category, videoLayout: ui.videoLayout, route: ui.route };
+    const route = player.returnRoute;
+    try {
+      drive.status = { accountId: "a", configured: false } as DriveStatus;
+      const photo = entry("track");
+      Object.assign(mediaLibrary, { account: "a", files: [{ entry: photo, ancestors: [] }], ready: true, loaded: true });
+      Object.assign(ui, { category: "video", videoLayout: "works", route: "player" });
+      player.returnRoute = "files";
+      app.mount(document.createElement("div"));
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(mediaLibrary.files[0].entry.id).toBe(photo.id);
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      ui.route = "settings";
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(mediaLibrary.files).toEqual([]);
+      expect(mediaLibrary.loaded).toBe(false);
+    } finally {
+      app.unmount();
+      dropAccountMediaLibrary("a");
+      drive.status = status;
+      player.returnRoute = route;
+      Object.assign(ui, previous);
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
   it("does not resurrect the folder navigation after the viewer closes", async () => {
     let finish!: (page: ListPage) => void;
     backend.answers.set("ViewerList", () => new Promise<ListPage>(resolve => { finish = resolve; }));

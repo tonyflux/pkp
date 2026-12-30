@@ -9,7 +9,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", async (original
 }));
 
 import PrivacySettings from "./components/PrivacySettings.vue";
-import { acknowledgeTelemetryNotice, loadTelemetry, setTelemetryEnabled, telemetry } from "./store";
+import { acknowledgeTelemetryNotice, appLock, loadTelemetry, setTelemetryEnabled, telemetry } from "./store";
 
 let app: App | undefined;
 let host: HTMLElement;
@@ -34,6 +34,8 @@ afterEach(() => {
   telemetry.state = null;
   telemetry.saving = false;
   telemetry.error = "";
+  appLock.state = null;
+  vi.restoreAllMocks();
   vi.resetAllMocks();
   vi.useRealTimers();
 });
@@ -71,6 +73,30 @@ describe("telemetry settings status", () => {
     app = undefined;
     await vi.advanceTimersByTimeAsync(10000);
     expect(bridge.state).toHaveBeenCalledTimes(6);
+  });
+
+  it("stops status reads behind the lock or a hidden window and refreshes on return", async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    bridge.state.mockResolvedValue(state());
+    mount();
+    await settle();
+    appLock.state = { locked: true } as Services.AppLockState;
+    await settle();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(bridge.state).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    appLock.state = null;
+    await settle();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(bridge.state).toHaveBeenCalledTimes(1);
+    bridge.state.mockResolvedValue(state({ sendFailed: true }));
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(host.textContent).toContain("发送失败，正在重试");
+    expect(bridge.state).toHaveBeenCalledTimes(2);
   });
 
   it("does not let stale refreshes overwrite a saved choice or acknowledgement", async () => {

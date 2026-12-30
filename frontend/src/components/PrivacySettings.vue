@@ -7,7 +7,7 @@
 // lock is proven with the way in now: Go asks the system, or the Standalone Password is
 // asked in AppLockPasswordSheet (the store's flows open it). Below the lock,
 // Usage Statistics: the default-on daily active installation switch and its disclosure.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import SelectMenu, { type SelectOption } from "./SelectMenu.vue";
 import Toggle from "./Toggle.vue";
@@ -18,6 +18,7 @@ import {
   APP_LOCK_PRESETS,
   MAX_APP_LOCK_DELAY,
   appLock,
+  appLocked,
   appLockSheet,
   lockDelayLabel,
   lockNow,
@@ -30,15 +31,22 @@ import {
   telemetry,
 } from "../store";
 
-let telemetryTimer: number;
-onMounted(() => {
+let telemetryTimer: number | undefined;
+function refreshStatus() {
+  window.clearInterval(telemetryTimer);
+  if (document.hidden || appLocked.value) return;
   void loadTelemetry();
-  telemetryTimer = window.setInterval(() => {
-    if (document.hidden) return;
-    void loadTelemetry();
-  }, 5_000);
+  telemetryTimer = window.setInterval(loadTelemetry, 5_000);
+}
+watch(appLocked, refreshStatus);
+onMounted(() => {
+  document.addEventListener("visibilitychange", refreshStatus);
+  refreshStatus();
 });
-onBeforeUnmount(() => window.clearInterval(telemetryTimer));
+onBeforeUnmount(() => {
+  document.removeEventListener("visibilitychange", refreshStatus);
+  window.clearInterval(telemetryTimer);
+});
 
 const telemetryStatus = computed(() => {
   const current = telemetry.state;

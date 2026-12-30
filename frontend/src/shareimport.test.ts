@@ -18,7 +18,7 @@ vi.mock("./store", async () => {
     currentAccount: { value: { id: "a" } }, drive: { trail: [{ id: "destination-a", name: "A folder" }] },
     externalOpen: { paused: false }, relocate: { mode: "" },
     closeRelocate: vi.fn(), openShareFolderPicker: vi.fn(), openCloudFolder: vi.fn(),
-    accountLabel: (account: { login: string }) => account.login, notify: vi.fn(),
+    notify: vi.fn(),
   };
 });
 import { appLock, currentAccount, externalOpen, openCloudFolder, openShareFolderPicker } from "./store";

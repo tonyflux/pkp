@@ -34,12 +34,12 @@ import { AI_PRESETS, CUSTOM_PRESET_ID, presetOf } from "../aipresets";
 import tmdbLogo from "../assets/tmdb.svg";
 import { i18n, LOCALES, N_, t, type LanguagePref } from "../i18n";
 import { edgeDockYPreset } from "../edgedock";
+import { accountLabel } from "../format";
 import { vSlide } from "../slide";
 import {
   DOWNLOAD_THREAD_CHOICES,
   PARALLEL_DOWNLOAD_CHOICES,
   PARALLEL_UPLOAD_CHOICES,
-  accountLabel,
   accountLicenses,
   accounts,
   activateLicense,

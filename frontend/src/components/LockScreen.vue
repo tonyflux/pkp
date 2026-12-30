@@ -9,7 +9,7 @@
 // wrong guesses and imposes the cooldowns. Under system verification a standalone password, if set,
 // is the alternative (Use standalone password) — and the only one when the system cannot
 // ask. Forgot password explains there is no way back but signing out here.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import Logo from "./Logo.vue";
 import { appLock, forgetAppLock, unlockApp, unlockWithPassword } from "../store";
@@ -38,7 +38,21 @@ const shaking = ref(false);
 
 // The cooldown counts down here; Go refuses until it ends either way.
 const now = ref(Date.now());
-const tick = setInterval(() => (now.value = Date.now()), 1000);
+// Only wake at a visible countdown boundary. Replacing the deadline or
+// leaving the screen cancels the previous clock, including after recovery.
+watch(() => state.value?.cooldownUntil ?? 0, (until, _, onCleanup) => {
+  if (!until) return;
+  let timer: number;
+  function update() {
+    now.value = Date.now();
+    const left = until - now.value;
+    if (left <= 0) return;
+    const unit = left > 60_000 ? 60_000 : 1000;
+    timer = window.setTimeout(update, (left - 1) % unit + 1);
+  }
+  update();
+  onCleanup(() => window.clearTimeout(timer));
+}, { immediate: true });
 const secondsLeft = computed(() => Math.max(0, Math.ceil(((state.value?.cooldownUntil ?? 0) - now.value) / 1000)));
 const cooling = computed(() => secondsLeft.value > 0);
 const passwordError = computed(() => {
@@ -152,7 +166,6 @@ async function confirmForget() {
 }
 
 onMounted(focusWay);
-onBeforeUnmount(() => clearInterval(tick));
 </script>
 
 <template>

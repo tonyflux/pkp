@@ -106,6 +106,8 @@ describe("workspace transparency settings", () => {
 
     expect(document.documentElement.dataset.transparency).toBeUndefined();
     expect(document.documentElement.style.getPropertyValue("--content-opacity")).toBe("35%");
-    expect(document.documentElement.style.getPropertyValue("--content-blur")).toBe("16px");
+    expect(document.documentElement.style.getPropertyValue("--content-blur")).toBe("blur(16px)");
+    setContentOpacity(100);
+    expect(document.documentElement.style.getPropertyValue("--content-blur")).toBe("none");
   });
 });

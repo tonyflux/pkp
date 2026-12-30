@@ -421,8 +421,8 @@ body {
 .shell .content > .panel { --panel-background: var(--glass-panel); }
 
 :root:not([data-transparency="reduced"]) .shell:not(.immersive) .content > .canvas {
-  backdrop-filter: blur(var(--content-blur, 0px));
-  -webkit-backdrop-filter: blur(var(--content-blur, 0px));
+  backdrop-filter: var(--content-blur, none);
+  -webkit-backdrop-filter: var(--content-blur, none);
 }
 
 /* ---------- Controls ---------- */

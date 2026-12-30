@@ -19,6 +19,7 @@ afterEach(() => {
   appLock.state = null;
   appLock.note = "";
   vi.resetAllMocks();
+  vi.useRealTimers();
 });
 
 async function screen() {
@@ -37,6 +38,32 @@ function button(host: HTMLElement, text: string): HTMLButtonElement {
   expect(found).toBeDefined();
   return found!;
 }
+
+it("follows a replaced lock deadline across minute and second boundaries without an idle clock", async () => {
+  vi.useFakeTimers();
+  const host = await screen();
+  // jsdom posts selectionchange as a task after moving focus.
+  await vi.advanceTimersByTimeAsync(1);
+  expect(vi.getTimerCount()).toBe(0);
+  appLock.state = { ...base, method: "password", hasPassword: true, cooldownUntil: Date.now() + 121_300 };
+  await nextTick();
+  const password = host.querySelector("input")!;
+  expect(password.disabled).toBe(true);
+  expect(host.textContent).toContain("3 分钟");
+  await vi.advanceTimersByTimeAsync(1_300);
+  expect(host.textContent).toContain("2 分钟");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(host.textContent).toContain("60 秒");
+  appLock.state.cooldownUntil = Date.now() + 1_500;
+  await nextTick();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(host.textContent).toContain("1 秒");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(password.disabled).toBe(false);
+  expect(document.activeElement).toBe(password);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 describe("unavailable system authentication", () => {
   it("allows retrying after the system recovers without clearing data", async () => {

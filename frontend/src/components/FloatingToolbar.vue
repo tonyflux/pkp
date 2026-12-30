@@ -7,14 +7,13 @@ import AccountPopover from "./AccountPopover.vue";
 import AssistantAutonomy from "./AssistantAutonomy.vue";
 import SearchFilters from "./SearchFilters.vue";
 import { WORKSPACE_QUERY, modKey, shortcutText, useMedia } from "../dom";
-import { maskLogin, shownPath } from "../format";
+import { accountLabel, maskLogin, shownPath } from "../format";
 import { parseSearch } from "../searchquery";
 import { t } from "../i18n";
 import { useCommand } from "../shortcuts";
 import { sync } from "../syncstore";
 import type { AISearchHit } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import {
-  accountLabel,
   accounts,
   aiReady,
   aiSettings,
