@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"time"
 
@@ -97,8 +98,39 @@ type Query struct {
 	Limit    int // clamped to maxLimit; <= 0 means maxLimit
 }
 
-// Store is the SQLite-backed index.
-type Store struct{ db *sql.DB }
+// Store is the SQLite-backed index. Only touch the summaries inside a
+// transaction: the single SQLite connection serializes their readers.
+type Store struct {
+	db *sql.DB
+	// Non-empty only for a pre-upgrade database missing the optional browse index.
+	browseUpgrade string
+
+	lastCount struct {
+		version snapshotVersion
+		query   Query
+		total   int
+	}
+	usage struct {
+		version snapshotVersion
+		sums    map[string]int64
+	}
+	libraryCount struct {
+		version snapshotVersion
+		total   int
+		valid   bool
+	}
+}
+
+// total_changes includes local writes, data_version includes commits by
+// other connections. Read both in the same transaction as the page. A
+// sync timestamp alone misses renames, moves and deletions between passes.
+type snapshotVersion struct{ local, external int64 }
+
+func versionOf(tx *sql.Tx) (snapshotVersion, error) {
+	var v snapshotVersion
+	err := tx.QueryRow("SELECT total_changes(), data_version FROM pragma_data_version").Scan(&v.local, &v.external)
+	return v, err
+}
 
 // Split whole seconds from the fraction: SQLite's date functions round to
 // milliseconds, while the server may supply finer precision and offsets.
@@ -107,6 +139,8 @@ const createdSecond = `CAST(strftime('%s', substr(created_time, 1, 19) || CASE
   WHEN instr(substr(created_time, 20), '-') > 0 THEN substr(created_time, 19 + instr(substr(created_time, 20), '-'))
   ELSE 'Z' END) AS INTEGER)`
 const createdFraction = `CASE WHEN substr(created_time, 20, 1) = '.' THEN CAST('0' || substr(created_time, 20) AS REAL) ELSE 0 END`
+
+const browseIndex = `CREATE INDEX IF NOT EXISTS files_browse ON files(parent_id, (kind = 'drive#folder') DESC, modified_time DESC, id) WHERE trashed = 0`
 
 const schema = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -185,9 +219,20 @@ func Open(path string) (*Store, error) {
 			return nil, err
 		}
 	}
-	if err := s.SetMeta(MetaSchema, schemaVersion); err != nil {
-		db.Close()
-		return nil, err
+	if stored != schemaVersion {
+		if err := s.SetMeta(MetaSchema, schemaVersion); err != nil {
+			db.Close()
+			return nil, err
+		}
+		// Creating an index on a new, empty table costs no scan.
+		if _, err := db.Exec(browseIndex); err != nil {
+			slog.Warn("index: optional browse index unavailable", "error", err)
+		}
+	} else {
+		var exists bool
+		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'files_browse')`).Scan(&exists); err == nil && !exists {
+			s.browseUpgrade = path
+		}
 	}
 	if revision, err := s.Meta("reader_categories"); err != nil {
 		db.Close()
@@ -210,6 +255,25 @@ func Open(path string) (*Store, error) {
 		}
 	}
 	return s, nil
+}
+
+// A large existing account can take seconds to sort. Use a short-lived WAL
+// writer after sync so offline reads keep using the normal connection. The
+// index is optional: cancellation or a busy writer leaves the old plan valid.
+func (s *Store) upgradeBrowse(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	db, err := sql.Open("sqlite", s.browseUpgrade)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	_, err = db.ExecContext(ctx, browseIndex)
+	if err == nil {
+		s.browseUpgrade = ""
+	}
+	return err
 }
 
 // Close releases the database.
@@ -635,7 +699,19 @@ func (s *Store) HasChildNamed(parentID, name string) (bool, error) {
 // do the sums add up to the quota the account reports. Folders carry no
 // bytes of their own and are left out.
 func (s *Store) UsageByCategory() (map[string]int64, error) {
-	rows, err := s.db.Query("SELECT category, COALESCE(SUM(size), 0) FROM files WHERE kind != ? GROUP BY category", KindFolder)
+	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	version, err := versionOf(tx)
+	if err != nil {
+		return nil, err
+	}
+	if s.usage.sums != nil && s.usage.version == version {
+		return maps.Clone(s.usage.sums), nil
+	}
+	rows, err := tx.Query("SELECT category, COALESCE(SUM(size), 0) FROM files WHERE kind != ? GROUP BY category", KindFolder)
 	if err != nil {
 		return nil, fmt.Errorf("index: usage: %w", err)
 	}
@@ -652,6 +728,7 @@ func (s *Store) UsageByCategory() (map[string]int64, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("index: usage: %w", err)
 	}
+	s.usage.version, s.usage.sums = version, maps.Clone(sums)
 	return sums, nil
 }
 
@@ -700,11 +777,8 @@ func (s *Store) Folders(parentID string) ([]Row, error) {
 	return out, nil
 }
 
-// escapeLike makes needle safe inside a LIKE pattern with ESCAPE '\'.
-func escapeLike(needle string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(needle)
-}
+// escapeLike makes needles safe inside a LIKE pattern with ESCAPE '\'.
+var escapeLike = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 func categoryFilter(category string) (string, []any) {
 	switch category {
@@ -729,8 +803,8 @@ func (s *Store) RelevantFileIDs(ids []string, category, needle string) ([]string
 	where := []string{"trashed = 0", "kind != ?", "id IN (SELECT value FROM json_each(?))"}
 	args := []any{KindFolder, string(encoded)}
 	if needle = strings.TrimSpace(needle); needle != "" {
-		where = append(where, `name_lower LIKE ? ESCAPE '\'`)
-		args = append(args, "%"+escapeLike(strings.ToLower(needle))+"%")
+		where = append(where, "instr(name_lower, ?) > 0")
+		args = append(args, strings.ToLower(needle))
 	}
 	if filter, values := categoryFilter(category); filter != "" {
 		where = append(where, filter)
@@ -755,12 +829,48 @@ func (s *Store) RelevantFileIDs(ids []string, category, needle string) ([]string
 	return out, nil
 }
 
+// Reverse every term, including folder precedence and the id tiebreaker,
+// when selecting a short tail. The outer query restores display order.
+func browseOrder(q Query, reverse bool) (column, order string) {
+	dir := " DESC"
+	if q.Asc != reverse {
+		dir = " ASC"
+	}
+	switch q.Sort {
+	case "name":
+		column = "name_lower"
+	case "size":
+		column = "size"
+	case "created":
+		column = "created_time"
+	default:
+		column = "modified_time"
+	}
+	key := column
+	if q.Sort == "created" {
+		key = createdSecond + dir + ", " + createdFraction
+	}
+	order = key + dir + ", id"
+	if reverse {
+		order += " DESC"
+	}
+	if q.Scope != ScopeFiles {
+		folders := "(kind = '" + KindFolder + "')"
+		if !reverse {
+			folders += " DESC"
+		}
+		order = folders + ", " + order
+	}
+	return column, " ORDER BY " + order
+}
+
 // Query returns one page and the total number of rows matching the same
 // conditions. Folders always precede files because the UI renders them as
 // two sections and pagination must finish one before starting the other.
 func (s *Store) Query(q Query) ([]Row, int, error) {
 	var where []string
 	var args []any
+	var needle string
 	switch q.Scope {
 	case ScopeFolder:
 		where = append(where, "parent_id = ?", "trashed = 0")
@@ -769,18 +879,19 @@ func (s *Store) Query(q Query) ([]Row, int, error) {
 		where = append(where, "starred = 1", "trashed = 0")
 	case ScopeTrash:
 		where = append(where, topLevelTrashed)
-	case ScopeSearch:
-		if strings.TrimSpace(q.Needle) == "" {
+	case ScopeSearch, ScopeFiles:
+		needle = strings.ToLower(strings.TrimSpace(q.Needle))
+		if needle != "" {
+			// Both sides are already Unicode-lowercased; instr is literal.
+			where = append(where, "instr(name_lower, ?) > 0")
+			args = append(args, needle)
+		} else if q.Scope == ScopeSearch {
 			return nil, 0, errors.New("index: search needs a needle")
 		}
-		where = append(where, "trashed = 0", `name_lower LIKE ? ESCAPE '\'`)
-		args = append(args, "%"+escapeLike(strings.ToLower(strings.TrimSpace(q.Needle)))+"%")
-	case ScopeFiles:
-		where = append(where, "trashed = 0", "kind != ?")
-		args = append(args, KindFolder)
-		if needle := strings.TrimSpace(q.Needle); needle != "" {
-			where = append(where, `name_lower LIKE ? ESCAPE '\'`)
-			args = append(args, "%"+escapeLike(strings.ToLower(needle))+"%")
+		where = append(where, "trashed = 0")
+		if q.Scope == ScopeFiles {
+			where = append(where, "kind != ?")
+			args = append(args, KindFolder)
 		}
 	default:
 		return nil, 0, fmt.Errorf("index: unknown scope %q", q.Scope)
@@ -797,37 +908,74 @@ func (s *Store) Query(q Query) ([]Row, int, error) {
 	}
 	defer tx.Rollback()
 
-	var total int
-	if err := tx.QueryRow("SELECT COUNT(*) FROM files"+cond, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("index: count: %w", err)
+	// Each extra page used to repeat the whole COUNT, even for a substring
+	// search. Keep one total per account, not one per search ever typed.
+	version, err := versionOf(tx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("index: snapshot: %w", err)
 	}
-
-	key := "modified_time"
-	switch q.Sort {
-	case "name":
-		key = "name_lower"
-	case "size":
-		key = "size"
-	case "created":
-		key = createdSecond
-	}
-	dir := "DESC"
-	if q.Asc {
-		dir = "ASC"
-	}
-	if q.Sort == "created" {
-		key += " " + dir + ", " + createdFraction
-	}
+	filter := q
+	filter.Sort, filter.Asc, filter.Limit, filter.Offset = "", false, 0, 0
 	limit := q.Limit
 	if limit <= 0 || limit > maxLimit {
 		limit = maxLimit
 	}
-	order := fmt.Sprintf(" ORDER BY (kind = '%s') DESC, %s %s, id LIMIT ? OFFSET ?", KindFolder, key, dir)
-	if q.Scope == ScopeFiles {
-		// No folders to put first; the bare key lets SQLite walk its index.
-		order = fmt.Sprintf(" ORDER BY %s %s, id LIMIT ? OFFSET ?", key, dir)
+	offset := max(q.Offset, 0)
+	column, order := browseOrder(q, false)
+	const page = " LIMIT ? OFFSET ?"
+	total := s.lastCount.total
+	var pageIDs string
+	if s.lastCount.version != version || s.lastCount.query != filter {
+		if needle != "" {
+			// A substring can't seek an index. Scan sequentially once, not via
+			// the unrelated creation-time index. Share only sort keys and rowids
+			// between count and page; at most maxLimit rowids cross into Go.
+			if q.Scope != ScopeFiles {
+				column += ", kind"
+			}
+			query := `WITH hits AS MATERIALIZED (SELECT rowid AS rid, id, ` + column + ` FROM files NOT INDEXED` + cond + `),
+			  page AS (SELECT rid FROM hits` + order + page + `)
+			  SELECT COUNT(*), (SELECT json_group_array(rid) FROM page) FROM hits`
+			if err := tx.QueryRow(query, append(args, limit, offset)...).Scan(&total, &pageIDs); err != nil {
+				return nil, 0, fmt.Errorf("index: search page: %w", err)
+			}
+		} else if err := tx.QueryRow("SELECT COUNT(*) FROM files"+cond, args...).Scan(&total); err != nil {
+			return nil, 0, fmt.Errorf("index: count: %w", err)
+		}
+		s.lastCount.version, s.lastCount.query, s.lastCount.total = version, filter, total
 	}
-	rows, err := tx.Query("SELECT "+selectColumns+" FROM files"+cond+order, append(args, limit, q.Offset)...)
+	if offset >= total {
+		return []Row{}, total, nil
+	}
+	limit = min(limit, total-offset)
+	query := "SELECT " + selectColumns + " FROM files"
+	if pageIDs != "" {
+		query += " WHERE rowid IN (SELECT value FROM json_each(?))" + order
+		args = []any{pageIDs}
+	} else {
+		tail := total - offset - limit
+		// Flat file lists can seek in sort order and stop early. A substring
+		// page reaching the end would still visit nearly the entire table.
+		indexed := q.Scope == ScopeFiles && (needle == "" || tail > offset)
+		if indexed || (needle == "" && offset <= limit) {
+			query += cond + order + page
+		} else {
+			// Sort only keys and rowids, not the skipped rows' thumbnails and metadata.
+			from, inner := " FROM files", order
+			if needle != "" {
+				from += " NOT INDEXED"
+			}
+			// Only reverse an indexed folder walk or a substring scan. Other
+			// directory sorts can already be in order (e.g. a name-sorted walk).
+			if tail < offset && (needle != "" || (q.Scope == ScopeFolder && column == "modified_time" && !q.Asc)) {
+				_, inner = browseOrder(q, true)
+				offset = tail
+			}
+			query += " WHERE rowid IN (SELECT rowid" + from + cond + inner + page + ")" + order
+		}
+		args = append(args, limit, offset)
+	}
+	rows, err := tx.Query(query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("index: query: %w", err)
 	}
@@ -935,26 +1083,23 @@ func placeholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
 }
 
-// filter renders q as an optional WITH clause and a WHERE condition. args
+// filter renders q as an optional WITH clause and a filtered FROM clause. args
 // holds the WITH clause's values first, then the condition's, in the order
 // the two appear in the statement.
-func (q Search) filter() (with, cond string, args []any, err error) {
+func (q Search) filter(aggregateBy string) (with, from string, args []any, err error) {
+	from = " FROM files"
 	where := []string{"trashed = 0"}
 	if len(q.Under) > 0 {
-		// The recursion runs over folders only: a file is below a root when
-		// its parent is the root or one of the folders below it.
+		// Seed the roots too, so one parent_id lookup covers every level.
 		with = `WITH RECURSIVE below(id) AS (
-  SELECT id FROM files WHERE parent_id IN (` + placeholders(len(q.Under)) + `) AND kind = ? AND trashed = 0
+  VALUES (?)` + strings.Repeat(", (?)", len(q.Under)-1) + `
   UNION
   SELECT f.id FROM files f JOIN below b ON f.parent_id = b.id WHERE f.kind = ? AND f.trashed = 0) `
 		for _, id := range q.Under {
 			args = append(args, id)
 		}
-		args = append(args, KindFolder, KindFolder)
-		where = append(where, "(parent_id IN ("+placeholders(len(q.Under))+") OR parent_id IN (SELECT id FROM below))")
-		for _, id := range q.Under {
-			args = append(args, id)
-		}
+		args = append(args, KindFolder)
+		where = append(where, "parent_id IN (SELECT id FROM below)")
 	}
 	if q.IDs != nil {
 		if len(q.IDs) == 0 {
@@ -972,11 +1117,18 @@ func (q Search) filter() (with, cond string, args []any, err error) {
 	for _, k := range q.Keywords {
 		if k = strings.ToLower(strings.TrimSpace(k)); k != "" {
 			likes = append(likes, `name_lower LIKE ? ESCAPE '\'`)
-			args = append(args, "%"+escapeLike(k)+"%")
+			args = append(args, "%"+escapeLike.Replace(k)+"%")
 		}
 	}
 	if len(likes) > 0 {
 		where = append(where, "("+strings.Join(likes, " OR ")+")")
+	}
+	// A substring or computed group key can't seek an index. Scan in row
+	// order instead of via files_created unless another filter can seek.
+	if len(likes) > 0 || aggregateBy == "category" || aggregateBy == "ext" {
+		if q.IDs == nil && len(q.Under) == 0 && q.Starred != "yes" && q.MinSize <= 0 && q.MaxSize <= 0 {
+			from += " NOT INDEXED"
+		}
 	}
 	switch q.Category {
 	case "":
@@ -1039,7 +1191,7 @@ func (q Search) filter() (with, cond string, args []any, err error) {
 	default:
 		return "", "", nil, fmt.Errorf("index: unknown starred %q", q.Starred)
 	}
-	return with, strings.Join(where, " AND "), args, nil
+	return with, from + " WHERE " + strings.Join(where, " AND "), args, nil
 }
 
 // searchOrder maps Search.Sort to its column; only these names reach SQL.
@@ -1059,7 +1211,7 @@ func (s *Store) Search(q Search) ([]Row, int, error) {
 	if !ok {
 		return nil, 0, fmt.Errorf("index: unknown sort %q", q.Sort)
 	}
-	with, cond, args, err := q.filter()
+	with, from, args, err := q.filter("")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1070,8 +1222,11 @@ func (s *Store) Search(q Search) ([]Row, int, error) {
 	defer tx.Rollback()
 
 	var total int
-	if err := tx.QueryRow(with+"SELECT COUNT(*) FROM files WHERE "+cond, args...).Scan(&total); err != nil {
+	if err := tx.QueryRow(with+"SELECT COUNT(*)"+from, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("index: search count: %w", err)
+	}
+	if total <= max(q.Offset, 0) {
+		return nil, total, nil
 	}
 	dir := "DESC"
 	if q.Asc {
@@ -1082,17 +1237,21 @@ func (s *Store) Search(q Search) ([]Row, int, error) {
 		limit = maxLimit
 	}
 	order := key + " " + dir + ", id"
-	orderArgs := args
 	if q.OrderIDs != nil {
 		encoded, err := json.Marshal(q.OrderIDs)
 		if err != nil {
 			return nil, 0, err
 		}
-		order = "CAST((SELECT key FROM json_each(?) WHERE value = files.id) AS INTEGER), id"
-		orderArgs = append(orderArgs, string(encoded))
+		// Parse the order once. First occurrence wins; unranked hits still
+		// sort first (NULL), then by id, and do not change the total.
+		from = ` FROM (SELECT *` + from + `) hits LEFT JOIN (
+  SELECT value AS file_id, MIN(key) AS position FROM json_each(?) GROUP BY value
+) played ON played.file_id = hits.id`
+		order = "played.position, id"
+		args = append(args, string(encoded))
 	}
-	rows, err := tx.Query(with+"SELECT "+selectColumns+" FROM files WHERE "+cond+
-		" ORDER BY "+order+" LIMIT ? OFFSET ?", append(orderArgs, limit, q.Offset)...)
+	rows, err := tx.Query(with+"SELECT "+selectColumns+from+
+		" ORDER BY "+order+" LIMIT ? OFFSET ?", append(args, limit, q.Offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("index: search: %w", err)
 	}
@@ -1129,34 +1288,35 @@ func (s *Store) Aggregate(q Search, by, measure string, limit int) ([]Group, int
 	default:
 		return nil, 0, fmt.Errorf("index: unknown measure %q", measure)
 	}
-	with, cond, args, err := q.filter()
+	if q.Kind == "file" {
+		q.Kind = "" // Already enforced below for every aggregate.
+	}
+	with, from, args, err := q.filter(by)
 	if err != nil {
 		return nil, 0, err
 	}
-	cond += " AND kind != ?"
-	args = append(args, KindFolder)
-	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, 0, fmt.Errorf("index: aggregate: %w", err)
-	}
-	defer tx.Rollback()
-	var total int
-	if err := tx.QueryRow(with+"SELECT COUNT(*) FROM files WHERE "+cond, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("index: aggregate count: %w", err)
+	from += " AND kind != '" + KindFolder + "'"
+	// Sum group counts before LIMIT, without evaluating the filters twice.
+	count := "SUM(COUNT(*)) OVER ()"
+	if by == "folder" && len(args) == 0 && q.Starred == "" && q.Category == "" {
+		// With no filters files_parent covers the count. Avoid buffering a
+		// window of potentially one group per file on sparse drives.
+		count = "(SELECT COUNT(*)" + from + ")"
 	}
 	if limit <= 0 || limit > maxLimit {
 		limit = maxLimit
 	}
-	rows, err := tx.Query(with+"SELECT "+key+", COALESCE(SUM(size), 0), COUNT(*) FROM files WHERE "+cond+
+	rows, err := s.db.Query(with+"SELECT "+key+", COALESCE(SUM(size), 0), COUNT(*), "+count+from+
 		" GROUP BY 1 ORDER BY "+order+", 1 LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("index: aggregate: %w", err)
 	}
 	defer rows.Close()
 	var out []Group
+	var total int
 	for rows.Next() {
 		var g Group
-		if err := rows.Scan(&g.Key, &g.Size, &g.Count); err != nil {
+		if err := rows.Scan(&g.Key, &g.Size, &g.Count, &total); err != nil {
 			return nil, 0, fmt.Errorf("index: aggregate: %w", err)
 		}
 		out = append(out, g)
@@ -1228,7 +1388,7 @@ func (s *Store) FoldersAt(segments []string) ([]Row, error) {
 func (s *Store) FoldersNamed(name string, contains bool, limit int) ([]Row, error) {
 	match, arg := "name_lower = ?", strings.ToLower(name)
 	if contains {
-		match, arg = `name_lower LIKE ? ESCAPE '\'`, "%"+escapeLike(arg)+"%"
+		match, arg = `name_lower LIKE ? ESCAPE '\'`, "%"+escapeLike.Replace(arg)+"%"
 	}
 	if limit <= 0 || limit > maxLimit {
 		limit = maxLimit

@@ -86,6 +86,15 @@ func seedUsage(t *testing.T, svc *DriveService, ready bool) {
 	}
 }
 
+func TestDockQuotaOmitsIndexBreakdown(t *testing.T) {
+	svc := quotaService(t, 1000)
+	seedUsage(t, svc, true)
+	q, err := svc.quotaTotal()
+	if err != nil || q.Breakdown != nil || q.Usage != 1000 || q.Limit != 1<<40 || q.UsageInTrash != 300 {
+		t.Fatalf("dock quota = %+v, err = %v", q, err)
+	}
+}
+
 func TestQuotaBreakdown(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

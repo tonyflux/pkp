@@ -87,6 +87,15 @@ func (s *Syncer) Sync(ctx context.Context) error {
 		return nil
 	}
 	defer s.running.Unlock()
+	// Only one walk owns the store upgrade. Even an offline account can
+	// benefit after the first attempt, without changing its sync result.
+	if s.store.browseUpgrade != "" {
+		defer func() {
+			if err := s.store.upgradeBrowse(ctx); err != nil && ctx.Err() == nil {
+				s.log.Warn("index: browse upgrade postponed", "error", err)
+			}
+		}()
+	}
 
 	rebuild, err := s.store.Meta("rebuild")
 	if err != nil {

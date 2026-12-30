@@ -196,7 +196,6 @@ func (d *DriveService) ListAllAccounts(req ListRequest, cursor string, query *AI
 			sources[i].used = 0
 		}
 		failed := -1
-		paths := make(map[string]map[string]string)
 		for len(page.Entries) < listPageSize {
 			best := -1
 			for i := range sources {
@@ -213,31 +212,32 @@ func (d *DriveService) ListAllAccounts(req ListRequest, cursor string, query *AI
 			}
 			s := &sources[best]
 			row := s.rows[s.used]
-			if paths[s.account] == nil {
-				paths[s.account] = map[string]string{}
-			}
-			path, ok := paths[s.account][row.ParentID]
-			if !ok {
-				crumbs, err := s.store.Path(row.ParentID)
-				if err != nil {
-					for i := range page.Accounts {
-						if page.Accounts[i].Account == s.account {
-							page.Accounts[i].State, page.Accounts[i].Error = "error", err.Error()
-							break
-						}
-					}
-					failed = best
-					break
-				}
-				path = folderPath(crumbs)
-				paths[s.account][row.ParentID] = path
-			}
-			entry := toEntry(rowToFile(row))
-			entry.Path = path
-			page.Entries = append(page.Entries, AggregateEntry{Account: s.account, Entry: entry})
+			page.Entries = append(page.Entries, AggregateEntry{Account: s.account, Entry: toEntry(rowToFile(row))})
 			s.used++
 		}
+		paths := make(map[string]map[string]string, len(sources))
+		for i, source := range sources {
+			if source.used == 0 {
+				continue
+			}
+			labels, err := entryPaths(source.store, source.rows[:source.used])
+			if err != nil {
+				for j := range page.Accounts {
+					if page.Accounts[j].Account == source.account {
+						page.Accounts[j].State, page.Accounts[j].Error = "error", err.Error()
+						break
+					}
+				}
+				failed = i
+				break
+			}
+			paths[source.account] = labels
+		}
 		if failed < 0 {
+			for i := range page.Entries {
+				e := &page.Entries[i]
+				e.Entry.Path = paths[e.Account][e.Entry.ParentID]
+			}
 			break
 		}
 		if cursor != "" {

@@ -89,6 +89,29 @@ func TestAggregatePagesOrderingAndOwners(t *testing.T) {
 	}
 }
 
+func TestAggregateMixedParentPathsStayWithTheirAccount(t *testing.T) {
+	svc, a, b := aggregateFixture(t)
+	defer svc.ServiceShutdown()
+	for _, account := range []*accountSession{a, b} {
+		if err := account.index().store.Upsert([]index.Row{
+			indexedFolder("root", "", account.key), indexedFolder("p", "root", "P"), indexedFolder("q", "root", "Q"),
+			indexedVideo("1", "p", "movie.mp4", 4, ""), indexedVideo("2", "q", "movie.mp4", 4, ""),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := svc.ListAllAccounts(ListRequest{}, "", nil)
+	if err != nil || len(page.Entries) != 4 {
+		t.Fatalf("page: %+v, %v", page, err)
+	}
+	for _, e := range page.Entries {
+		leaf := map[string]string{"1": "P", "2": "Q"}[e.Entry.ID]
+		if want := "全部文件 / " + e.Account + " / " + leaf; e.Entry.Path != want {
+			t.Fatalf("%s/%s: %q, want %q", e.Account, e.Entry.ID, e.Entry.Path, want)
+		}
+	}
+}
+
 func TestAggregateFiltersStatusAndCursor(t *testing.T) {
 	svc, a, b := aggregateFixture(t)
 	rows := []index.Row{{ID: "dir", Kind: drive.KindFolder, Name: "Media"}, {ID: "1", ParentID: "dir", Kind: drive.KindFile, Name: "A_Clip.mp4", FileExtension: "mp4", Category: "video", Size: 42, Starred: true, CreatedTime: "2026-03-02T00:00:00Z"}, {ID: "2", Kind: drive.KindFile, Name: "A_Clip.txt", FileExtension: "txt", Category: "document"}}

@@ -82,22 +82,21 @@ func (d *DriveService) MediaLibraryPage(account, after string, limit int) (Libra
 		ancestors []LibraryAncestor
 		path      string
 	}
-	paths := map[string]parentPath{}
+	trails, err := idx.store.ParentPaths(rows)
+	if err != nil {
+		return page, err
+	}
+	paths := make(map[string]parentPath, len(trails))
+	for id, crumbs := range trails {
+		ancestors := make([]LibraryAncestor, len(crumbs))
+		for i, crumb := range crumbs {
+			ancestors[i] = LibraryAncestor{ID: crumb.ID, Name: crumb.Name}
+		}
+		paths[id] = parentPath{ancestors: ancestors, path: folderPath(crumbs)}
+	}
 	page.Files = make([]LibraryFile, 0, len(rows))
 	for _, row := range rows {
-		parent, ok := paths[row.ParentID]
-		if !ok {
-			crumbs, err := idx.store.Path(row.ParentID)
-			if err != nil {
-				return page, err
-			}
-			ancestors := make([]LibraryAncestor, len(crumbs))
-			for i, crumb := range crumbs {
-				ancestors[i] = LibraryAncestor{ID: crumb.ID, Name: crumb.Name}
-			}
-			parent = parentPath{ancestors: ancestors, path: folderPath(crumbs)}
-			paths[row.ParentID] = parent
-		}
+		parent := paths[row.ParentID]
 		entry := toEntry(rowToFile(row))
 		entry.Path = parent.path
 		page.Files = append(page.Files, LibraryFile{Entry: entry, Ancestors: parent.ancestors})

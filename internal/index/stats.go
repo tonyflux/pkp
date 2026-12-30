@@ -10,14 +10,18 @@ import (
 // The AI assistant's 「What's Here」 and its plan trees read the index only,
 // like Cleanup: every figure is what the last walk saw.
 
-// liveBelow is a WITH clause naming every live entry below one root (its
-// one argument), each with the root's direct child it sits under: top is
-// the child itself for the first level. UNION ends a parent cycle in a
-// corrupt index, since a (id, top) pair cannot come round twice.
-const liveBelow = `below(id, top) AS (
-  SELECT id, id FROM files WHERE parent_id = ? AND trashed = 0
+// Recurse only on parents, not every leaf. CROSS JOIN keeps each lookup
+// scoped to that parent, even for a small subtree on a large drive. UNION
+// stops cycles; a return to the root must not count top itself twice.
+const liveBelow = `parents(id, top) AS (
+  SELECT ?, NULL
   UNION
-  SELECT f.id, b.top FROM files f JOIN below b ON f.parent_id = b.id WHERE f.trashed = 0)`
+  SELECT f.id, COALESCE(p.top, f.id) FROM parents p JOIN files f ON f.parent_id = p.id
+  WHERE f.trashed = 0 AND EXISTS (SELECT 1 FROM files c WHERE c.parent_id = f.id)),
+below AS (
+  SELECT COALESCE(p.top, f.id) AS top, f.kind, f.category, f.size
+  FROM parents p CROSS JOIN files f ON f.parent_id = p.id
+  WHERE f.trashed = 0 AND f.id IS NOT p.top)`
 
 // CategoryCount is the files of one category within a summary.
 type CategoryCount struct {
@@ -39,7 +43,7 @@ type Summary struct {
 // depth, in one statement: folders, files, their bytes and each category.
 func (s *Store) Summarize(root string) (Summary, error) {
 	rows, err := s.db.Query(`WITH RECURSIVE `+liveBelow+`
-SELECT kind = ?, category, count(*), COALESCE(SUM(size), 0) FROM files JOIN below USING (id) GROUP BY 1, 2`, root, KindFolder)
+SELECT kind = ?, category, count(*), COALESCE(SUM(size), 0) FROM below GROUP BY 1, 2`, root, KindFolder)
 	if err != nil {
 		return Summary{}, fmt.Errorf("index: summarize %s: %w", root, err)
 	}
@@ -84,8 +88,8 @@ func (s *Store) Largest(root string, limit int) ([]Sized, error) {
 	}
 	rows, err := s.db.Query(`WITH RECURSIVE `+liveBelow+`,
 weights(top, total) AS (
-  SELECT b.top, COALESCE(SUM(CASE WHEN f.kind = ? THEN 0 ELSE f.size END), 0)
-  FROM below b JOIN files f ON f.id = b.id GROUP BY b.top)
+  SELECT top, COALESCE(SUM(CASE WHEN kind = ? THEN 0 ELSE size END), 0)
+  FROM below GROUP BY 1)
 SELECT `+selectColumns+`, w.total FROM files JOIN weights w ON files.id = w.top
 ORDER BY w.total DESC, name_lower, id LIMIT ?`, root, KindFolder, limit)
 	if err != nil {

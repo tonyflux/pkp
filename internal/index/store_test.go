@@ -631,6 +631,56 @@ func TestSearchSortsLimitsAndRefusesUnknownValues(t *testing.T) {
 	}
 }
 
+func TestSearchPlayedOrderAndPages(t *testing.T) {
+	s := searchRows(t)
+	q := Search{
+		IDs:      []string{"v1", "v2", "n1", "v3", "v1", "t1", "missing"},
+		OrderIDs: []string{"t1", "missing", "v3", "v1", "v3", "z1"},
+		Limit:    2,
+	}
+	for _, tc := range []struct {
+		offset int
+		want   []string
+	}{
+		{-1, []string{"n1", "v2"}}, // Unranked hits first, by id.
+		{1, []string{"v2", "v3"}},
+		{2, []string{"v3", "v1"}}, // First occurrence of v3 wins.
+		{4, nil},
+	} {
+		q.Offset = tc.offset
+		got, total, err := s.Search(q)
+		if err != nil || total != 4 || !slices.Equal(ids(got), tc.want) {
+			t.Errorf("offset %d: got %v total=%d err=%v", q.Offset, ids(got), total, err)
+		}
+	}
+	q.Offset, q.OrderIDs = 0, []string{}
+	got, total, err := s.Search(q)
+	if err != nil || total != 4 || !sameIDs(ids(got), "n1", "v1") {
+		t.Errorf("empty order: got %v total=%d err=%v", ids(got), total, err)
+	}
+}
+
+func TestSearchAndAggregateFilteredTotals(t *testing.T) {
+	s := searchRows(t)
+	upsert(t, s, file("k1", "dA", `Été_100%\电影`, 3), file("k2", "dB", `ÉTÉ_100%\电影`, 4),
+		file("k3", "dB", `étéx100%\电影`, 5))
+	q := Search{Keywords: []string{` été_100%\电 `}, Limit: 1, Offset: 1, Sort: "size"}
+	got, total, err := s.Search(q)
+	if err != nil || total != 2 || !sameIDs(ids(got), "k1") {
+		t.Fatalf("page: %v total=%d err=%v", ids(got), total, err)
+	}
+	q.Under = []string{"dA", "dA", "dB"}
+	groups, total, err := s.Aggregate(q, "folder", "size", 1)
+	if err != nil || total != 2 || !slices.Equal(groups, []Group{{"dB", 4, 1}}) {
+		t.Fatalf("filtered groups: %v total=%d err=%v", groups, total, err)
+	}
+	q.IDs = []string{}
+	groups, total, err = s.Aggregate(q, "ext", "count", 1)
+	if err != nil || total != 0 || groups != nil {
+		t.Fatalf("no matches: %v total=%d err=%v", groups, total, err)
+	}
+}
+
 func TestAggregateGroupsFiles(t *testing.T) {
 	s := searchRows(t)
 	groups, total, err := s.Aggregate(Search{}, "folder", "size", 10)

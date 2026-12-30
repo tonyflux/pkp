@@ -754,25 +754,31 @@ func listIndexed(store *index.Store, req ListRequest) (ListPage, error) {
 		return ListPage{}, err
 	}
 	page := ListPage{Entries: make([]Entry, 0, len(rows)), Total: total, Offset: req.Offset}
-	// Rows of one folder share a path: walk each folder's ancestors once.
-	paths := map[string]string{}
+	var paths map[string]string
+	if q.Scope == index.ScopeSearch || q.Scope == index.ScopeFiles {
+		paths, err = entryPaths(store, rows)
+		if err != nil {
+			return ListPage{}, err
+		}
+	}
 	for _, row := range rows {
 		entry := toEntry(rowToFile(row))
-		if req.View == "search" || req.View == "files" || req.View == "recent" {
-			path, ok := paths[row.ParentID]
-			if !ok {
-				crumbs, err := store.Path(row.ParentID)
-				if err != nil {
-					return ListPage{}, err
-				}
-				path = folderPath(crumbs)
-				paths[row.ParentID] = path
-			}
-			entry.Path = path
-		}
+		entry.Path = paths[row.ParentID]
 		page.Entries = append(page.Entries, entry)
 	}
 	return page, nil
+}
+
+func entryPaths(store *index.Store, rows []index.Row) (map[string]string, error) {
+	trails, err := store.ParentPaths(rows)
+	if err != nil {
+		return nil, err
+	}
+	paths := make(map[string]string, len(trails))
+	for id, crumbs := range trails {
+		paths[id] = folderPath(crumbs)
+	}
+	return paths, nil
 }
 
 // folderPath renders ancestors as the breadcrumb the search list shows. A
@@ -1204,8 +1210,10 @@ func (d *DriveService) notePlay(s *accountSession, file drive.File, start float6
 		return
 	}
 	thumbnail := file.ThumbnailLink
-	if row, found, ok := d.indexedFile(s, file.ID); thumbnail == "" && ok && found {
-		thumbnail = row.ThumbnailLink
+	if thumbnail == "" {
+		if row, found, ok := d.indexedFile(s, file.ID); ok && found {
+			thumbnail = row.ThumbnailLink
+		}
 	}
 	duration := mediaDuration(file)
 	if duration == 0 {
@@ -1403,6 +1411,16 @@ func decodeUTF16(raw []byte, order binary.ByteOrder) string {
 // Quota reads the account's storage usage, split by kind of file when the
 // local index agrees with the server.
 func (d *DriveService) Quota() (QuotaInfo, error) {
+	return d.quota(true)
+}
+
+// The desktop ring only shows totals. Its periodic refresh must not group
+// the entire file index or hold up a directory read on the same connection.
+func (d *DriveService) quotaTotal() (QuotaInfo, error) {
+	return d.quota(false)
+}
+
+func (d *DriveService) quota(breakdown bool) (QuotaInfo, error) {
 	s, err := d.active()
 	if err != nil {
 		return QuotaInfo{}, err
@@ -1413,14 +1431,16 @@ func (d *DriveService) Quota() (QuotaInfo, error) {
 	if err != nil {
 		return QuotaInfo{}, err
 	}
-	usage := int64(about.Quota.Usage)
-	return QuotaInfo{
+	q := QuotaInfo{
 		Limit:        int64(about.Quota.Limit),
-		Usage:        usage,
+		Usage:        int64(about.Quota.Usage),
 		UsageInTrash: int64(about.Quota.UsageInTrash),
 		IsUnlimited:  about.Quota.IsUnlimited,
-		Breakdown:    d.usageBreakdown(s, usage),
-	}, nil
+	}
+	if breakdown {
+		q.Breakdown = d.usageBreakdown(s, q.Usage)
+	}
+	return q, nil
 }
 
 // TaskPage is one page of the cloud task list.

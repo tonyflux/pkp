@@ -385,8 +385,7 @@ func (d *DriveService) mergePlaysOf(s *accountSession, events []drive.Event) ([]
 			return !playedAt(ev.UpdatedTime).After(cleared)
 		})
 	}
-	lookup := func(fileID string) (index.Row, bool, bool) { return d.indexedFile(s, fileID) }
-	return mergePlays(events, local, lookup), events
+	return d.mergePlays(s, events, local), events
 }
 
 // playEvents reads up to pages of the cloud play log, newest first. A failure
@@ -444,8 +443,8 @@ func (d *DriveService) indexedFile(s *accountSession, fileID string) (row index.
 // of each winning, newest first. A cloud event whose file is gone or trashed
 // is dropped, and marks a local record of the same file unavailable; a
 // local-only record is checked against the index.
-func mergePlays(events []drive.Event, local []playRecord, lookup func(string) (index.Row, bool, bool)) []RecentPlay {
-	byID := map[string]*RecentPlay{}
+func (d *DriveService) mergePlays(s *accountSession, events []drive.Event, local []playRecord) []RecentPlay {
+	byID := make(map[string]*RecentPlay, len(events)+len(local))
 	gone := map[string]bool{}
 	for _, ev := range events {
 		if ev.FileID == "" || byID[ev.FileID] != nil || gone[ev.FileID] {
@@ -464,6 +463,7 @@ func mergePlays(events []drive.Event, local []playRecord, lookup func(string) (i
 			PlayedAt: utcTime(ev.UpdatedTime), Available: true,
 		}
 	}
+	var check []string
 	for _, rec := range local {
 		if p := byID[rec.FileID]; p != nil {
 			p.Local = true
@@ -481,16 +481,12 @@ func mergePlays(events []drive.Event, local []playRecord, lookup func(string) (i
 			PlayedAt: utcTime(rec.PlayedAt), Available: !gone[rec.FileID], Local: true,
 		}
 		if p.Available {
-			if row, found, ok := lookup(rec.FileID); ok {
-				p.Available = found && !row.Trashed
-				if p.Available {
-					// The index has the current name and a fresh thumbnail.
-					p.Name = cmp.Or(row.Name, p.Name)
-					p.Thumbnail = cmp.Or(row.ThumbnailLink, p.Thumbnail)
-				}
-			}
+			check = append(check, rec.FileID)
 		}
 		byID[rec.FileID] = p
+	}
+	if len(check) != 0 {
+		d.refreshLocalPlays(s, check, byID)
 	}
 
 	out := make([]RecentPlay, 0, len(byID))
@@ -504,6 +500,33 @@ func mergePlays(events []drive.Event, local []playRecord, lookup func(string) (i
 		return cmp.Compare(a.FileID, b.FileID)
 	})
 	return out
+}
+
+// Verify local-only plays in one batch. A failed or incomplete index isn't
+// evidence of deletion, and must not override cloud events.
+func (d *DriveService) refreshLocalPlays(s *accountSession, ids []string, plays map[string]*RecentPlay) {
+	idx := s.index()
+	if idx == nil || !idx.syncer.Ready() {
+		return
+	}
+	rows, err := idx.store.Rows(ids)
+	if err != nil {
+		d.log.Warn("drive: play history lookup failed", "error", err)
+		return
+	}
+	for _, id := range ids {
+		plays[id].Available = false
+	}
+	for i := range rows {
+		row := &rows[i]
+		if row.Trashed {
+			continue
+		}
+		p := plays[row.ID]
+		p.Available = true
+		p.Name = cmp.Or(row.Name, p.Name)
+		p.Thumbnail = cmp.Or(row.ThumbnailLink, p.Thumbnail)
+	}
 }
 
 // finished says a video was watched to the end, credits included.

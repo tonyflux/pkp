@@ -51,6 +51,27 @@ func TestSummarizeAndLargest(t *testing.T) {
 	}
 }
 
+func TestStatisticsTraverseOnlyLiveParentsAndStopCycles(t *testing.T) {
+	s := openTemp(t)
+	gone := folder("gone", "root", "trashed")
+	gone.Trashed = true
+	upsert(t, s, gone, file("hidden", "gone", "hidden", 100), file("f1", "root", "direct", 2),
+		file("f2", "f1", "unexpected child", 3), folder("empty", "root", "empty"))
+	sum, err := s.Summarize("root")
+	if err != nil || sum.Files != 2 || sum.Folders != 1 || sum.Size != 5 {
+		t.Fatalf("summary=%+v err=%v", sum, err)
+	}
+	largest, err := s.Largest("root", 3)
+	if err != nil || len(largest) != 2 || largest[0].ID != "f1" || largest[0].Total != 5 || largest[1].Total != 0 {
+		t.Fatalf("largest=%+v err=%v", largest, err)
+	}
+	upsert(t, s, folder("a", "b", "a"), folder("b", "a", "b"), file("f3", "b", "child", 7))
+	sum, err = s.Summarize("a")
+	if err != nil || sum.Folders != 2 || sum.Files != 1 || sum.Size != 7 {
+		t.Fatalf("cycle summary=%+v err=%v", sum, err)
+	}
+}
+
 func TestWithinAndChildren(t *testing.T) {
 	s := statsRows(t)
 	got, err := s.Within("d", []string{"f1", "f3", "f4", "f5", "d", "nope"})

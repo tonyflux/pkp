@@ -15,9 +15,17 @@ func (s *Store) MediaLibraryPage(after string, limit int) ([]Row, int, error) {
 		return nil, 0, err
 	}
 	defer tx.Rollback()
-	var total int
-	if err := tx.QueryRow("SELECT COUNT(*) FROM files WHERE " + libraryWhere).Scan(&total); err != nil {
+	// An enumeration may read hundreds of pages from the same snapshot.
+	version, err := versionOf(tx)
+	if err != nil {
 		return nil, 0, err
+	}
+	total := s.libraryCount.total
+	if !s.libraryCount.valid || s.libraryCount.version != version {
+		if err := tx.QueryRow("SELECT COUNT(*) FROM files WHERE " + libraryWhere).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+		s.libraryCount.version, s.libraryCount.total, s.libraryCount.valid = version, total, true
 	}
 	rows, err := tx.Query("SELECT "+selectColumns+" FROM files WHERE "+libraryWhere+" AND id > ? ORDER BY id LIMIT ?", after, limit)
 	if err != nil {

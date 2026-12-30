@@ -259,14 +259,14 @@ func (d *DriveService) SearchIndex(account string, q AIQuery) (AISearchResult, e
 		rows = rows[:min(len(rows), q.Limit)]
 	}
 
-	for _, row := range rows {
-		crumbs, err := store.Path(row.ParentID)
-		if err != nil {
-			return AISearchResult{}, err
-		}
-		hit := AISearchHit{Entry: toEntry(rowToFile(row))}
-		hit.Path = folderPath(crumbs)
-		out.Hits = append(out.Hits, hit)
+	paths, err := entryPaths(store, rows)
+	if err != nil {
+		return AISearchResult{}, err
+	}
+	out.Hits = make([]AISearchHit, len(rows))
+	for i, row := range rows {
+		out.Hits[i].Entry = toEntry(rowToFile(row))
+		out.Hits[i].Path = paths[row.ParentID]
 	}
 	if plays == nil && slices.ContainsFunc(out.Hits, func(h AISearchHit) bool { return h.Playable }) {
 		// Only for showing where each video was left: a search that
