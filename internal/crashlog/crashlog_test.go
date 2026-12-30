@@ -41,6 +41,18 @@ func TestMain(m *testing.M) {
 		case "panic":
 			go func() { panic("crashlog test panic") }()
 			select {}
+		case "recovered":
+			r.StartupFailure("main #2 +100ms\nimport TypeError 1:1810")
+			r.Window("main", "loading", false)
+			r.StartupFailure("manual retry failed")
+			r.Window("main", "ready", false)
+			r.Record("Wails fatal error", errors.New("separate failure"))
+			r.Close()
+			_, _ = os.Stdout.WriteString(StartupReportSuffix())
+		case "fatal-first":
+			r.Record("Wails fatal error", errors.New("terminal failure"))
+			r.StartupFailure("late startup callback")
+			r.Close()
 		case "fatal":
 			r.Record("startup", errors.New("crashlog test fatal"))
 			os.Exit(1)
@@ -50,6 +62,50 @@ func TestMain(m *testing.M) {
 		return
 	}
 	os.Exit(m.Run())
+}
+
+func TestStartupRecoveryKeepsLaterFatalReportSeparate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("do not write to the real Windows desktop")
+	}
+	home := t.TempDir()
+	desktop := filepath.Join(home, "Desktop")
+	if err := os.Mkdir(desktop, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "HOME="+home, "PKP_CRASH_TEST_MODE=recovered")
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := string(output)
+	if suffix == "" || suffix == StartupReportSuffix() {
+		t.Fatalf("startup report marker not unique to the child: %q", suffix)
+	}
+	paths, err := filepath.Glob(filepath.Join(desktop, "PKP-Crash-*.log"))
+	if err != nil || len(paths) != 2 {
+		t.Fatalf("expected separate startup and fatal logs: %v %v", paths, err)
+	}
+	var startup, fatal bool
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		if !strings.Contains(text, "Window: main loading") || strings.Contains(text, "private-") || strings.Contains(text, "manual retry failed") || strings.Contains(text, suffix) {
+			t.Fatalf("lost safe window context: %s", text)
+		}
+		if strings.Contains(text, "startup: main window not ready\nmain #2 +100ms\nimport TypeError 1:1810") {
+			startup = strings.HasSuffix(path, suffix) && !strings.Contains(text, "separate failure")
+		} else {
+			fatal = !strings.HasSuffix(path, suffix) && strings.Contains(text, "Wails fatal error: separate failure") && !strings.Contains(text, "import TypeError")
+		}
+	}
+	if !startup || !fatal {
+		t.Fatalf("reports mixed: startup=%t fatal=%t", startup, fatal)
+	}
 }
 
 func TestCrashReports(t *testing.T) {
@@ -65,6 +121,7 @@ func TestCrashReports(t *testing.T) {
 	}{
 		{name: "goroutine panic", mode: "panic", desktop: true, want: "panic: crashlog test panic", wantFail: true},
 		{name: "fatal exit", mode: "fatal", desktop: true, want: "startup: crashlog test fatal", wantFail: true},
+		{name: "fatal before recovery", mode: "fatal-first", desktop: true, want: "Wails fatal error: terminal failure"},
 		{name: "normal exit", mode: "normal", desktop: true},
 		{name: "missing desktop", mode: "fatal", want: "startup: crashlog test fatal", wantFail: true},
 	} {
@@ -124,6 +181,9 @@ func TestCrashReports(t *testing.T) {
 				!strings.Contains(text, "Window: main loading ready=false quitting=false\nWindow: main loaded ready=false quitting=false\nWindow: main focus ready=false quitting=false\nWindow: main ready ready=true quitting=false\n") ||
 				!strings.Contains(text, "Window: viewer ready ready=true quitting=false\nWindow: edgedock hide ready=true quitting=false\nWindow: player closing ready=true quitting=true\n") {
 				t.Fatalf("unexpected window history: %s", text)
+			}
+			if strings.Contains(text, "late startup callback") {
+				t.Fatalf("startup frame appended to fatal report: %s", text)
 			}
 			if tc.mode == "panic" && !strings.Contains(text, "goroutine ") {
 				t.Errorf("panic report missing stack trace: %s", text)

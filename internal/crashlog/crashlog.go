@@ -19,13 +19,17 @@ import (
 
 const monitorArg = "--pkp-crash-monitor"
 const monitorEnv = "PKP_INTERNAL_CRASH_MONITOR"
+const startupMarkerEnv = "PKP_INTERNAL_CRASH_STARTUP"
+
+var startupOnce sync.Once
 
 // Recorder forwards fatal errors to a separate process, which survives a crash.
 type Recorder struct {
-	pipe  *os.File
-	done  chan error
-	mu    sync.Mutex
-	ready map[string]bool
+	pipe     *os.File
+	done     chan error
+	mu       sync.Mutex
+	ready    map[string]bool
+	terminal bool
 }
 
 // RunMonitor handles the private helper invocation before the app is started.
@@ -57,7 +61,8 @@ func Start(version string) (*Recorder, error) {
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}
 	}
-	cmd.Env = append(cmd.Env, monitorEnv+"=1", "PKP_INTERNAL_CRASH_VERSION="+version, "PKP_INTERNAL_CRASH_PID="+strconv.Itoa(os.Getpid()))
+	cmd.Env = append(cmd.Env, monitorEnv+"=1", "PKP_INTERNAL_CRASH_VERSION="+version,
+		"PKP_INTERNAL_CRASH_PID="+strconv.Itoa(os.Getpid()), startupMarkerEnv+"="+startupMarker)
 	cmd.Stdin = read
 	if runtime.GOOS != "windows" {
 		cmd.Stderr = os.Stderr
@@ -78,7 +83,25 @@ func Start(version string) (*Recorder, error) {
 	return &Recorder{pipe: write, done: done}, nil
 }
 
-const windowPrefix = "Window: "
+const (
+	windowPrefix  = "Window: "
+	startupPrefix = "Startup:" // same width: the monitor peeks before reading any fatal output
+)
+
+// StartupFailure records the first failed attempt in this process. Keep the
+// monitor listening for a later fatal error, which needs its own report.
+func (r *Recorder) StartupFailure(diagnostic string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.terminal {
+		startupOnce.Do(func() {
+			_, _ = fmt.Fprintln(r.pipe, startupPrefix+strconv.Quote(diagnostic))
+		})
+	}
+}
 
 // Window sends only fixed labels to the helper. It keeps the last few events in
 // memory so even a runtime panic that bypasses Record gets window context.
@@ -119,9 +142,14 @@ func (r *Recorder) Window(name, event string, quitting bool) {
 
 // Record adds an error that is about to terminate the process without panicking.
 func (r *Recorder) Record(stage string, err error) {
-	if r != nil {
-		_, _ = fmt.Fprintf(r.pipe, "%s: %v\n", stage, err)
+	if r == nil {
+		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// The monitor copies everything after this point verbatim into the fatal log.
+	r.terminal = true
+	_, _ = fmt.Fprintf(r.pipe, "%s: %v\n", stage, err)
 }
 
 // Close detaches the runtime output and waits for the helper to finish.
@@ -143,24 +171,33 @@ func monitor(input io.Reader, version, pid string) {
 		if len(prefix) == 0 {
 			return // EOF with only window events is a normal exit.
 		}
-		if !bytes.Equal(prefix, []byte(windowPrefix)) {
-			break
+		startup := bytes.Equal(prefix, []byte(startupPrefix))
+		if !startup && !bytes.Equal(prefix, []byte(windowPrefix)) {
+			writeReport(in, version, pid, "", &recent, next)
+			return
 		}
 		line, err := in.ReadString('\n')
 		if err != nil {
 			return
 		}
+		if startup {
+			if diagnostic, err := strconv.Unquote(strings.TrimSuffix(line[len(startupPrefix):], "\n")); err == nil {
+				writeReport(strings.NewReader("startup: main window not ready\n"+diagnostic+"\n"), version, pid, os.Getenv(startupMarkerEnv), &recent, next)
+			}
+			continue
+		}
 		recent[next] = line
 		next = (next + 1) % len(recent)
 	}
+}
 
-	file, err := createReport(time.Now())
+func writeReport(in io.Reader, version, pid, marker string, recent *[12]string, next int) {
+	file, err := createReport(time.Now(), marker)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "crash report: %v\n", err)
 		_, _ = io.Copy(io.Discard, in)
 		return
 	}
-	defer file.Close()
 	if version == "" {
 		version = "unknown"
 	}
@@ -173,14 +210,30 @@ func monitor(input io.Reader, version, pid string) {
 	if err == nil {
 		_, err = io.Copy(file, in)
 	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if marker != "" {
+		if err == nil {
+			err = os.Rename(file.Name(), strings.TrimSuffix(file.Name(), ".tmp"))
+		}
+		if err != nil {
+			_ = os.Remove(file.Name())
+		}
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "crash report: %v\n", err)
 		_, _ = io.Copy(io.Discard, in)
 	}
 }
 
-func createReport(now time.Time) (*os.File, error) {
-	name := "PKP-Crash-" + now.Format("20060102-150405") + "-*.log"
+func createReport(now time.Time, marker string) (*os.File, error) {
+	name := "PKP-Crash-" + now.Format("20060102-150405") + "-*" + marker + ".log"
+	// A restarted app may already be scanning. Publish bounded startup reports
+	// only when complete; keep fatal output streaming to disk as it arrives.
+	if marker != "" {
+		name += ".tmp"
+	}
 	desktop, desktopErr := desktopDir()
 	if desktopErr == nil && desktop != "" {
 		if file, err := os.CreateTemp(desktop, name); err == nil {
