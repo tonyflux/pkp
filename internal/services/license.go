@@ -137,7 +137,7 @@ func (op *cloudOp) live(ctx context.Context) error {
 	if present != op.s || client != op.client || tokens == nil || user == "" || user != op.user || generation != op.generation {
 		return errLicenseIdentity
 	}
-	token, err := tokens.Current()
+	token, err := tokens.CurrentContext(ctx)
 	if err != nil {
 		return err
 	}

@@ -247,6 +247,32 @@ func TestSignInMintsCaptchaFirst(t *testing.T) {
 	}
 }
 
+func TestCachedTokenOnlyNeverRenewsRejectedSession(t *testing.T) {
+	srv := newAuthServer(t)
+	srv.refreshIsDead = true
+	m := newManager(t, srv, func() (string, error) {
+		t.Fatal("shutdown requested a stored password")
+		return "", nil
+	})
+	if err := m.Seed(Token{Username: "user@example.com", AccessToken: "live", RefreshToken: "old", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithCachedTokenOnly(t.Context())
+	tok, err := m.Token(ctx)
+	if err != nil || tok.AccessToken != "live" {
+		t.Fatal("cached bearer unavailable", err)
+	}
+	if err := m.Invalidate(ctx, tok.AccessToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Token(ctx); !errors.Is(err, ErrNoCredentials) {
+		t.Fatal("rejected bearer reused", err)
+	}
+	if _, logins, refreshes := srv.counts(); logins != 0 || refreshes != 0 {
+		t.Fatalf("shutdown triggered %d logins and %d refreshes", logins, refreshes)
+	}
+}
+
 // A dead refresh token must fall through to the password rung rather than
 // surface as a failure the user cannot act on.
 func TestDeadRefreshTokenFallsBackToPassword(t *testing.T) {
@@ -422,7 +448,7 @@ func TestConcurrentCallersRefreshOnce(t *testing.T) {
 }
 
 func TestCanceledTokenStateWaiterDoesNotCancelRefreshOwner(t *testing.T) {
-	for _, method := range []string{"Token", "SignIn", "Invalidate", "CaptchaRefresh"} {
+	for _, method := range []string{"Token", "CurrentContext", "SignIn", "Invalidate", "CaptchaRefresh"} {
 		t.Run(method, func(t *testing.T) {
 			entered := make(chan struct{})
 			release := make(chan struct{})
@@ -485,6 +511,8 @@ func TestCanceledTokenStateWaiterDoesNotCancelRefreshOwner(t *testing.T) {
 				switch method {
 				case "Token":
 					_, err = m.Token(ctx)
+				case "CurrentContext":
+					_, err = m.CurrentContext(ctx)
 				case "SignIn":
 					_, err = m.SignIn(ctx, "other@example.com", "synthetic-password")
 				case "Invalidate":
