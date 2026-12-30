@@ -250,7 +250,7 @@ func (d *DriveService) SearchIndex(account string, q AIQuery) (AISearchResult, e
 	out.Total = total
 	if q.Sort == "played" {
 		slices.SortFunc(rows, func(a, b index.Row) int {
-			c := playedAt(plays[b.ID].PlayedAt).Compare(playedAt(plays[a.ID].PlayedAt))
+			c := plays[b.ID].orderTime().Compare(plays[a.ID].orderTime())
 			if q.Asc {
 				c = -c
 			}

@@ -1223,6 +1223,8 @@ func (d *DriveService) play(account, fileID string, start float64, speed *float6
 		if log != nil && s.playLog() == log {
 			if err := log.activate(track.record, track.fallback); err != nil {
 				d.log.Warn("drive: could not save the play record", "error", err)
+			} else if !track.fallback && log.isActive(track.record) {
+				d.emitPersonalPlays(s.key)
 			}
 		}
 	})

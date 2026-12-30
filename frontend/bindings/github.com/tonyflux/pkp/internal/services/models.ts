@@ -2900,6 +2900,18 @@ export interface RecentPlay {
     "playedAt": string;
 
     /**
+     * Revision orders PKP progress, not official events. Expose it as an
+     * RFC 3339 stamp so the webview can compare it without rounding nanos.
+     */
+    "revision"?: string;
+
+    /**
+     * SeenClear is the clear a slow-clock device replayed after, if its
+     * real playback time alone would still be covered by that clear.
+     */
+    "seenClear"?: string;
+
+    /**
      * Available is false when the file is known to be gone or in the
      * recycle bin; the UI then offers only Remove.
      */

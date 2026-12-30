@@ -327,7 +327,7 @@ func (d *DriveService) aggregateSearch(s *accountSession, store *index.Store, q 
 		}
 		sort.Slice(search.OrderIDs, func(i, j int) bool {
 			a, b := search.OrderIDs[i], search.OrderIDs[j]
-			cmp := playedAt(plays[a].PlayedAt).Compare(playedAt(plays[b].PlayedAt))
+			cmp := plays[a].orderTime().Compare(plays[b].orderTime())
 			if cmp != 0 {
 				if q.Asc {
 					return cmp < 0
@@ -352,7 +352,7 @@ func aggregateLess(a index.Row, accountA string, playsA map[string]RecentPlay, b
 	case "created":
 		cmp = strings.Compare(a.CreatedTime, b.CreatedTime)
 	case "played":
-		cmp = playedAt(playsA[a.ID].PlayedAt).Compare(playedAt(playsB[b.ID].PlayedAt))
+		cmp = playsA[a.ID].orderTime().Compare(playsB[b.ID].orderTime())
 	case "size":
 		if a.Size < b.Size {
 			cmp = -1

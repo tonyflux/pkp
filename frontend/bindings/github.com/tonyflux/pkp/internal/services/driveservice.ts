@@ -397,8 +397,8 @@ export function CheckLicense(account: string): $CancellablePromise<$models.Licen
 
 /**
  * ClearPlays forgets PKP's play record of the account on screen and hides
- * cloud play events at or before now on this computer. Files are not deleted,
- * and the cloud log other clients read is left as it is.
+ * older cloud play events here and on opted-in PKP devices. Files and the
+ * cloud log other clients read are left as they are.
  */
 export function ClearPlays(): $CancellablePromise<void> {
     return $Call.ByID(3830479197);
@@ -692,9 +692,15 @@ export function LocalPlayHistory(account: string): $CancellablePromise<$models.R
 }
 
 /**
- * LocalSettings reads this computer's settings. A missing file, or one that
- * cannot be read, reads as the defaults; a setting the file does not name
- * keeps its default.
+ * LocalPlaybackPosition resolves a resume point without contacting the cloud.
+ */
+export function LocalPlaybackPosition(account: string, fileID: string): $CancellablePromise<$models.RecentPlay | null> {
+    return $Call.ByID(1291174558, account, fileID);
+}
+
+/**
+ * LocalSettings reads this computer's settings. Only missing settings get
+ * installation defaults. Unreadable settings keep private data locked.
  */
 export function LocalSettings(): $CancellablePromise<$models.LocalSettings> {
     return $Call.ByID(3178658213);

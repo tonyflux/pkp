@@ -822,6 +822,8 @@ func (p *PlayerService) seekTo(mode string, amount float64) error {
 	} else if p.track.record != nil {
 		// Stop or replacement can precede the next sample, even on a normal resume.
 		p.track.position, p.track.valid = target, true
+		p.track.sampledAt, p.track.lastMotion = now, now
+		p.track.paused = false
 		if p.state.Duration > 0 {
 			p.track.duration = p.state.Duration
 		}

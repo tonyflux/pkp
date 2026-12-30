@@ -22,6 +22,7 @@ func (l *playLog) opened(rec playRecord) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.active = &rec
+	l.lastSample, l.remoteAt = time.Time{}, time.Time{}
 	return l.putLocked(rec, l.indexLocked(rec.FileID))
 }
 
@@ -330,14 +331,14 @@ func TestRecentPlaysMergesCloudAndLocal(t *testing.T) {
 	want := []RecentPlay{
 		// Local was played after the cloud event: its position wins, the
 		// cloud keeps the runtime it knows, the name and the thumbnail.
-		{FileID: "both", Name: "both-now.mkv", Thumbnail: "https://thumb/both", Position: 900, Duration: 7200, PlayedAt: "2026-10-12T13:00:00Z", Available: true, Local: true},
+		{FileID: "both", Name: "both-now.mkv", Thumbnail: "https://thumb/both", Position: 900, Duration: 7200, PlayedAt: "2026-10-12T13:00:00Z", Revision: "2026-10-12T13:00:00Z", Available: true, Local: true},
 		{FileID: "cloud", Name: "cloud-now.mkv", Thumbnail: "https://thumb/cloud", Position: 100, Duration: 3600, PlayedAt: "2026-10-12T11:00:00Z", Available: true},
-		{FileID: "indexed", Name: "renamed.mkv", Thumbnail: "https://thumb/fresh", Position: 300, Duration: 1000, PlayedAt: "2026-10-12T10:00:00Z", Available: true, Local: true},
-		{FileID: "trashed", Name: "t.mkv", Position: 300, Duration: 1000, PlayedAt: "2026-10-12T09:00:00Z", Local: true},
-		{FileID: "absent", Name: "a.mkv", Position: 300, Duration: 1000, PlayedAt: "2026-10-12T08:00:00Z", Local: true},
+		{FileID: "indexed", Name: "renamed.mkv", Thumbnail: "https://thumb/fresh", Position: 300, Duration: 1000, PlayedAt: "2026-10-12T10:00:00Z", Revision: "2026-10-12T10:00:00Z", Available: true, Local: true},
+		{FileID: "trashed", Name: "t.mkv", Position: 300, Duration: 1000, PlayedAt: "2026-10-12T09:00:00Z", Revision: "2026-10-12T09:00:00Z", Local: true},
+		{FileID: "absent", Name: "a.mkv", Position: 300, Duration: 1000, PlayedAt: "2026-10-12T08:00:00Z", Revision: "2026-10-12T08:00:00Z", Local: true},
 		{FileID: "opened", Name: "opened-now.mkv", Thumbnail: "https://thumb/opened", Position: 2, PlayedAt: "2026-10-12T07:00:00Z", Available: true},
 		// The cloud says it is in the bin: kept for remove, not offered to play.
-		{FileID: "binned", Name: "binned.mkv", Position: 60, Duration: 3600, PlayedAt: "2026-10-12T06:30:00Z", Local: true},
+		{FileID: "binned", Name: "binned.mkv", Position: 60, Duration: 3600, PlayedAt: "2026-10-12T06:30:00Z", Revision: "2026-10-12T06:30:00Z", Local: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d entries:\n%+v\nwant %d", len(got), got, len(want))
@@ -548,6 +549,12 @@ func TestLocalPlayHistoryNeverFetchesCloud(t *testing.T) {
 	}
 	if plays, err := svc.LocalPlayHistory(other.key); err != nil || len(plays) != 0 {
 		t.Fatalf("other account history = %+v, %v", plays, err)
+	}
+	if got, err := svc.LocalPlaybackPosition(owner.key, "gone"); err != nil || got == nil || got.Available {
+		t.Fatalf("indexed removal ignored by local resume: %+v %v", got, err)
+	}
+	if got, err := svc.LocalPlaybackPosition(other.key, "one"); err != nil || got != nil {
+		t.Fatalf("local resume crossed accounts: %+v %v", got, err)
 	}
 	for _, account := range []string{"", "missing"} {
 		if _, err := svc.LocalPlayHistory(account); err == nil {
