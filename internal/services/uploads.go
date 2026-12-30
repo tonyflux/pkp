@@ -62,15 +62,22 @@ func (d *DriveService) UploadSnapshot() UploadSnapshot {
 // account whose session ended still lists what it was uploading.
 //
 //wails:ignore
-func (d *DriveService) Uploads() []UploadTask {
-	out := []UploadTask{}
-	for _, s := range d.sessions() {
-		q := s.queue()
-		if q == nil {
-			continue
+func (d *DriveService) Uploads() []UploadTask { return d.uploads(true) }
+
+func (d *DriveService) uploads(includeDone bool) []UploadTask {
+	sessions := d.sessions()
+	lists := make([][]upload.Task, len(sessions))
+	n := 0
+	for i, s := range sessions {
+		if q := s.queue(); q != nil {
+			lists[i] = q.ListTasks(includeDone)
+			n += len(lists[i])
 		}
-		for _, t := range q.List() {
-			out = append(out, toUploadTask(s.key, t))
+	}
+	out := make([]UploadTask, 0, n)
+	for i, list := range lists {
+		for _, t := range list {
+			out = append(out, toUploadTask(sessions[i].key, t))
 		}
 	}
 	return out

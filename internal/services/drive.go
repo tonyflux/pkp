@@ -1472,6 +1472,16 @@ func (d *DriveService) Tasks(account, pageToken string) (TaskPage, error) {
 // against 1.3 s for each 500 of the whole list, measured 2026-10-15)
 // however many finished tasks the account keeps.
 func (d *DriveService) ActiveTasks(account string) (TaskPage, error) {
+	return d.tasksByPhase(account, drive.PhasePending+","+drive.PhaseRunning)
+}
+
+// IncompleteTasks reads the overview's active (including paused) and failed
+// downloads without walking the account's completed history.
+func (d *DriveService) IncompleteTasks(account string) (TaskPage, error) {
+	return d.tasksByPhase(account, drive.PhasePending+","+drive.PhaseRunning+","+drive.PhasePaused+","+drive.PhaseError)
+}
+
+func (d *DriveService) tasksByPhase(account, phases string) (TaskPage, error) {
 	s, err := d.sessionFor(account)
 	if err != nil {
 		return TaskPage{}, err
@@ -1479,7 +1489,7 @@ func (d *DriveService) ActiveTasks(account string) (TaskPage, error) {
 	params := drive.ListTasksParams{
 		Type:    drive.TaskTypeOffline,
 		Limit:   drive.MaxTaskListLimit,
-		Filters: drive.NewFilters().Set("phase", "in", drive.PhasePending+","+drive.PhaseRunning),
+		Filters: drive.NewFilters().Set("phase", "in", phases),
 	}
 	var out TaskPage
 	for {
@@ -1487,7 +1497,11 @@ func (d *DriveService) ActiveTasks(account string) (TaskPage, error) {
 		if err != nil {
 			return TaskPage{}, err
 		}
-		out.Tasks = append(out.Tasks, page.Tasks...)
+		if params.PageToken == "" {
+			out.Tasks = page.Tasks
+		} else {
+			out.Tasks = append(out.Tasks, page.Tasks...)
+		}
 		out.ExpiresIn = page.ExpiresIn
 		// A token that does not move would walk forever.
 		if page.NextPageToken == "" || page.NextPageToken == params.PageToken {

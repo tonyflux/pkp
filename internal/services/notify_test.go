@@ -103,6 +103,20 @@ func downloadMoves(svc *DriveService, key, id string, states ...string) {
 	}
 }
 
+func TestNotifyQueueBusyIgnoresPausedAndCompleted(t *testing.T) {
+	a, b := dockAccount(t, "a", 5), dockAccount(t, "b", 2)
+	n := &NotifyService{drive: &DriveService{current: a, accounts: []*accountSession{a, b}}}
+	if n.queueBusy(noticeDownload) || n.queueBusy(noticeUpload) {
+		t.Fatal("paused or interrupted history held a notification")
+	}
+	if err := b.downloads.Resume("d1"); err != nil {
+		t.Fatal(err)
+	}
+	if !n.queueBusy(noticeDownload) || n.queueBusy(noticeUpload) {
+		t.Fatal("another account's active download must hold only downloads")
+	}
+}
+
 func TestNotifyFinishedTransfersWaitForTheQueueFailuresDoNot(t *testing.T) {
 	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) { authAndTokenRoutes(w, r) })
 	n, fc := newNotifyTest(t, svc, nil)

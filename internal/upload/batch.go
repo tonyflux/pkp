@@ -48,6 +48,9 @@ func (q *Queue) stopBatch(ids []string, intent cleanupIntent) []error {
 		}
 		changed = true
 		j.cleanup, j.recoverable = intent, false
+		if intent == cleanupRemove {
+			q.stats.Remove(id)
+		}
 		if j.Active() {
 			if j.resume != nil {
 				if boundary == nil {
@@ -62,7 +65,7 @@ func (q *Queue) stopBatch(ids []string, intent cleanupIntent) []error {
 				j.cancel(errRemoved)
 			}
 		} else if j.resume == nil {
-			delete(q.jobs, id)
+			q.deleteJob(j)
 		} else {
 			j.cleaning = true
 			stopped = append(stopped, stoppedJob{i, j})
@@ -75,6 +78,9 @@ func (q *Queue) stopBatch(ids []string, intent cleanupIntent) []error {
 	q.mu.Unlock()
 	if !changed {
 		return results
+	}
+	if intent == cleanupRemove && q.OnRemove != nil {
+		q.OnRemove()
 	}
 	err := q.recordStop(boundary != nil || len(stopped) != 0)
 	if boundary != nil {

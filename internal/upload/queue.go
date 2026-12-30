@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +24,7 @@ import (
 	"github.com/tonyflux/pkp/internal/drive"
 	"github.com/tonyflux/pkp/internal/i18n"
 	"github.com/tonyflux/pkp/internal/netproxy"
+	"github.com/tonyflux/pkp/internal/transferstats"
 )
 
 // Task states, in the order a job passes through them.
@@ -137,6 +138,7 @@ type Backend interface {
 
 type job struct {
 	Task
+	position int // slot in Queue.order, independent of the scheduler FIFO
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
 	keepSlot bool // resumable setting when this attempt started
@@ -203,6 +205,8 @@ func expired(g drive.OSSCredentials, err error) bool {
 	return !g.Expiration.IsZero() && !time.Now().Before(g.Expiration.Add(-expirySkew))
 }
 
+type folderKey struct{ parentID, name string }
+
 // Queue runs uploads, a limited number of files at a time, and reports every
 // change through onChange. Progress is coalesced to emitInterval per job;
 // state changes go out at once.
@@ -212,8 +216,13 @@ type Queue struct {
 
 	mu     sync.Mutex
 	jobs   map[string]*job
+	order  []*job
 	direct map[*job]struct{}
 	seq    int
+	stats  transferstats.Index
+	// OnRemove wakes status consumers when rows disappear without a task event.
+	// Set before the queue is opened.
+	OnRemove func()
 	// closing gates new work before Close starts waiting. After a timed-out
 	// handoff the next session may be using the same checkpoint paths.
 	closing    bool
@@ -235,7 +244,7 @@ type Queue struct {
 	// parent id and name. folderMu is held across the create call so two
 	// files of one tree never race to make the same folder twice.
 	folderMu sync.Mutex
-	folders  map[string]string
+	folders  map[folderKey]string
 
 	// jmu guards journal; when both are needed it is taken before mu.
 	jmu     sync.Mutex
@@ -271,7 +280,7 @@ func New(backend Backend, parallel int, onChange func(Task)) *Queue {
 		limit:     max(parallel, 1),
 		jobs:      map[string]*job{},
 		direct:    map[*job]struct{}{},
-		folders:   map[string]string{},
+		folders:   map[folderKey]string{},
 		oss:       osstransport.NewHttpClient(&osstransport.Config{}, func(t *http.Transport) { netproxy.Install(t) }),
 	}
 }
@@ -427,21 +436,87 @@ func (q *Queue) Add(path string, to Target) (Task, error) {
 		State:     StateQueued,
 		UpdatedAt: stamp(),
 	}}
-	q.jobs[j.ID] = j
+	q.addJob(j)
 	return q.startAndUnlock(j), nil
 }
 
-// List returns every job in the order it was added.
-func (q *Queue) List() []Task {
+// AddProgress reads only the bounded set of workers, not the backlog.
+func (q *Queue) AddProgress(p *transferstats.Progress) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	out := make([]Task, 0, len(q.jobs))
-	for _, j := range q.jobs {
-		if !j.removing() {
+	q.stats.AddQueued(p)
+	for _, id := range q.stats.Moving {
+		j := q.jobs[id]
+		p.AddLocal(j.Size, j.Done)
+	}
+}
+
+// Summary returns the status counts and the best candidate for the menu.
+func (q *Queue) Summary() (running, attention int, candidate Task) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	running, attention, id := q.stats.Summary()
+	if id != "" {
+		candidate = q.view(q.jobs[id])
+	}
+	return running, attention, candidate
+}
+
+func (q *Queue) indexJob(j *job) {
+	if j.removing() {
+		q.stats.Remove(j.ID)
+		return
+	}
+	q.stats.Set(j.ID, seqOf(j.ID), j.State, j.UpdatedAt, j.Error, j.Size, j.Done)
+}
+
+// Manual jobs arrive in sequence order except during Open. Keep removal O(1)
+// even for a large batch, and close the holes on the next scan. Hold mu.
+func (q *Queue) addJob(j *job) {
+	if len(q.order) == cap(q.order) && len(q.jobs) < len(q.order)/2 {
+		q.orderedJobs()
+	}
+	j.position = len(q.order)
+	q.order = append(q.order, j)
+	q.jobs[j.ID] = j
+}
+
+func (q *Queue) deleteJob(j *job) {
+	q.order[j.position] = nil
+	delete(q.jobs, j.ID)
+}
+
+func (q *Queue) orderedJobs() []*job {
+	if len(q.order) != len(q.jobs) {
+		q.order = slices.DeleteFunc(q.order, func(j *job) bool { return j == nil })
+		for i, j := range q.order {
+			j.position = i
+		}
+	}
+	return q.order
+}
+
+// List returns every job in the order it was added.
+func (q *Queue) List() []Task { return q.ListTasks(true) }
+
+// ListTasks can omit finished history before copying tasks for the webview.
+func (q *Queue) ListTasks(includeDone bool) []Task {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	jobs := q.orderedJobs()
+	visible := func(j *job) bool { return !j.removing() && (includeDone || j.State != StateDone) }
+	n := 0
+	for _, j := range jobs {
+		if visible(j) {
+			n++
+		}
+	}
+	out := make([]Task, 0, n)
+	for _, j := range jobs {
+		if visible(j) {
 			out = append(out, q.view(j))
 		}
 	}
-	sort.Slice(out, func(a, b int) bool { return seqOf(out[a].ID) < seqOf(out[b].ID) })
 	return out
 }
 
@@ -747,8 +822,8 @@ func (q *Queue) folderFor(ctx context.Context, parentID, dir string) (string, er
 	}
 	q.folderMu.Lock()
 	defer q.folderMu.Unlock()
-	for _, name := range strings.Split(dir, "/") {
-		key := parentID + "\x00" + name
+	for name := range strings.SplitSeq(dir, "/") {
+		key := folderKey{parentID, name}
 		if id, ok := q.folders[key]; ok {
 			parentID = id
 			continue
@@ -829,11 +904,15 @@ func (q *Queue) setState(j *job, state string) {
 func (q *Queue) progress(j *job, done int64) {
 	q.mu.Lock()
 	j.Done = done
-	if j.State == StateUploading {
-		if since := time.Since(j.lastAt); since >= speedWindow {
-			j.Speed = int64(float64(done-j.lastDone) / since.Seconds())
-			j.lastDone, j.lastAt = done, time.Now()
-		}
+	now := time.Now()
+	if since := now.Sub(j.lastAt); j.State == StateUploading && since >= speedWindow {
+		j.Speed = int64(float64(done-j.lastDone) / since.Seconds())
+		j.lastDone, j.lastAt = done, now
+	}
+	// List and the journal need live bytes even between progress events.
+	if now.Sub(j.lastEmit) < emitInterval {
+		q.mu.Unlock()
+		return
 	}
 	q.emitAndUnlock(j, false)
 }
@@ -872,7 +951,7 @@ func (q *Queue) finish(j *job, fileID string, err error) {
 		}
 		if j.resume == nil {
 			if j.cleanup == cleanupRemove {
-				delete(q.jobs, j.ID)
+				q.deleteJob(j)
 				q.mu.Unlock()
 				q.touchJournal()
 				return
@@ -902,18 +981,19 @@ func stamp() string {
 	return time.Now().UTC().Format(time.RFC3339)
 }
 
-// emitAndUnlock publishes the job. Progress-only changes are dropped while the last
-// event is younger than emitInterval; forced ones — state changes — always
-// go out, and are the ones the journal records.
+// emitAndUnlock publishes the job. Only forced events (state changes)
+// update the status index and schedule a journal write.
 func (q *Queue) emitAndUnlock(j *job, force bool) Task {
-	now := time.Now()
-	if (j.direct == nil && (q.forgotten || q.handedOff || q.jobs[j.ID] != j || j.removing())) || (!force && now.Sub(j.lastEmit) < emitInterval) {
+	if j.direct == nil && (q.forgotten || q.handedOff || q.jobs[j.ID] != j || j.removing()) {
 		q.mu.Unlock()
 		return Task{}
 	}
-	j.lastEmit = now
+	j.lastEmit = time.Now()
 	direct := j.direct
 	if direct == nil {
+		if force {
+			q.indexJob(j)
+		}
 		j.Revision = revision.Add(1)
 	}
 	snapshot := q.view(j)

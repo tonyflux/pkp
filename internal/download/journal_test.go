@@ -63,17 +63,23 @@ func TestJournalRestoreRules(t *testing.T) {
 	}
 
 	// Only the newest finished downloads are kept; the rest stay however old.
-	rs := records([]record{
-		{Task: Task{ID: "d1", State: StateDone, UpdatedAt: "2026-10-12T01:00:00Z", Speed: 3}},
-		{Task: Task{ID: "d2", State: StatePaused, UpdatedAt: "2026-09-01T00:00:00Z", Done: 7, Threads: 4}, Parts: half},
-		{Task: Task{ID: "d3", State: StateDone, UpdatedAt: "2026-10-12T03:00:00Z"}},
-		{Task: Task{ID: "d4", State: StateDone, UpdatedAt: "2026-10-12T02:00:00Z"}},
-	}, 2)
+	history := New(nil, Options{})
+	history.addJob(&job{Task: Task{ID: "d1", State: StateDone, UpdatedAt: "2026-10-12T01:00:00Z"}})
+	history.addJob(&job{Task: Task{ID: "d2", State: StatePaused, UpdatedAt: "2026-09-01T00:00:00Z", Done: 7, Threads: 4, Speed: 3}, parts: partsOf(half)})
+	history.addJob(&job{Task: Task{ID: "d3", State: StateDone, UpdatedAt: "2026-10-12T03:00:00Z"}})
+	history.addJob(&job{Task: Task{ID: "d4", State: StateDone, UpdatedAt: "2026-10-12T02:00:00Z"}})
+	history.addJob(&job{Task: Task{ID: "d5", State: StateDone, UpdatedAt: "2026-10-12T02:00:00Z"}})
+	rs, _ := history.snapshot(2)
 	if len(rs) != 3 || rs[0].ID != "d2" || rs[1].ID != "d3" || rs[2].ID != "d4" {
 		t.Fatalf("kept %+v", rs)
 	}
-	if rs[0].Done != 7 || len(rs[0].Parts) != 1 || rs[0].Threads != 0 {
+	if rs[0].Done != 7 || len(rs[0].Parts) != 1 || rs[0].Threads != 0 || rs[0].Speed != 0 {
 		t.Fatalf("a paused download lost what it had: %+v", rs[0])
+	}
+	history.jobs["d2"].parts[0].Pos++
+	next, _ := history.snapshot(2)
+	if rs[0].Parts[0].Pos != 5 || next[0].Parts[0].Pos != 6 {
+		t.Fatalf("stale or shared part offsets: %v -> %v", rs[0].Parts, next[0].Parts)
 	}
 
 	// An unreadable journal is moved aside, not overwritten.
@@ -92,6 +98,44 @@ func TestJournalRestoreRules(t *testing.T) {
 	q2.Close()
 	if rs, _, err := readJournal(bad); err != nil || len(rs) != 0 {
 		t.Fatalf("after close the journal is %d records, %v", len(rs), err)
+	}
+}
+
+func TestDownloadRevisionAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "downloads.json")
+	if err := writeJournal(path, 10, []record{
+		{Task: Task{ID: "d10", State: StateDone}},
+		{Task: Task{ID: "d2", State: StatePaused, Path: filepath.Join(dir, "partial")}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	published := make(chan Task, 1)
+	q := New(noBackend{}, Options{OnChange: func(task Task) { published <- task }})
+	q.Open(path, quietLog)
+	before := q.ListTasks(false)
+	if len(before) != 1 || before[0].Revision == 0 || before[0].Revision > CurrentRevision() {
+		t.Fatalf("unversioned paused download: %+v", before)
+	}
+	watermark := CurrentRevision()
+	if err := q.Cancel("d2"); err != nil {
+		t.Fatal(err)
+	}
+	q.Close()
+	close(published)
+	event := <-published
+	if event.State != StateCancelled || event.Revision <= watermark || event != q.List()[0] || before[0].State != StatePaused {
+		t.Fatalf("cancel event %+v, pre-cancel snapshot %+v", event, before)
+	}
+	rs, seq, err := readJournal(path)
+	if err != nil || seq != 10 || len(rs) != 2 || rs[0].ID != "d2" || rs[0].Revision != 0 || rs[1].Revision != 0 {
+		t.Fatalf("journal: %+v seq=%d err=%v", rs, seq, err)
+	}
+	next := New(noBackend{}, Options{})
+	next.Open(path, quietLog)
+	defer next.Close()
+	if now := next.List()[0]; now.Revision <= event.Revision || now.Revision > CurrentRevision() || now.State != StateCancelled {
+		t.Fatalf("stale event %+v could replace restored task %+v", event, now)
 	}
 }
 

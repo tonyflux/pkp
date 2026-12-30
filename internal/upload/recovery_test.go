@@ -218,6 +218,9 @@ func TestUploadTimedSnapshotRetainsCleanupUntilConfirmed(t *testing.T) {
 				if got := listed(q, task.ID); got.State != StateFailed || got.Error == "" || !got.CleanupPending || got.Resumable || q.Retry(task.ID) == nil {
 					t.Fatalf("unconfirmed cleanup offered a restart: %+v", got)
 				}
+				if n, failed, item := q.Summary(); n != 0 || failed != 1 || item.ID != task.ID || !item.CleanupPending {
+					t.Fatalf("unconfirmed cleanup missing from menu: %d/%d %+v", n, failed, item)
+				}
 				q.Close()
 				checkEvidence()
 				b.trashStarted, b.trashErr = nil, nil
@@ -233,6 +236,9 @@ func TestUploadTimedSnapshotRetainsCleanupUntilConfirmed(t *testing.T) {
 				next.Close()
 				if got := listed(next, task.ID); got.State != stop.want || got.Resumable || got.CleanupPending || got.Error != "" {
 					t.Fatalf("recovered intent: %+v", got)
+				}
+				if n, failed, item := next.Summary(); n != 0 || failed != 0 || item.ID != "" {
+					t.Fatalf("recovered cleanup stayed in menu: %d/%d %+v", n, failed, item)
 				}
 				if created, trash := b.state(); created != 1 || d.puts != 1 || !slices.Equal(trash, []string{"p-1"}) {
 					t.Fatalf("cancelled upload replayed: create=%d puts=%d trash=%v", created, d.puts, trash)

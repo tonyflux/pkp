@@ -140,13 +140,17 @@ func TestJournalUnreadableIsMovedAside(t *testing.T) {
 }
 
 func TestRecordsKeepNewestFinishedOnly(t *testing.T) {
-	rs := []record{
-		{Task: Task{ID: "u1", State: StateDone, UpdatedAt: "2026-10-12T01:00:00Z", Done: 5, Speed: 9}},
-		{Task: Task{ID: "u2", State: StateFailed, UpdatedAt: "2026-09-01T00:00:00Z", Done: 7}, Resume: &resumeState{FileID: "p2"}},
-		{Task: Task{ID: "u3", State: StateDone, UpdatedAt: "2026-10-12T03:00:00Z"}},
-		{Task: Task{ID: "u4", State: StateDone, UpdatedAt: "2026-10-12T02:00:00Z"}},
+	q := New(nil, 1, nil)
+	q.addJob(&job{Task: Task{ID: "u1", State: StateDone, UpdatedAt: "2026-10-12T01:00:00Z"}})
+	q.addJob(&job{Task: Task{ID: "u2", State: StateFailed, UpdatedAt: "2026-09-01T00:00:00Z", Done: 7}, resume: &resumeState{FileID: "p2"}})
+	q.addJob(&job{Task: Task{ID: "u3", State: StateDone, UpdatedAt: "2026-10-12T03:00:00Z", Done: 5, Speed: 9}})
+	q.addJob(&job{Task: Task{ID: "u4", State: StateDone, UpdatedAt: "2026-10-12T02:00:00Z"}})
+	q.addJob(&job{Task: Task{ID: "u5", State: StateDone, UpdatedAt: "2026-10-12T02:00:00Z"}})
+	q.seq = 6
+	got, seq, _ := q.snapshot(2)
+	if seq != 6 || q.jobs["u3"].Done != 5 || q.jobs["u3"].Speed != 9 {
+		t.Fatalf("lost sequence or changed live progress: seq=%d, %+v", seq, q.jobs["u3"].Task)
 	}
-	got := records(rs, 2)
 	var ids []string
 	for _, r := range got {
 		ids = append(ids, r.ID)
@@ -161,6 +165,42 @@ func TestRecordsKeepNewestFinishedOnly(t *testing.T) {
 	}
 	if got[0].Done != 7 || got[0].Resume == nil || got[0].Resume.FileID != "p2" {
 		t.Errorf("a resumable failure lost its slot or its sent bytes: %+v", got[0])
+	}
+}
+
+func TestJournalFailedSaveKeepsReceiptsUntilRetry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "uploads.json")
+	q := New(nil, 1, nil)
+	q.Open(path, quietLog)
+	defer q.Close()
+	stale := path + ".stored"
+	if err := os.WriteFile(stale, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	q.prune = []string{stale}
+	q.addJob(&job{Task: Task{ID: "u1", State: StateFailed}, cleanup: cleanupRemove, resume: &resumeState{FileID: "slot"}, receipt: filepath.Join(q.checkpoints, "commit-u1-live"), generation: 2})
+	q.seq = 1
+	if err := os.Mkdir(path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.recordStop(true); err == nil {
+		t.Fatal("blocked save reported success")
+	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Fatalf("lost receipt before publication: %v", err)
+	}
+	if err := os.Remove(path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.recordStop(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("receipt not retired after successful save: %v", err)
+	}
+	rs, seq, err := readJournal(path)
+	if err != nil || seq != 1 || len(rs) != 1 || rs[0].Cleanup != cleanupRemove || rs[0].Receipt != "commit-u1-live" || rs[0].Generation != 2 || rs[0].Resume == nil || rs[0].Resume.FileID != "slot" {
+		t.Fatalf("lost cleanup evidence: %+v, seq=%d, err=%v", rs, seq, err)
 	}
 }
 

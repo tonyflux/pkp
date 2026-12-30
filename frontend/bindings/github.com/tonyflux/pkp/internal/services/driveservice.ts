@@ -503,6 +503,10 @@ export function DownloadLink(fileID: string): $CancellablePromise<string> {
     return $Call.ByID(2012807581, fileID);
 }
 
+export function DownloadSnapshot(): $CancellablePromise<$models.DownloadSnapshot> {
+    return $Call.ByID(1672132249);
+}
+
 /**
  * Downloads lists every account's download records, each account's oldest
  * first, including the ones an earlier session left in the journal. An
@@ -614,6 +618,26 @@ export function ForgetPlay(fileID: string): $CancellablePromise<void> {
  */
 export function ForgetProxyPassword(): $CancellablePromise<$models.ProxySettings> {
     return $Call.ByID(3204803357);
+}
+
+export function IncompleteDownloads(): $CancellablePromise<$models.DownloadSnapshot> {
+    return $Call.ByID(2296028654);
+}
+
+/**
+ * IncompleteTasks reads the overview's active (including paused) and failed
+ * downloads without walking the account's completed history.
+ */
+export function IncompleteTasks(account: string): $CancellablePromise<$models.TaskPage> {
+    return $Call.ByID(4165795421, account);
+}
+
+/**
+ * Only Transfer Center reads completed records. Keep paused, interrupted,
+ * cancelled and failed tasks for the overview, badges and removal warnings.
+ */
+export function IncompleteUploads(): $CancellablePromise<$models.UploadSnapshot> {
+    return $Call.ByID(791058253);
 }
 
 /**

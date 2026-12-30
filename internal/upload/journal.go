@@ -1,6 +1,7 @@
 package upload
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/tonyflux/pkp/internal/transferhistory"
 )
 
 const (
@@ -76,8 +79,13 @@ func (q *Queue) Open(path string, log *slog.Logger) {
 	q.checkpoints = strings.TrimSuffix(path, filepath.Ext(path)) + ".resume"
 	q.attachRetirements()
 	q.seq = max(q.seq, seq)
-	for _, r := range rs {
-		t := r.Task
+	if len(q.jobs) == 0 && len(rs) != 0 {
+		q.jobs = make(map[string]*job, len(rs))
+		q.order = make([]*job, 0, len(rs))
+	}
+	for i := range rs {
+		r := &rs[i]
+		t := &r.Task
 		n := seqOf(t.ID)
 		if n == 0 || q.jobs[t.ID] != nil {
 			continue
@@ -97,7 +105,7 @@ func (q *Queue) Open(path string, log *slog.Logger) {
 			r.Cleanup = cleanupCancel
 		}
 		t.Revision = revision.Add(1)
-		j := &job{Task: t, resume: r.Resume, cleanup: r.Cleanup, generation: r.Generation, recoverable: r.Cleanup.stopped()}
+		j := &job{Task: *t, resume: r.Resume, cleanup: r.Cleanup, generation: r.Generation, recoverable: r.Cleanup.stopped()}
 		if r.Resume != nil && r.Receipt != "" {
 			if validReceipt(r.Receipt, j.ID) {
 				j.receipt = filepath.Join(q.checkpoints, r.Receipt)
@@ -105,7 +113,8 @@ func (q *Queue) Open(path string, log *slog.Logger) {
 				j.receipt = filepath.Join(q.checkpoints, commitPrefix+j.ID+"-invalid")
 			}
 		}
-		q.jobs[t.ID] = j
+		q.addJob(j)
+		q.indexJob(j)
 		q.seq = max(q.seq, n)
 	}
 	// Checkpoints of jobs without a kept slot are left over from a crash
@@ -134,6 +143,12 @@ func (q *Queue) Open(path string, log *slog.Logger) {
 				stale = append(stale, path)
 			}
 		}
+	}
+	// Receipts, hand-edited journals and a second Open may arrive out of order.
+	jobs := q.orderedJobs()
+	sort.Slice(jobs, func(a, b int) bool { return seqOf(jobs[a].ID) < seqOf(jobs[b].ID) })
+	for i, j := range jobs {
+		j.position = i
 	}
 	consolidate := len(q.prune) > 0
 	q.mu.Unlock()
@@ -182,9 +197,8 @@ func (q *Queue) writeJournalLocked() error {
 	if jn == nil || jn.closed {
 		return nil
 	}
-	rs, seq, prune := q.snapshot()
-	sort.Slice(rs, func(a, b int) bool { return seqOf(rs[a].ID) < seqOf(rs[b].ID) })
-	if err := writeJournal(jn.path, seq, records(rs, keepDone)); err != nil {
+	rs, seq, prune := q.snapshot(keepDone)
+	if err := writeJournal(jn.path, seq, rs); err != nil {
 		q.mu.Lock()
 		q.prune = append(prune, q.prune...)
 		q.mu.Unlock()
@@ -199,14 +213,23 @@ func (q *Queue) writeJournalLocked() error {
 	return nil
 }
 
-// Copy under mu, sort and encode after unlocking. Published slots are immutable.
-func (q *Queue) snapshot() ([]record, int, []string) {
+// Copy in queue order under mu, then encode after unlocking. Published slots are immutable.
+func (q *Queue) snapshot(keep int) ([]record, int, []string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	out := make([]record, 0, len(q.jobs))
-	for _, j := range q.jobs {
+	jobs := transferhistory.Newest(q.orderedJobs(), keep, func(j *job) (string, bool) {
+		return j.UpdatedAt, j.State == StateDone && !(j.cleanup == cleanupRemove && j.resume == nil)
+	})
+	out := make([]record, 0, len(jobs))
+	for _, j := range jobs {
+		if j.cleanup == cleanupRemove && j.resume == nil {
+			continue
+		}
 		r := record{Task: q.view(j), Resume: j.resume, Cleanup: j.cleanup, Generation: j.generation}
-		r.Revision = 0
+		r.Revision, r.Speed = 0, 0
+		if r.Resume == nil {
+			r.Done = 0
+		}
 		if j.receipt != "" {
 			r.Receipt = filepath.Base(j.receipt)
 		}
@@ -224,48 +247,11 @@ func (q *Queue) snapshot() ([]record, int, []string) {
 				r.Cleanup = cleanupReplace
 			}
 		}
-		if r.Cleanup == cleanupRemove && r.Resume == nil {
-			continue
-		}
 		out = append(out, r)
 	}
 	prune := q.prune
 	q.prune = nil
 	return out, q.seq, prune
-}
-
-// records compacts a private snapshot in place: each job's last state without the
-// speed, and without the byte count unless a kept slot makes it mean
-// something after a restart; only the newest keep finished uploads stay,
-// so the file and the list remain bounded.
-func records(rs []record, keep int) []record {
-	var done []int
-	for i := range rs {
-		if rs[i].State == StateDone {
-			done = append(done, i)
-		}
-	}
-	var drop map[int]bool
-	if len(done) > keep {
-		// RFC 3339 in UTC, as stamp writes it, sorts as text.
-		sort.SliceStable(done, func(a, b int) bool { return rs[done[a]].UpdatedAt > rs[done[b]].UpdatedAt })
-		drop = make(map[int]bool, len(done)-keep)
-		for _, i := range done[keep:] {
-			drop[i] = true
-		}
-	}
-	out := rs[:0]
-	for i, r := range rs {
-		if drop[i] {
-			continue
-		}
-		r.Speed = 0
-		if r.Resume == nil {
-			r.Done = 0
-		}
-		out = append(out, r)
-	}
-	return out
 }
 
 func readJournal(path string) ([]record, int, error) {
@@ -277,6 +263,11 @@ func readJournal(path string) ([]record, int, error) {
 		return nil, 0, err
 	}
 	var f journalFile
+	// Capacity hint only: the encoder writes this key once per task. Older
+	// or hand-edited files still go through the same JSON decoder.
+	if n := bytes.Count(data, []byte(`"updatedAt":`)); n > 0 {
+		f.Tasks = make([]record, 0, n)
+	}
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, 0, err
 	}

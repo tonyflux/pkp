@@ -172,7 +172,7 @@ func (q *Queue) restoreCommit(path string, seq int) {
 	if j == nil {
 		j = &job{Task: r.Task}
 		j.Revision = revision.Add(1)
-		q.jobs[id] = j
+		q.addJob(j)
 		q.seq = max(q.seq, n)
 	}
 	if r.Generation < j.generation || r.Generation == j.generation &&
@@ -190,6 +190,7 @@ func (q *Queue) restoreCommit(path string, seq int) {
 			j.cleanup = cleanupReplace // a receipt contains no grant
 		}
 	}
+	q.indexJob(j)
 	j.receipt, j.generation = base, r.Generation
 	if strings.HasSuffix(path, deniedSuffix) {
 		q.prune = append(q.prune, path)

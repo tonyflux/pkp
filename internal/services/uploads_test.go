@@ -8,13 +8,150 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"github.com/tonyflux/pkp/internal/download"
 	"github.com/tonyflux/pkp/internal/upload"
 )
+
+func BenchmarkTransferHistory(b *testing.B) {
+	const rows = 3000
+	home := b.TempDir()
+	b.Setenv("HOME", home)
+	journal := func(name string, tasks any) string {
+		path := filepath.Join(home, name+".json")
+		data, err := json.Marshal(map[string]any{"version": 1, "tasks": tasks})
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			b.Fatal(err)
+		}
+		return path
+	}
+	up, down := make([]upload.Task, rows), make([]download.Task, rows)
+	for i := range up {
+		id := strconv.Itoa(i + 1)
+		name := "recording-" + id + ".mkv"
+		path := filepath.Join(home, "Downloads", name)
+		const date = "2026-12-01T10:35:22Z"
+		up[i] = upload.Task{ID: "u" + id, Name: name, Path: path, Size: 123456, State: upload.StateFailed, UpdatedAt: date}
+		down[i] = download.Task{ID: "d" + id, FileID: id, Name: name, Path: path, Size: 123456, State: download.StatePaused, UpdatedAt: date}
+		if i%3 == 0 {
+			up[i].State, down[i].State = upload.StateDone, download.StateDone
+		}
+	}
+	u, d := journal("uploads", up), journal("downloads", down)
+	log := quiet()
+	openUpload := func() *upload.Queue {
+		q := upload.New(parkedBackend{}, 1, nil)
+		q.Open(u, log)
+		return q
+	}
+	openDownload := func() *download.Queue {
+		q := download.New(parkedBackend{}, download.Options{})
+		q.Open(d, log)
+		return q
+	}
+	s := &accountSession{key: "test", uploads: openUpload(), downloads: openDownload()}
+	svc := &DriveService{accounts: []*accountSession{s}}
+	b.Run("OpenUploads", func(b *testing.B) {
+		for b.Loop() {
+			openUpload()
+		}
+	})
+	b.Run("OpenDownloads", func(b *testing.B) {
+		for b.Loop() {
+			openDownload()
+		}
+	})
+	b.Run("UploadSnapshot", func(b *testing.B) {
+		for b.Loop() {
+			if len(svc.UploadSnapshot().Tasks) != rows {
+				b.Fatal("missing uploads")
+			}
+		}
+	})
+	b.Run("Downloads", func(b *testing.B) {
+		for b.Loop() {
+			if len(svc.Downloads()) != rows {
+				b.Fatal("missing downloads")
+			}
+		}
+	})
+	b.Run("IncompleteUploads", func(b *testing.B) {
+		for b.Loop() {
+			svc.uploads(false)
+		}
+	})
+	b.Run("IncompleteDownloads", func(b *testing.B) {
+		for b.Loop() {
+			svc.downloads(false)
+		}
+	})
+}
+
+func TestFilteredTransferHistoryKeepsAccountAndSequence(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "profile")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	account := func(key string) *accountSession {
+		s := &accountSession{key: key, needsPassword: true, uploads: upload.New(parkedBackend{}, 1, nil), downloads: download.New(parkedBackend{}, download.Options{})}
+		s.uploads.Open(assistantJournalTasks(t, []upload.Task{
+			{ID: "u10", Name: "photo.jpg", State: upload.StateCancelled},
+			{ID: "u2", State: upload.StateDone},
+			{ID: "u1", State: upload.StateQueued},
+			{ID: "u10", State: upload.StateDone},
+		}), quiet())
+		s.downloads.Open(assistantJournalTasks(t, []download.Task{
+			{ID: "d10", State: download.StateFailed, Path: filepath.Join(home+"-other", "a")},
+			{ID: "d3", State: download.StatePaused, Path: filepath.Join(home, "Movies", "a")},
+			{ID: "d2", State: download.StateDone, Path: filepath.Join(home, "a")},
+			{ID: "d1", State: download.StateCancelled, Path: filepath.Join(home, "Movies", "b")},
+		}), quiet())
+		t.Cleanup(s.uploads.Close)
+		t.Cleanup(s.downloads.Close)
+		return s
+	}
+	a, b := account("a"), account("b")
+	svc := &DriveService{accounts: []*accountSession{b, {key: "empty"}, a}}
+	up, down := svc.UploadSnapshot().Tasks, svc.Downloads()
+	if len(up) != 6 || len(down) != 8 || up[1].ID != "u2" || down[1].SavedTo != "~" {
+		t.Fatalf("full history: %+v / %+v", up, down)
+	}
+	u, d := svc.uploads(false), svc.downloads(false)
+	if len(u) != 4 || u[0] != up[0] || u[1] != up[2] || u[2] != up[3] || u[3] != up[5] ||
+		u[0].Account != "b" || u[0].State != upload.StateInterrupted || u[1].ID != "u10" || u[1].Category != "image" || u[2].Account != "a" {
+		t.Fatalf("filtered uploads: %+v", u)
+	}
+	if len(d) != 6 || d[0] != down[0] || d[1] != down[2] || d[2] != down[3] || d[3] != down[4] ||
+		d[0].Account != "b" || d[0].ID != "d1" || d[1].ID != "d3" || d[2].ID != "d10" || d[3].Account != "a" ||
+		d[1].SavedTo != filepath.Join("~", "Movies") || d[2].SavedTo != home+"-other" {
+		t.Fatalf("filtered downloads: %+v", d)
+	}
+	// A list between removals compacts the ordering index; later removals must
+	// still find the original job and not its former neighbour.
+	for _, id := range []string{"1", "10"} {
+		if err := b.uploads.Remove("u" + id); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.downloads.Remove("d" + id); err != nil {
+			t.Fatal(err)
+		}
+		svc.uploads(false)
+		svc.downloads(false)
+	}
+	if left := svc.Uploads(); len(left) != 4 || left[0] != up[1] || left[1] != up[3] {
+		t.Fatalf("uploads after removal: %+v", left)
+	}
+	if left := svc.Downloads(); len(left) != 6 || left[0] != down[1] || left[1] != down[2] || left[2] != down[4] {
+		t.Fatalf("downloads after removal: %+v", left)
+	}
+}
 
 // What the user reported: quit the app, open it again, and the local upload
 // list was empty. Records are per account and must come back on the next

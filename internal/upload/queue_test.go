@@ -668,6 +668,31 @@ func (ossBackend) EnsureFolder(context.Context, string, string) (*drive.File, er
 	return nil, errors.New("unexpected folder create")
 }
 
+func TestQueueProgressBetweenEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var events []Task
+		q := New(nil, 1, func(task Task) { events = append(events, task) })
+		j := &job{Task: Task{ID: "u1", Size: 1200}, ctx: t.Context()}
+		q.addJob(j)
+		q.setState(j, StateUploading)
+		time.Sleep(200 * time.Millisecond)
+		q.progress(j, 200)
+		time.Sleep(650 * time.Millisecond)
+		q.progress(j, 850)
+		time.Sleep(150 * time.Millisecond)
+		q.progress(j, 1000) // Speed sample due, but too early for another event.
+		if got := q.List()[0]; got.Done != 1000 || got.Speed != 1000 || len(events) != 3 || got.Revision != events[2].Revision {
+			t.Fatalf("between events: %+v, events: %+v", got, events)
+		}
+		time.Sleep(50 * time.Millisecond)
+		q.progress(j, 1050)
+		q.finish(j, "uploaded", nil)
+		if len(events) != 5 || events[1].Done != 200 || events[2].Done != 850 || events[3].Done != 1050 || events[3].Speed != 1000 || events[4].State != StateDone {
+			t.Fatalf("unexpected progress or completion: %+v", events)
+		}
+	})
+}
+
 func TestQueueUploadsBytesThroughOSS(t *testing.T) {
 	content := "local file bytes, without a hash pass"
 	stored := make(chan string, 1)

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/tonyflux/pkp/internal/drive"
+	"github.com/tonyflux/pkp/internal/transferstats"
 )
 
 var quietLog = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -436,7 +437,12 @@ func TestPauseKeepsPartsAndResumeFinishes(t *testing.T) {
 	q := newQueue(t, &fakeBackend{url: cdn.URL}, m, Options{Parallel: 1, Threads: 4})
 	task := add(t, q, Source{FileID: "f1", Name: "a.bin", Dir: t.TempDir()})
 	cdn.waitHeld(t, 4)
-	waitTask(t, q, task.ID, func(tk Task) bool { return tk.Done >= 4<<20 })
+	moving := waitTask(t, q, task.ID, func(tk Task) bool { return tk.Done >= 4<<20 })
+	var progress transferstats.Progress
+	q.AddProgress(&progress)
+	if progress.Active != 1 || progress.Percent() != float64(moving.Done)/float64(moving.Size)*100 {
+		t.Fatalf("moving progress %+v for %+v", progress, moving)
+	}
 
 	if err := q.Pause(task.ID); err != nil {
 		t.Fatal(err)
@@ -448,6 +454,11 @@ func TestPauseKeepsPartsAndResumeFinishes(t *testing.T) {
 	if _, err := os.Stat(task.Path + PartialExt); err != nil {
 		t.Fatalf("the partial file went: %v", err)
 	}
+	progress = transferstats.Progress{}
+	q.AddProgress(&progress)
+	if n, failed, item := q.Summary(); progress.Active != 0 || n != 1 || failed != 0 || item != paused {
+		t.Fatalf("paused progress %+v, menu %d/%d %+v", progress, n, failed, item)
+	}
 
 	if err := q.Resume(task.ID); err != nil {
 		t.Fatal(err)
@@ -455,6 +466,12 @@ func TestPauseKeepsPartsAndResumeFinishes(t *testing.T) {
 	done := waitTask(t, q, task.ID, stopped)
 	if done.State != StateDone || done.Done != done.Size {
 		t.Fatalf("resumed download ended as %+v", done)
+	}
+	if task.Revision == 0 || moving.Revision <= task.Revision || paused.Revision <= moving.Revision || done.Revision <= paused.Revision || done.Revision > CurrentRevision() {
+		t.Fatalf("download revisions: queued=%d moving=%d paused=%d done=%d", task.Revision, moving.Revision, paused.Revision, done.Revision)
+	}
+	if n, failed, item := q.Summary(); n != 0 || failed != 0 || item.ID != "" {
+		t.Fatalf("completed download stayed in menu: %d/%d %+v", n, failed, item)
 	}
 	samePayload(t, task.Path)
 	// Every byte once: what was on disk is not fetched again.
@@ -625,6 +642,35 @@ func TestArchivedFileFailsAtOnce(t *testing.T) {
 	}
 	if requests, _, _ := cdn.stats(); requests != 1 {
 		t.Fatalf("%d requests for a file the CDN cannot serve, want 1", requests)
+	}
+}
+
+// A restored archive still carries the storage class header. Resume a
+// one-byte gap followed by a larger range on the same connection budget.
+func TestRestoredArchiveResumesUnevenRanges(t *testing.T) {
+	data := payload[:bufSize+77]
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Tos-Storage-Class", "COLD_ARCHIVE")
+		http.ServeContent(w, r, "f", time.Time{}, bytes.NewReader(data))
+	}))
+	t.Cleanup(cdn.Close)
+	m := newMeter()
+	q := newQueue(t, &fakeBackend{url: cdn.URL, sizes: map[string]int64{"f": int64(len(data))}}, m, Options{Threads: 1})
+	path := filepath.Join(t.TempDir(), "restored")
+	partial := make([]byte, len(data))
+	copy(partial[1:32], data[1:32])
+	if err := os.WriteFile(path+PartialExt, partial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := &job{Task: Task{FileID: "f", Path: path, Size: int64(len(data))}, parts: []*part{
+		{End: 1}, {Start: 32, Pos: 32, End: int64(len(data))},
+	}}
+	if err := q.download(t.Context(), j, 1); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, data) || m.bytesRead() != int64(len(data)-31) {
+		t.Fatalf("restored content mismatch: %d bytes on disk, %d transferred, %v", len(got), m.bytesRead(), err)
 	}
 }
 

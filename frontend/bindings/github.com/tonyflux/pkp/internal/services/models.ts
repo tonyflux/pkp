@@ -996,6 +996,15 @@ export interface DownloadItem {
 }
 
 /**
+ * DownloadSnapshot stamps the beginning of the read, like UploadSnapshot:
+ * an event from an earlier queue may race the read of a later queue.
+ */
+export interface DownloadSnapshot {
+    "revision": number;
+    "tasks": DownloadTask[] | null;
+}
+
+/**
  * DownloadTask is the payload of EventDownloadState and the row of
  * Downloads(): the queue's view of one file plus the icon bucket its name
  * falls in, the account it comes from, and the local folder it is saved in.
@@ -1049,6 +1058,7 @@ export interface DownloadTask {
      * UpdatedAt is the RFC 3339 time of the last state change.
      */
     "updatedAt": string;
+    "revision"?: number;
     "category": string;
     "account": string;
 

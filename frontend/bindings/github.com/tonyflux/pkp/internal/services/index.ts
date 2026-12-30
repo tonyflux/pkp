@@ -87,6 +87,7 @@ export type {
     DownloadBatchReport,
     DownloadBatchResult,
     DownloadItem,
+    DownloadSnapshot,
     DownloadTask,
     DriveStatus,
     DupCopy,

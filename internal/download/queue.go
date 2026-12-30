@@ -15,13 +15,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tonyflux/pkp/internal/drive"
 	"github.com/tonyflux/pkp/internal/i18n"
+	"github.com/tonyflux/pkp/internal/transferstats"
 )
 
 // Task states. A job goes queued → downloading → done, or stops paused,
@@ -61,7 +62,7 @@ const (
 	minSplit = 1 << 20
 	// align puts range boundaries on 64 KiB.
 	align = 64 << 10
-	// bufSize is each thread's read buffer: one disk write per 256 KiB.
+	// bufSize caps a response's read buffer: one disk write per 256 KiB.
 	bufSize = 256 << 10
 	// emitInterval bounds how often a running job wakes the UI.
 	emitInterval = 200 * time.Millisecond
@@ -107,6 +108,12 @@ var (
 	errClosed    = errors.New("download: the app is closing")
 )
 
+var revision atomic.Uint64
+
+// CurrentRevision is the process-wide watermark for merging snapshots with
+// download events that may arrive out of order across account sessions.
+func CurrentRevision() uint64 { return revision.Load() }
+
 // Task is one file's place in the queue, as the UI sees it.
 type Task struct {
 	ID     string `json:"id"`
@@ -132,6 +139,7 @@ type Task struct {
 	Resumable bool `json:"resumable"`
 	// UpdatedAt is the RFC 3339 time of the last state change.
 	UpdatedAt string `json:"updatedAt"`
+	Revision  uint64 `json:"revision,omitempty"`
 }
 
 // Active is whether the job still has work ahead of it.
@@ -187,6 +195,7 @@ type part struct {
 
 type job struct {
 	Task
+	position int // slot in Queue.order
 	// pmu guards parts and every part's Pos, End and busy. It is taken
 	// after mu when both are needed.
 	pmu sync.Mutex
@@ -221,12 +230,18 @@ type Queue struct {
 
 	mu     sync.Mutex
 	jobs   map[string]*job
+	order  []*job
 	direct map[*job]struct{}
 	seq    int
+	stats  transferstats.Index
+	// OnRemove wakes status consumers when rows disappear without a task event.
+	// Set before the queue is opened.
+	OnRemove func()
 	// closing is set by Close and Purge; purging by Purge alone, which
 	// throws the account's downloads away without a word to anyone.
-	closing bool
-	purging bool
+	closing   bool
+	purging   bool
+	handedOff bool // a timed-out worker can no longer publish to the next session
 	// running counts job goroutines, so Close can let them wind down.
 	running       sync.WaitGroup
 	directRunning sync.WaitGroup
@@ -243,6 +258,8 @@ type Queue struct {
 	// conns is the account's connection budget: a request holds a token
 	// from before it is sent until its body is closed.
 	conns chan struct{}
+	// A response can borrow one buffer of up to bufSize per connection.
+	buffers chan []byte
 
 	// jmu guards journal; lock order is jmu, then mu, then a job's pmu.
 	jmu     sync.Mutex
@@ -270,6 +287,7 @@ func New(backend Backend, opts Options) *Queue {
 		freed:    make(chan struct{}),
 		threads:  min(max(opts.Threads, 1), MaxThreads),
 		conns:    make(chan struct{}, AccountConnections),
+		buffers:  make(chan []byte, AccountConnections),
 	}
 }
 
@@ -292,6 +310,12 @@ func (q *Queue) SetThreads(n int) {
 
 // wake tells every waiting job to look again; mu must be held.
 func (q *Queue) wake() {
+	// No requests can hold or borrow buffers once the queue goes idle.
+	if q.active == 0 && len(q.waiting) == 0 {
+		for len(q.buffers) > 0 {
+			<-q.buffers
+		}
+	}
 	close(q.freed)
 	q.freed = make(chan struct{})
 }
@@ -335,11 +359,12 @@ func (q *Queue) release() {
 // view is the job as the webview sees it; mu must be held.
 func (q *Queue) view(j *job) Task {
 	t := j.Task
-	j.pmu.Lock()
-	kept := j.parts != nil
-	j.pmu.Unlock()
-	t.Resumable = kept && t.Done > 0 &&
-		(t.State == StatePaused || t.State == StateFailed || t.State == StateInterrupted)
+	t.Resumable = false
+	if t.Done > 0 && (t.State == StatePaused || t.State == StateFailed || t.State == StateInterrupted) {
+		j.pmu.Lock()
+		t.Resumable = j.parts != nil
+		j.pmu.Unlock()
+	}
 	return t
 }
 
@@ -375,7 +400,7 @@ func (q *Queue) Add(src Source) (Task, error) {
 		Origin: src.Origin,
 		Size:   src.Size,
 	}}
-	q.jobs[j.ID] = j
+	q.addJob(j)
 	started := q.startLocked(j)
 	queued := q.view(j)
 	q.mu.Unlock()
@@ -385,15 +410,79 @@ func (q *Queue) Add(src Source) (Task, error) {
 	return queued, nil
 }
 
-// List returns every job in the order it was added.
-func (q *Queue) List() []Task {
+// AddProgress reads only the bounded set of workers, not the backlog.
+func (q *Queue) AddProgress(p *transferstats.Progress) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	out := make([]Task, 0, len(q.jobs))
-	for _, j := range q.jobs {
-		out = append(out, q.view(j))
+	q.stats.AddQueued(p)
+	for _, id := range q.stats.Moving {
+		j := q.jobs[id]
+		p.AddLocal(j.Size, j.Done)
 	}
-	sort.Slice(out, func(a, b int) bool { return seqOf(out[a].ID) < seqOf(out[b].ID) })
+}
+
+// Summary returns the status counts and the best candidate for the menu.
+func (q *Queue) Summary() (running, attention int, candidate Task) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	running, attention, id := q.stats.Summary()
+	if id != "" {
+		candidate = q.view(q.jobs[id])
+	}
+	return running, attention, candidate
+}
+
+func (q *Queue) indexJob(j *job) {
+	if j.direct == nil && q.jobs[j.ID] == j {
+		// Stamp the transition before unlocking: List can run before emit.
+		j.Revision = revision.Add(1)
+		q.stats.Set(j.ID, seqOf(j.ID), j.State, j.UpdatedAt, j.Error, j.Size, j.Done)
+	}
+}
+
+// Manual jobs arrive in sequence order except during Open. Keep removal O(1)
+// even for a large batch, and close the holes on the next scan. Hold mu.
+func (q *Queue) addJob(j *job) {
+	if len(q.order) == cap(q.order) && len(q.jobs) < len(q.order)/2 {
+		q.orderedJobs()
+	}
+	j.position = len(q.order)
+	q.order = append(q.order, j)
+	q.jobs[j.ID] = j
+}
+
+func (q *Queue) orderedJobs() []*job {
+	if len(q.order) != len(q.jobs) {
+		q.order = slices.DeleteFunc(q.order, func(j *job) bool { return j == nil })
+		for i, j := range q.order {
+			j.position = i
+		}
+	}
+	return q.order
+}
+
+// List returns every job in the order it was added.
+func (q *Queue) List() []Task { return q.ListTasks(true) }
+
+// ListTasks can omit finished history before copying tasks for the webview.
+func (q *Queue) ListTasks(includeDone bool) []Task {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	jobs := q.orderedJobs()
+	n := len(jobs)
+	if !includeDone {
+		for _, j := range jobs {
+			if j.State == StateDone {
+				n--
+			}
+		}
+	}
+	out := make([]Task, 0, n)
+	for _, j := range jobs {
+		if includeDone || j.State != StateDone {
+			out = append(out, q.view(j))
+		}
+	}
 	return out
 }
 
@@ -484,6 +573,7 @@ func (q *Queue) Cancel(id string) error {
 	j.parts = nil
 	j.pmu.Unlock()
 	j.State, j.Done, j.Error, j.UpdatedAt = StateCancelled, 0, "", stamp()
+	q.indexJob(j)
 	q.mu.Unlock()
 	q.emit(j, true)
 	return nil
@@ -498,7 +588,9 @@ func (q *Queue) Remove(id string) error {
 		q.mu.Unlock()
 		return ErrNoTask
 	}
+	q.order[j.position] = nil
 	delete(q.jobs, id)
+	q.stats.Remove(id)
 	if j.Active() {
 		if j.cancel != nil {
 			j.cancel(errRemoved)
@@ -507,6 +599,9 @@ func (q *Queue) Remove(id string) error {
 		removePartial(j.Path)
 	}
 	q.mu.Unlock()
+	if q.OnRemove != nil {
+		q.OnRemove()
+	}
 	q.touchJournal()
 	return nil
 }
@@ -552,6 +647,9 @@ func (q *Queue) Close() {
 
 	q.jmu.Lock()
 	defer q.jmu.Unlock()
+	q.mu.Lock()
+	q.handedOff = true
+	q.mu.Unlock()
 	q.writeJournalLocked()
 	if q.journal != nil {
 		q.journal.closed = true
@@ -615,10 +713,12 @@ func (q *Queue) startLocked(j *job) bool {
 	j.Speed, j.Threads, j.Error, j.UpdatedAt = 0, 0, "", stamp()
 	if q.closing {
 		j.State = StateInterrupted
+		q.indexJob(j)
 		return false
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	j.State, j.cancel = StateQueued, cancel
+	q.indexJob(j)
 	q.waiting = append(q.waiting, j)
 	q.running.Add(1)
 	go q.run(ctx, j)
@@ -637,6 +737,7 @@ func (q *Queue) run(ctx context.Context, j *job) {
 	q.mu.Lock()
 	threads := q.threads
 	j.State, j.UpdatedAt = StateDownloading, stamp()
+	q.indexJob(j)
 	j.lastDone, j.lastAt = 0, time.Now()
 	q.mu.Unlock()
 	q.emit(j, true)
@@ -656,6 +757,9 @@ func (q *Queue) progress(j *job, received int64, threads int) {
 	j.Done = j.written()
 	j.pmu.Unlock()
 	j.Threads = threads
+	if j.direct == nil {
+		j.Revision = revision.Add(1)
+	}
 	if since := time.Since(j.lastAt); since >= speedWindow {
 		j.Speed = int64(float64(received-j.lastDone) / since.Seconds())
 		j.lastDone, j.lastAt = received, time.Now()
@@ -693,6 +797,7 @@ func (q *Queue) finish(j *job, err error) {
 		j.State, j.Done, j.Error = StateFailed, j.written(), err.Error()
 	}
 	j.pmu.Unlock()
+	q.indexJob(j)
 	q.mu.Unlock()
 	q.emit(j, true)
 }
@@ -713,7 +818,7 @@ func stamp() string {
 func (q *Queue) emit(j *job, force bool) {
 	q.mu.Lock()
 	now := time.Now()
-	if q.purging || (!force && now.Sub(j.lastEmit) < emitInterval) {
+	if q.purging || (j.direct == nil && (q.handedOff || q.jobs[j.ID] != j)) || (!force && now.Sub(j.lastEmit) < emitInterval) {
 		q.mu.Unlock()
 		return
 	}

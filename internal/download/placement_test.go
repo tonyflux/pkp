@@ -19,7 +19,7 @@ func TestManualPlacementPreservesAConcurrentDestination(t *testing.T) {
 	q := New(&fakeBackend{}, Options{})
 	t.Cleanup(q.Close)
 	j := &job{Task: Task{ID: "d1", Name: "report.txt", Path: path}}
-	q.jobs[j.ID] = j
+	q.addJob(j)
 	if err := q.place(j, partial); err != nil {
 		t.Fatal(err)
 	}

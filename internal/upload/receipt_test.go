@@ -327,6 +327,11 @@ func TestUploadBatchOrderedCleanup(t *testing.T) {
 				done := make(chan []error, 1)
 				go func() { done <- action(ids) }()
 				synctest.Wait()
+				if mode == "remove" {
+					if rows := q.ListTasks(false); len(rows) != 0 {
+						t.Fatalf("pending removals visible during cleanup: %+v", rows)
+					}
+				}
 				if mode != "disk error" {
 					if peak := b.peak.Load(); peak < 1 || peak > cleanupLimit {
 						t.Fatalf("peak cleanup concurrency %d", peak)
@@ -359,6 +364,11 @@ func TestUploadBatchOrderedCleanup(t *testing.T) {
 					row := listed(q, id)
 					if row.CleanupPending != failure || !failure && (mode == "cancel" && row.State != StateCancelled || mode == "remove" && row.ID != "") {
 						t.Fatalf("%s: %+v", id, row)
+					}
+				}
+				if mode == "remove" {
+					if rows := q.ListTasks(false); len(rows) != 1 || rows[0].ID != "u2" || !rows[0].CleanupPending {
+						t.Fatalf("failed cleanup not restored in overview: %+v", rows)
 					}
 				}
 				if _, trash := b.state(); mode == "disk error" && len(trash) != 0 || mode != "disk error" && len(trash) != 9 {

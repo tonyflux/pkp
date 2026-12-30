@@ -374,13 +374,13 @@ func transferMoving(kind, state string) bool {
 func (n *NotifyService) queueBusy(kind string) bool {
 	switch kind {
 	case noticeDownload:
-		for _, t := range n.drive.Downloads() {
+		for _, t := range n.drive.downloads(false) {
 			if t.Active() {
 				return true
 			}
 		}
 	case noticeUpload:
-		for _, t := range n.drive.Uploads() {
+		for _, t := range n.drive.uploads(false) {
 			if t.Active() {
 				return true
 			}

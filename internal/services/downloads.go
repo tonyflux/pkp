@@ -56,30 +56,54 @@ type DownloadBatchReport struct {
 	Items []DownloadBatchResult `json:"items"`
 }
 
-func toDownloadTask(account string, t download.Task) DownloadTask {
-	saved := filepath.Dir(t.Path)
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if saved == home {
-			saved = "~"
-		} else if rest, ok := strings.CutPrefix(saved, home+string(filepath.Separator)); ok {
-			saved = filepath.Join("~", rest)
+// A folder download commonly has thousands of consecutive rows in the same
+// directory. Cache its display path only for the duration of this snapshot.
+type downloadFolders struct {
+	home, dir, saved string
+}
+
+func (f *downloadFolders) task(account string, t download.Task) DownloadTask {
+	dir := filepath.Dir(t.Path)
+	if dir != f.dir {
+		f.dir, f.saved = dir, dir
+		if f.home != "" {
+			if dir == f.home {
+				f.saved = "~"
+			} else if rest, ok := strings.CutPrefix(dir, f.home+string(filepath.Separator)); ok {
+				f.saved = filepath.Join("~", rest)
+			}
 		}
 	}
-	return DownloadTask{Task: t, Category: categoryOf(drive.File{Name: t.Name}), Account: account, SavedTo: saved}
+	return DownloadTask{Task: t, Category: categoryOf(drive.File{Name: t.Name}), Account: account, SavedTo: f.saved}
+}
+
+func toDownloadTask(account string, t download.Task) DownloadTask {
+	home, _ := os.UserHomeDir()
+	folders := downloadFolders{home: home}
+	return folders.task(account, t)
 }
 
 // Downloads lists every account's download records, each account's oldest
 // first, including the ones an earlier session left in the journal. An
 // account whose session ended still lists them.
-func (d *DriveService) Downloads() []DownloadTask {
-	out := []DownloadTask{}
-	for _, s := range d.sessions() {
-		q := s.downloadQueue()
-		if q == nil {
-			continue
+func (d *DriveService) Downloads() []DownloadTask { return d.downloads(true) }
+
+func (d *DriveService) downloads(includeDone bool) []DownloadTask {
+	sessions := d.sessions()
+	lists := make([][]download.Task, len(sessions))
+	n := 0
+	for i, s := range sessions {
+		if q := s.downloadQueue(); q != nil {
+			lists[i] = q.ListTasks(includeDone)
+			n += len(lists[i])
 		}
-		for _, t := range q.List() {
-			out = append(out, toDownloadTask(s.key, t))
+	}
+	home, _ := os.UserHomeDir()
+	folders := downloadFolders{home: home}
+	out := make([]DownloadTask, 0, n)
+	for i, list := range lists {
+		for _, t := range list {
+			out = append(out, folders.task(sessions[i].key, t))
 		}
 	}
 	return out

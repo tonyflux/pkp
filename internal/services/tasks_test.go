@@ -85,6 +85,31 @@ func TestActiveTasksFilterByPhase(t *testing.T) {
 	}
 }
 
+func TestIncompleteTasksIncludesPausedAndFailuresAcrossPages(t *testing.T) {
+	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if authAndTokenRoutes(w, r) {
+			return
+		}
+		q := r.URL.Query()
+		const want = `{"phase":{"in":"PHASE_TYPE_PENDING,PHASE_TYPE_RUNNING,PHASE_TYPE_PAUSED,PHASE_TYPE_ERROR"}}`
+		if q.Get("type") != "offline" || q.Get("filters") != want {
+			t.Errorf("unexpected overview query: %v", q)
+		}
+		switch q.Get("page_token") {
+		case "":
+			io.WriteString(w, `{"tasks":[{"id":"p","phase":"PHASE_TYPE_PAUSED"}],"next_page_token":"next"}`)
+		case "next":
+			io.WriteString(w, `{"tasks":[{"id":"e","phase":"PHASE_TYPE_ERROR","message":"failed"}],"expires_in":12}`)
+		default:
+			t.Errorf("unexpected page token %q", q.Get("page_token"))
+		}
+	})
+	page, err := svc.IncompleteTasks("")
+	if err != nil || len(page.Tasks) != 2 || page.Tasks[0].ID != "p" || page.Tasks[1].Message != "failed" || page.ExpiresIn != 12 || page.NextPageToken != "" {
+		t.Fatalf("overview = %+v, %v", page, err)
+	}
+}
+
 // A long selection is removed in requests of at most 100 ids, every id
 // once. A chunk that fails stops the rest and says how far it got.
 func TestRemoveTasksInChunks(t *testing.T) {

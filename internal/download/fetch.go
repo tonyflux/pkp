@@ -1,6 +1,7 @@
 package download
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -106,7 +107,10 @@ func (q *Queue) download(ctx context.Context, j *job, threads int) error {
 	resume := j.parts != nil
 	need := size - j.written()
 	j.pmu.Unlock()
-	j.Size = size
+	if j.Size != size {
+		j.Size = size
+		j.Revision = revision.Add(1)
+	}
 	path := j.Path
 	q.mu.Unlock()
 
@@ -199,6 +203,7 @@ func (q *Queue) place(j *job, partial string) error {
 		err := syncfs.RenameNoReplace(partial, path)
 		if err == nil {
 			j.Path, j.Name = path, filepath.Base(path)
+			j.Revision = revision.Add(1)
 			return nil
 		}
 		if !errors.Is(err, os.ErrExist) {
@@ -276,7 +281,8 @@ func (a *attempt) run(ctx context.Context) error {
 	case <-a.verdict:
 	case <-ctx.Done():
 	}
-	if !a.single.Load() && ctx.Err() == nil {
+	// A small file can finish in the very write that signals the verdict.
+	if !a.single.Load() && ctx.Err() == nil && a.received.Load() < a.size {
 		for range a.threads - 1 {
 			spawn()
 		}
@@ -329,13 +335,12 @@ func (a *attempt) watch(quit <-chan struct{}, done chan<- struct{}, stop context
 
 // work is one thread: it takes ranges until none is left to take or split.
 func (a *attempt) work(ctx context.Context) error {
-	buf := make([]byte, bufSize)
 	for {
 		p := a.next()
 		if p == nil {
 			return nil
 		}
-		if err := a.drain(ctx, &p, buf); err != nil {
+		if err := a.drain(ctx, &p); err != nil {
 			a.j.pmu.Lock()
 			p.busy = false
 			a.j.pmu.Unlock()
@@ -347,7 +352,7 @@ func (a *attempt) work(ctx context.Context) error {
 // drain fetches *pp to its end, retrying what is worth retrying: a rejected
 // link after renewing it, a busy CDN after backing off, a broken connection
 // after a pause that grows with every failure in a row.
-func (a *attempt) drain(ctx context.Context, pp **part, buf []byte) error {
+func (a *attempt) drain(ctx context.Context, pp **part) error {
 	var (
 		failures, busy int
 		busySince      time.Time
@@ -360,7 +365,7 @@ func (a *attempt) drain(ctx context.Context, pp **part, buf []byte) error {
 			return context.Cause(ctx)
 		}
 		a.inflight.Add(1)
-		progressed, err := a.fetch(ctx, pp, buf)
+		progressed, err := a.fetch(ctx, pp)
 		a.inflight.Add(-1)
 		<-a.q.conns
 		if err == nil {
@@ -426,7 +431,7 @@ func sleep(ctx context.Context, d time.Duration) error {
 // fetch requests what is left of *pp and writes it as it arrives, reporting
 // whether any of it landed. A server that ignores the range sends the whole
 // file: then *pp becomes one range over all of it, from the top.
-func (a *attempt) fetch(ctx context.Context, pp **part, buf []byte) (progressed bool, err error) {
+func (a *attempt) fetch(ctx context.Context, pp **part) (progressed bool, err error) {
 	link, err := a.current(ctx)
 	if err != nil {
 		return false, err
@@ -495,6 +500,7 @@ func (a *attempt) fetch(ctx context.Context, pp **part, buf []byte) (progressed 
 		}
 		p = a.whole()
 		*pp = p
+		pos, end = 0, a.size
 	case code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusGone:
 		return false, linkError{status: code, link: link}
 	case code == http.StatusNotFound:
@@ -509,7 +515,30 @@ func (a *attempt) fetch(ctx context.Context, pp **part, buf []byte) (progressed 
 		return false, i18n.Errorf("下载失败（HTTP %d）", code)
 	}
 
-	body := stallReader{r: resp.Body, dog: dog}
+	var body io.Reader = &stallReader{r: resp.Body, dog: dog}
+	if archived(resp.Header) {
+		// Restored objects can still carry the archive header. Check for
+		// data before borrowing a buffer, without changing write boundaries.
+		probe := bufio.NewReaderSize(body, 1)
+		if _, err := probe.Peek(1); err != nil {
+			if ctx.Err() != nil {
+				return false, context.Cause(ctx)
+			}
+			return false, errArchived
+		}
+		body = probe
+	}
+
+	var buf []byte
+	select {
+	case buf = <-a.q.buffers:
+	default:
+	}
+	if need := min(end-pos, bufSize); int64(len(buf)) < need {
+		buf = make([]byte, need)
+	}
+	// At most one per connection; return it before any retry/backoff.
+	defer func() { a.q.buffers <- buf }()
 	for {
 		a.j.pmu.Lock()
 		pos, end := p.Pos, p.End
@@ -531,11 +560,6 @@ func (a *attempt) fetch(ctx context.Context, pp **part, buf []byte) (progressed 
 			progressed = true
 		}
 		if rerr != nil {
-			// An archived object answers with its headers and not a byte;
-			// asking again only gets the same until it is restored.
-			if ctx.Err() == nil && !progressed && archived(resp.Header) {
-				return false, errArchived
-			}
 			return progressed, cut(ctx, rctx, rerr)
 		}
 	}

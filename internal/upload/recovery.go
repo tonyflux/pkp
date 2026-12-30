@@ -108,6 +108,7 @@ func (q *Queue) retire(j *job) {
 		} else if !j.keepSlot && j.resume != nil {
 			j.cleanup = cleanupReplace
 		}
+		q.indexJob(j)
 	}
 }
 
@@ -326,6 +327,9 @@ func (q *Queue) claimCleanup(j *job) bool {
 		return false
 	}
 	j.cleaning, j.recoverable = true, false
+	if j.removing() {
+		q.stats.Remove(j.ID)
+	}
 	return true
 }
 
@@ -338,6 +342,9 @@ func (q *Queue) recoverAndUnlock(pending []*job) {
 	q.mu.Unlock()
 	go func() {
 		defer q.running.Done()
+		if q.OnRemove != nil {
+			q.OnRemove()
+		}
 		for _, j := range pending {
 			// Open already read this intent from disk. Do not rewrite the
 			// whole journal once per recovered record before checking it.
@@ -354,6 +361,7 @@ func (q *Queue) finishCleanup(j *job, id string, err error) error {
 	q.mu.Lock()
 	j.cleaning = false
 	if q.handedOff {
+		q.indexJob(j)
 		q.mu.Unlock()
 		q.retired(j)
 		return context.Canceled
@@ -364,7 +372,7 @@ func (q *Queue) finishCleanup(j *job, id string, err error) error {
 	if err != nil {
 		j.State, j.Error = StateFailed, errCleanupPending.Error()
 	} else if j.cleanup == cleanupRemove {
-		delete(q.jobs, j.ID)
+		q.deleteJob(j)
 		q.mu.Unlock()
 		q.touchJournal()
 		return nil
@@ -466,7 +474,7 @@ func (q *Queue) addLate(r record, durable bool) *job {
 	r.ID = "u" + strconv.Itoa(q.seq)
 	r.Revision = revision.Add(1)
 	j := &job{Task: r.Task, resume: r.Resume, cleanup: cleanupRemove, recoverable: durable}
-	q.jobs[r.ID] = j
+	q.addJob(j)
 	return j
 }
 

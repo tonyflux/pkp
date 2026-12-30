@@ -1,6 +1,7 @@
 package download
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,8 @@ import (
 	"os"
 	"sort"
 	"time"
+
+	"github.com/tonyflux/pkp/internal/transferhistory"
 )
 
 const (
@@ -64,8 +67,13 @@ func (q *Queue) Open(path string, log *slog.Logger) {
 
 	q.mu.Lock()
 	q.seq = max(q.seq, seq)
-	for _, r := range rs {
-		t := r.Task
+	if len(q.jobs) == 0 && len(rs) != 0 {
+		q.jobs = make(map[string]*job, len(rs))
+		q.order = make([]*job, 0, len(rs))
+	}
+	for i := range rs {
+		r := &rs[i]
+		t := &r.Task
 		n := seqOf(t.ID)
 		if n == 0 || q.jobs[t.ID] != nil {
 			continue
@@ -74,15 +82,21 @@ func (q *Queue) Open(path string, log *slog.Logger) {
 			t.State = StateInterrupted
 		}
 		t.Speed, t.Threads, t.Resumable = 0, 0, false
-		j := &job{Task: t}
+		j := &job{Task: *t}
 		if r.Parts != nil {
 			j.parts = make([]*part, len(r.Parts))
 			for i := range r.Parts {
 				j.parts[i] = &r.Parts[i]
 			}
 		}
-		q.jobs[t.ID] = j
+		q.addJob(j)
+		q.indexJob(j)
 		q.seq = max(q.seq, n)
+	}
+	jobs := q.orderedJobs()
+	sort.Slice(jobs, func(a, b int) bool { return seqOf(jobs[a].ID) < seqOf(jobs[b].ID) })
+	for i, j := range jobs {
+		j.position = i
 	}
 	q.mu.Unlock()
 
@@ -116,20 +130,23 @@ func (q *Queue) writeJournalLocked() {
 		return
 	}
 	jn.pending = false
-	rs, seq := q.snapshot()
-	if err := writeJournal(jn.path, seq, records(rs, keepDone)); err != nil {
+	rs, seq := q.snapshot(keepDone)
+	if err := writeJournal(jn.path, seq, rs); err != nil {
 		jn.log.Warn("download: journal not saved", "path", jn.path, "error", err)
 	}
 }
 
-// snapshot is every job as the journal keeps it, in the order added, with
-// the last number the queue handed out.
-func (q *Queue) snapshot() ([]record, int) {
+// Copy only retained jobs in queue order, with the last number handed out.
+func (q *Queue) snapshot(keep int) ([]record, int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	out := make([]record, 0, len(q.jobs))
-	for _, j := range q.jobs {
+	jobs := transferhistory.Newest(q.orderedJobs(), keep, func(j *job) (string, bool) {
+		return j.UpdatedAt, j.State == StateDone
+	})
+	out := make([]record, 0, len(jobs))
+	for _, j := range jobs {
 		r := record{Task: j.Task}
+		r.Revision, r.Speed, r.Threads = 0, 0, 0
 		j.pmu.Lock()
 		if j.parts != nil {
 			r.Parts = make([]part, len(j.parts))
@@ -140,37 +157,7 @@ func (q *Queue) snapshot() ([]record, int) {
 		j.pmu.Unlock()
 		out = append(out, r)
 	}
-	sort.Slice(out, func(a, b int) bool { return seqOf(out[a].ID) < seqOf(out[b].ID) })
 	return out, q.seq
-}
-
-// records is what the journal keeps: every job's last state without its
-// speed and connections, and only the newest keep finished downloads, so the
-// file and the list stay bounded.
-func records(rs []record, keep int) []record {
-	var done []int
-	for i := range rs {
-		if rs[i].State == StateDone {
-			done = append(done, i)
-		}
-	}
-	drop := map[int]bool{}
-	if len(done) > keep {
-		// RFC 3339 in UTC, as stamp writes it, sorts as text.
-		sort.SliceStable(done, func(a, b int) bool { return rs[done[a]].UpdatedAt > rs[done[b]].UpdatedAt })
-		for _, i := range done[keep:] {
-			drop[i] = true
-		}
-	}
-	out := make([]record, 0, len(rs)-len(drop))
-	for i, r := range rs {
-		if drop[i] {
-			continue
-		}
-		r.Speed, r.Threads = 0, 0
-		out = append(out, r)
-	}
-	return out
 }
 
 func readJournal(path string) ([]record, int, error) {
@@ -182,6 +169,11 @@ func readJournal(path string) ([]record, int, error) {
 		return nil, 0, err
 	}
 	var f journalFile
+	// Capacity hint only: the encoder writes this key once per task. Older
+	// or hand-edited files still go through the same JSON decoder.
+	if n := bytes.Count(data, []byte(`"updatedAt":`)); n > 0 {
+		f.Tasks = make([]record, 0, n)
+	}
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, 0, err
 	}
