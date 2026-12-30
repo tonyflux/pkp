@@ -244,6 +244,8 @@ export const inViewerWindow = new URLSearchParams(location.search).get("window")
 export const mainPage = inPlayerWindow ? 0 : Number(document.documentElement.dataset.pkpPage || 0);
 // Standalone browser pages have no native placement handshake.
 export const workspaceActive = ref(!mainPage);
+// Visible intent can precede the lazy App.vue chunk and its first render.
+export const workspaceRendered = ref(!mainPage);
 
 export type Route = "files" | "transfers" | "player" | "shares" | "settings" | "viewer" | "assistant" | "cleanup" | "sync" | "history" | "lan";
 export type LibraryView = "all" | "recent" | "starred" | "trash";
@@ -961,6 +963,7 @@ const resettingAccounts = ref(false);
 /** The lock screen is up in this window. */
 export const appLocked = computed(() => resettingAccounts.value || !!appLock.state?.locked);
 let lockListening = false;
+let lockRevision = 0;
 
 // A reset may have been initiated in a player/viewer which Go already closed.
 // Never reveal a pre-reset document, even if storage or the initiating RPC fails.
@@ -1015,7 +1018,10 @@ function pruneAccountCaches(remove: (id: string) => boolean): boolean {
 export async function watchAppLock(): Promise<void> {
   if (!lockListening) {
     lockListening = true;
-    Events.On(AppLockStateEvent, ({ data }) => applyLockState(data));
+    Events.On(AppLockStateEvent, ({ data }) => {
+      lockRevision++;
+      applyLockState(data);
+    });
     // Under the lock screen nothing of the page is drawn, focused or read
     // out (style.css): the old page is replaced, not dimmed.
     watch(
@@ -1027,8 +1033,10 @@ export async function watchAppLock(): Promise<void> {
       { immediate: true },
     );
   }
+  const revision = ++lockRevision;
   try {
-    applyLockState(await AppLockService.State());
+    const state = await AppLockService.State();
+    if (revision === lockRevision) applyLockState(state);
   } catch (err) {
     console.warn("applock: state unread", err);
   }
@@ -10669,7 +10677,7 @@ function withdrawMenuOpen(id: number) {
 }
 
 async function drainMenuOpens() {
-  if (!menuPageReady || !workspaceActive.value || menuBlocked.value) return;
+  if (!menuPageReady || !workspaceRendered.value || menuBlocked.value) return;
   if (menuPull) { menuPull.again = true; return; }
   const pull = { again: false };
   menuPull = pull;
@@ -12776,7 +12784,7 @@ export async function bootstrap(lockReady?: Promise<void>) {
     Events.On(MenuBarWithdrawEvent, ({ data }) => withdrawMenuOpen(data));
     window.addEventListener("pagehide", () => { menuPageReady = false; });
     window.addEventListener("focus", wake);
-    watch(menuBlocked, (blocked) => { if (!blocked) void drainMenuOpens(); });
+    watch([menuBlocked, workspaceRendered], () => void drainMenuOpens());
     // Sync desktop edge dock preference toggled or dragged from the floating window.
     const applyEdgeDockPref = (
       state: Pick<EdgeDockState, "enabled" | "collapsed" | "side" | "yRatio" | "lockedPosition"> | null | undefined,
@@ -12822,6 +12830,10 @@ export async function bootstrap(lockReady?: Promise<void>) {
   // Subscribe before the host acknowledges mount, but don't dispatch a
   // cold shortcut before its unlocked profile coordinator can be installed.
   if (lockReady) await lockReady;
+  if (window.pkpStartup && !appLock.state) {
+    window.pkpStartup.report("bridge", new Error());
+    return;
+  }
   ui.bootError = "";
   let status: DriveStatus;
   try {
