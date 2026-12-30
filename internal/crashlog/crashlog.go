@@ -43,7 +43,7 @@ func Start(version string) (*Recorder, error) {
 	if err != nil {
 		return nil, err
 	}
-	exe, err = monitorExecutable(exe)
+	monitor, err := monitorExecutable(exe)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +51,7 @@ func Start(version string) (*Recorder, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(exe, monitorArg)
+	cmd := exec.Command(monitor, monitorArg)
 	for _, key := range []string{"HOME", "LOCALAPPDATA", "USERPROFILE", "SYSTEMROOT", "WINDIR", "TMPDIR", "TMP", "TEMP", "XDG_CACHE_HOME"} {
 		if value, ok := os.LookupEnv(key); ok {
 			cmd.Env = append(cmd.Env, key+"="+value)
@@ -62,7 +62,15 @@ func Start(version string) (*Recorder, error) {
 	if runtime.GOOS != "windows" {
 		cmd.Stderr = os.Stderr
 	}
-	if err = cmd.Start(); err != nil {
+	err = cmd.Start()
+	if err != nil && runtime.GOOS == "darwin" && monitor != exe {
+		// A damaged helper must not cost the host its crash reporting.
+		fallback := exec.Command(exe, monitorArg)
+		fallback.Env, fallback.Stdin, fallback.Stderr = cmd.Env, read, cmd.Stderr
+		cmd = fallback
+		err = cmd.Start()
+	}
+	if err != nil {
 		read.Close()
 		write.Close()
 		return nil, err

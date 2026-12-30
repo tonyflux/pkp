@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -95,18 +96,18 @@ func servePlaybackDocument(w http.ResponseWriter, r *http.Request, next http.Han
 	w.Header().Del("ETag")
 	w.Header().Del("Last-Modified")
 	w.Header().Del("Accept-Ranges")
-	before, after, found := bytes.Cut(d.body.Bytes(), []byte(`data-pkp-page="0"`))
-	var marker string
-	if found {
-		marker = `data-pkp-page="` + strconv.FormatUint(uint64(page), 10) + `"`
+	// Each Write crosses the native scheme bridge. Replace just the id in
+	// the buffered document and deliver it in one call.
+	body := d.body.Bytes()
+	const prefix = `data-pkp-page="`
+	if i := bytes.Index(body, []byte(prefix+`0"`)); i >= 0 {
+		i += len(prefix)
+		var digits [20]byte
+		body = slices.Replace(body, i, i+1, strconv.AppendUint(digits[:0], uint64(page), 10)...)
 	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(before)+len(marker)+len(after)))
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(d.status)
-	_, _ = w.Write(before)
-	if found {
-		_, _ = io.WriteString(w, marker)
-		_, _ = w.Write(after)
-	}
+	_, _ = w.Write(body)
 }
 
 func recordWindowError(recorder *crashlog.Recorder, err error) {

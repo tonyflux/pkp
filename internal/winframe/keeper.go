@@ -66,6 +66,9 @@ func Attach(app *application.App, window *application.WebviewWindow, path string
 		if app.Context().Err() == nil {
 			window.Run()
 			k.page.started()
+			// Lay out the hidden WebView while its document loads. The ready
+			// callback joins the same placement even if mount won the race.
+			place()
 		}
 	})
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { start() })
@@ -224,14 +227,18 @@ func (k *Keeper) place(app *application.App) {
 			return
 		}
 		if frame, floor, ok := Place(saved, screens); ok {
-			k.window.SetMinSize(floor.Width, floor.Height)
-			// Size before position: Cocoa keeps the bottom edge when resizing.
+			// Size before position (Cocoa keeps the bottom edge) and before
+			// the floor (SetSize reapplies existing minimum constraints).
 			k.window.SetSize(frame.Width, frame.Height)
+			k.window.SetMinSize(floor.Width, floor.Height)
 			k.window.SetPosition(frame.X, frame.Y)
 		} else {
 			k.log.Warn("window: no screens known, showing the window unplaced")
 		}
 		k.mu.Lock()
+		if saved != nil {
+			k.last = *saved
+		}
 		k.placed = true
 		k.mu.Unlock()
 	})
@@ -273,7 +280,11 @@ func (k *Keeper) changed() {
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.last = Rect{X: b.X, Y: b.Y, Width: b.Width, Height: b.Height}
+	next := Rect{X: b.X, Y: b.Y, Width: b.Width, Height: b.Height}
+	if next == k.last {
+		return
+	}
+	k.last = next
 	k.dirty = true
 	if k.timer == nil {
 		k.timer = time.AfterFunc(saveDelay, k.flush)
@@ -289,8 +300,9 @@ func (k *Keeper) flush() {
 	if !k.dirty || k.path == "" {
 		return
 	}
-	k.dirty = false
 	if err := Save(k.path, k.last); err != nil {
 		k.log.Warn("window: could not save the frame", "path", k.path, "error", err)
+		return
 	}
+	k.dirty = false
 }

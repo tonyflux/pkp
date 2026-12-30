@@ -7,25 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"golang.org/x/sys/unix"
-)
 
-// AppBundle resolves aliases before identifying the installed executable's bundle.
-func AppBundle(executable string) (string, error) {
-	path, err := filepath.EvalSymlinks(executable)
-	if err != nil {
-		return "", err
-	}
-	macOS := filepath.Dir(path)
-	contents := filepath.Dir(macOS)
-	bundle := filepath.Dir(contents)
-	if filepath.Base(macOS) != "MacOS" || filepath.Base(contents) != "Contents" || !strings.EqualFold(filepath.Ext(bundle), ".app") {
-		return "", ErrInstallLocation
-	}
-	return bundle, nil
-}
+	"github.com/tonyflux/pkp/internal/appbundle"
+)
 
 // InstallLockPath is per installed bundle, not per account/profile.
 func InstallLockPath(bundle string) (string, error) {
@@ -47,12 +33,12 @@ func HoldInstallLock() (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	bundle, err := AppBundle(executable)
-	if errors.Is(err, ErrInstallLocation) {
-		return func() {}, nil // The bare development binary is not replaceable.
-	}
+	bundle, err := appbundle.Resolve(executable)
 	if err != nil {
 		return nil, err
+	}
+	if bundle == "" {
+		return func() {}, nil // The bare development binary is not replaceable.
 	}
 	path, err := InstallLockPath(bundle)
 	if err != nil {

@@ -14,10 +14,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tonyflux/pkp/internal/appbundle"
 	"github.com/tonyflux/pkp/internal/update"
 )
 
 func updatePlatform() (string, string) {
+	// Read the product version, not the Darwin kernel release. Older systems
+	// without this sysctl can still report it through sw_vers.
+	if version, err := syscall.Sysctl("kern.osproductversion"); err == nil && version != "" {
+		return "darwin-universal", version
+	}
 	version, err := exec.Command("/usr/bin/sw_vers", "-productVersion").Output()
 	if err != nil {
 		return "", ""
@@ -32,9 +38,12 @@ func prepareUpdatePackage(ctx context.Context, path string, p update.Package, ve
 	if err != nil {
 		return nil, err
 	}
-	bundle, err := update.AppBundle(executable)
+	bundle, err := appbundle.Resolve(executable)
 	if err != nil {
 		return nil, err
+	}
+	if bundle == "" {
+		return nil, update.ErrInstallLocation
 	}
 	lockPath, err := update.InstallLockPath(bundle)
 	if err != nil {

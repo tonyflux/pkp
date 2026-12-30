@@ -29,7 +29,11 @@ func attachAppMenu(app *application.App, show func()) {
 
 func appMenu(app *application.App, show func()) *application.Menu {
 	command := func(m *application.Menu, label, accelerator, name string) {
-		m.Add(label).SetAccelerator(accelerator).OnClick(func(*application.Context) {
+		item := m.Add(label)
+		if accelerator != "" {
+			item.SetAccelerator(accelerator)
+		}
+		item.OnClick(func(*application.Context) {
 			show()
 			app.Event.Emit(eventMenuCommand, name)
 		})

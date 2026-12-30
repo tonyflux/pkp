@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"log"
 	"log/slog"
 	"os"
@@ -250,6 +251,13 @@ func main() {
 	}
 	edgeDock := services.NewEdgeDockService(library, player, menu, lock, edgeDockDir)
 
+	// Give Wails the document root so it needn't walk every embedded asset
+	// looking for index.html before creating the first WebView.
+	dist, err := fs.Sub(assets, "frontend/dist")
+	if err != nil {
+		crashes.Record("frontend assets", err)
+		log.Fatal(err)
+	}
 	var frame *winframe.Keeper
 	app := application.New(application.Options{
 		Name:        "pkp",
@@ -279,7 +287,7 @@ func main() {
 			application.NewService(edgeDock),
 		},
 		Assets: application.AssetOptions{
-			Handler: pageAssets(application.AssetFileServerFS(assets), func(name string) uint {
+			Handler: pageAssets(application.AssetFileServerFS(dist), func(name string) uint {
 				crashes.Window(name, "loading", false)
 				switch name {
 				case "main":

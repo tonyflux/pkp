@@ -1,4 +1,4 @@
-.PHONY: all help clean frontend libmpv libmpv-windows libmpv-sources build-go updater-helper app-go dist dmg windows windows-installer release-check release-local release-verify release-draft release-publish wails-build wails-package wails-dmg dev test
+.PHONY: all help clean frontend libmpv libmpv-windows libmpv-sources build-go updater-helper crash-monitor app-go dist dmg windows windows-installer release-check release-local release-verify release-draft release-publish wails-build wails-package wails-dmg dev test
 
 # Default target
 all: build-go
@@ -134,6 +134,17 @@ build-go: frontend $(LIBMPV)
 	cp build/darwin/libmpv/bin/ffmpeg build/darwin/libmpv/bin/ffprobe bin/Helpers/
 
 
+# The monitor reads the app's crash pipe for its lifetime. Don't load a second
+# copy of WebKit, libmpv and the app just to wait for a crash.
+crash-monitor:
+	mkdir -p bin
+	@set -e; for arch in arm64 amd64; do \
+		GOOS=darwin GOARCH=$$arch CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-w -s" -o bin/pkp-crash-monitor-$$arch ./cmd/pkp-crash-monitor; \
+	done
+	lipo -create -output bin/pkp-crash-monitor bin/pkp-crash-monitor-arm64 bin/pkp-crash-monitor-amd64
+	rm bin/pkp-crash-monitor-arm64 bin/pkp-crash-monitor-amd64
+	codesign --force --sign - bin/pkp-crash-monitor
+
 # The updater must keep running after replacing the main app, without libmpv.
 updater-helper: bin/pkp-updater
 
@@ -145,11 +156,11 @@ bin/pkp-updater: build/darwin/updater.swift
 	rm bin/pkp-updater-arm64 bin/pkp-updater-amd64
 	codesign --force --sign - $@
 # Option A: build and assemble the macOS app bundle.
-app-go: build-go updater-helper
+app-go: build-go updater-helper crash-monitor
 	rm -rf bin/pkp.app
 	mkdir -p bin/pkp.app/Contents/MacOS bin/pkp.app/Contents/Resources bin/pkp.app/Contents/Helpers
 	cp bin/pkp bin/pkp.app/Contents/MacOS/
-	cp bin/pkp-updater bin/pkp.app/Contents/Helpers/
+	cp bin/pkp-updater bin/pkp-crash-monitor bin/pkp.app/Contents/Helpers/
 	cp bin/Helpers/ffmpeg bin/Helpers/ffprobe bin/pkp.app/Contents/Helpers/
 	cp -R bin/Frameworks bin/pkp.app/Contents/
 	cp build/darwin/Info.plist bin/pkp.app/Contents/
