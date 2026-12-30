@@ -17,3 +17,7 @@ type PasswordVault interface {
 
 // ErrNoSavedPassword means the vault holds nothing for the account.
 var ErrNoSavedPassword = errors.New("vault: no password saved for this account")
+
+// A failed write normally needs cleanup: the vault may have persisted it
+// before losing its reply. This error guarantees no write was sent.
+var errVaultNotWritten = errors.New("vault: write not attempted")

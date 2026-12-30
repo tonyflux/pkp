@@ -250,8 +250,8 @@ func TestSecretServiceUnavailableDoesNotPretendPasswordMissing(t *testing.T) {
 	if _, err := vault.Password("account"); err == nil || errors.Is(err, ErrNoSavedPassword) {
 		t.Fatalf("missing service must remain a service error: %v", err)
 	}
-	if err := vault.SetPassword("account", "never write to a fallback file"); err == nil {
-		t.Fatal("missing service accepted a password")
+	if err := vault.SetPassword("account", "never write to a fallback file"); !errors.Is(err, errVaultNotWritten) {
+		t.Fatal("missing service must not leave a pending password")
 	}
 }
 

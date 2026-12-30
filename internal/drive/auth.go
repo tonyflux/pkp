@@ -389,19 +389,21 @@ func (m *TokenManager) Current() (Token, error) {
 func (m *TokenManager) Forget() error {
 	m.mu <- struct{}{}
 	defer m.unlock()
+	if m.cfg.Store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), storeLockTimeout)
+		defer cancel()
+		release, err := m.lockStore(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if err := m.cfg.Store.Clear(); err != nil {
+			return err
+		}
+	}
 	m.token = Token{}
 	m.loaded = true
-	if m.cfg.Store == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), storeLockTimeout)
-	defer cancel()
-	release, err := m.lockStore(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
-	return m.cfg.Store.Clear()
+	return nil
 }
 
 // SignIn exchanges an account and password for a session. It mints a captcha
