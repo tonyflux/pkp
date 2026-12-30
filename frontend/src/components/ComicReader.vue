@@ -58,9 +58,12 @@ const displayed = computed(() => visible.value.map(index => ({ ...pages.value[in
 function imageState(id: string) { void revision.value; return cache?.states.get(id); }
 function persist() {
   if (!ready || !stateIdentity || !pages.value.length) return;
-  const height = (offsets.value[current.value + 1] ?? 1) - (offsets.value[current.value] ?? 0);
-  saveReading(`${stateIdentity}.comic`, { id: pages.value[current.value]?.id ?? "", index: current.value, mode: mode.value, direction: direction.value,
-    fraction: mode.value === "strip" ? Math.max(0, (scrollTop.value - offsets.value[current.value]) / height) : 0 } satisfies Position);
+  let fraction = 0;
+  if (mode.value === "strip") {
+    const top = offsets.value[current.value];
+    fraction = Math.max(0, (scrollTop.value - top) / (offsets.value[current.value + 1] - top));
+  }
+  saveReading(`${stateIdentity}.comic`, { id: pages.value[current.value]?.id ?? "", index: current.value, mode: mode.value, direction: direction.value, fraction } satisfies Position);
 }
 function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(persist, 250); }
 function releaseResources() {
@@ -112,7 +115,7 @@ async function open() {
     cache = new ComicImageCache(async (id) => {
       const page = byId.get(id);
       if (!page) throw new Error(t("漫画页面不存在"));
-      if (sourceArchive) { const url = await sourceArchive.image(id); return { url, release: () => sourceArchive.releaseImage(url) }; }
+      if (sourceArchive) return sourceArchive.image(id);
       if (page.url) return { url: page.url, release: () => undefined };
       if (!resolver || !releaser) throw new Error(t("无法读取此漫画页面"));
       const url = await resolver(id);
@@ -161,10 +164,14 @@ function loaded(id: string, event: Event) {
   if (!image.naturalWidth || !image.naturalHeight) return;
   const ratio = image.naturalHeight / image.naturalWidth;
   if (ratios.value[id] === ratio) return;
+  if (mode.value !== "strip") {
+    ratios.value[id] = ratio;
+    return;
+  }
   const anchor = current.value;
   const delta = scrollTop.value - offsets.value[anchor];
-  ratios.value = { ...ratios.value, [id]: ratio };
-  if (mode.value === "strip") void nextTick(() => { if (surface.value) surface.value.scrollTop = offsets.value[anchor] + delta; });
+  ratios.value[id] = ratio;
+  void nextTick(() => { if (surface.value) surface.value.scrollTop = offsets.value[anchor] + delta; });
 }
 function keyboard(event: KeyboardEvent) {
   if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) return;

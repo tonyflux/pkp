@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { BlobReader, BlobWriter, TextReader, ZipWriter } from "@zip.js/zip.js";
+import { BlobWriter, TextReader, Uint8ArrayReader, ZipWriter } from "@zip.js/zip.js";
 import { DocumentArchive, readBounded, resolvePart } from "./consumption";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -16,6 +16,52 @@ describe("document package boundaries", () => {
     await expect(readBounded("http://local/file", 8)).rejects.toThrow();
     expect(cancelled).toBe(true);
   });
+  it.each(["", "2", "4", "6"])('delivers only the decoded bytes to a worker for Content-Length "%s"', async length => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream({ start(c) {
+      c.enqueue(Uint8Array.of(1));
+      c.enqueue(Uint8Array.of(2, 3, 4));
+      c.close();
+    } }), { headers: { "Content-Length": length } })));
+    const bytes = await readBounded("http://local/asset", 6);
+    expect(new Uint8Array(bytes.buffer)).toEqual(Uint8Array.of(1, 2, 3, 4));
+  });
+
+  it("does not expose the unrelated prefix or suffix of a single view", async () => {
+    const data = Uint8Array.of(7, 1, 2, 3, 8);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream({ start(c) {
+      c.enqueue(data.subarray(1, 4));
+      c.close();
+    } }))));
+    const bytes = await readBounded("http://local/asset", 3);
+    expect(new Uint8Array(bytes.buffer)).toEqual(Uint8Array.of(1, 2, 3));
+  });
+
+  it("keeps shared artwork alive when a previous page finishes late and releases it on the last close", async () => {
+    const writer = new ZipWriter(new BlobWriter(), { useWebWorkers: false });
+    await writer.add("art.png", new Uint8ArrayReader(Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10)));
+    const data = await (await writer.close()).arrayBuffer();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(data)));
+    const revoke = vi.fn();
+    let seq = 0;
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = () => `blob:cover-${++seq}`;
+      static revokeObjectURL = revoke;
+    });
+    const archive = await DocumentArchive.open("http://local/book");
+    const [first, next] = await Promise.all([archive.image("art.png"), archive.image("art.png")]);
+    expect(first.url).toBe(next.url);
+    first.release();
+    first.release();
+    expect(revoke).not.toHaveBeenCalled();
+    next.release();
+    expect(revoke).toHaveBeenCalledWith(first.url);
+    const reopened = await archive.image("art.png");
+    expect(reopened.url).not.toBe(first.url);
+    await archive.close();
+    reopened.release();
+    expect(revoke.mock.calls).toEqual([[first.url], [reopened.url]]);
+  });
+
   it("reads chapter bytes with Range without fetching the entire ZIP", async () => {
     const writer = new ZipWriter(new BlobWriter(), { useWebWorkers: false });
     await writer.add("OPS/chapter.xhtml", new TextReader("<p>Hello</p>"));

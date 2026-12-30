@@ -17,24 +17,38 @@ export function saveReading(identity: string, value: unknown): void {
 
 async function responseBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
   if (!response.ok) throw new Error(t("读取文件失败（HTTP {status}）", { status: response.status }));
-  if (Number(response.headers.get("Content-Length")) > maxBytes) {
+  const length = Number(response.headers.get("Content-Length"));
+  if (length > maxBytes) {
     await response.body?.cancel();
     throw new Error(t("文件太大，超出了预览限制"));
   }
   const reader = response.body?.getReader();
   if (!reader) return new Uint8Array();
   const parts: Uint8Array[] = [];
+  let buffer: Uint8Array | undefined;
   let size = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      size += value.byteLength;
-      if (size > maxBytes) throw new Error(t("文件太大，超出了预览限制"));
-      parts.push(value);
+      const end = size + value.byteLength;
+      if (end > maxBytes) throw new Error(t("文件太大，超出了预览限制"));
+      // A Range response normally has an exact length. Treat it as a hint,
+      // never a bound: decoded responses can be larger than Content-Length.
+      if (!size && end > 0 && end < length && Number.isSafeInteger(length)) buffer = new Uint8Array(length);
+      if (buffer && end <= buffer.length) buffer.set(value, size);
+      else {
+        if (buffer) parts.push(buffer.subarray(0, size));
+        buffer = undefined;
+        if (value.length) parts.push(value);
+      }
+      size = end;
     }
   } catch (error) { await reader.cancel().catch(() => undefined); throw error; }
   finally { reader.releaseLock(); }
+  // TableReader hands the entire backing ArrayBuffer to its worker.
+  if (buffer) return size === buffer.length ? buffer : buffer.slice(0, size);
+  if (parts.length === 1 && parts[0].buffer.byteLength === size) return parts[0];
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
@@ -58,10 +72,29 @@ export function resolvePart(base: string, relative: string): string | null {
   return parts.join("/") || null;
 }
 
+// Validate before allocating. Write directly into the final buffer instead
+// of holding the entire expanded image twice; zip.js still checks the CRC.
+export async function readArchiveEntry(entry: FileEntry, maximum: number, signal: AbortSignal, limitMessage: string): Promise<Uint8Array> {
+  const size = entry.uncompressedSize;
+  if (!Number.isSafeInteger(size) || size < 0 || size > maximum) throw new Error(limitMessage);
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  const writable = new WritableStream<Uint8Array>({ write(chunk) {
+    if (chunk.byteLength > size - offset) throw new Error(limitMessage);
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  } });
+  await entry.getData({ writable }, { signal, checkSignature: true });
+  if (offset !== size) throw new Error(t("文件内容不完整"));
+  return bytes;
+}
+
+export interface ArchiveImage { url: string; release: () => void }
+interface SharedImage { users: number; url: string; ready: Promise<void> }
+
 export class DocumentArchive {
   private files = new Map<string, FileEntry>();
-  private images = new Map<string, string>();
-  private pendingImages = new Map<string, Promise<string>>();
+  private images = new Map<string, SharedImage>();
   private controller = new AbortController();
   private zip!: ZipReader<unknown>;
   private closed = false;
@@ -121,46 +154,49 @@ export class DocumentArchive {
     if (this.closed) throw new DOMException("Aborted", "AbortError");
     const entry = this.files.get(path);
     if (!entry) throw new Error(t("文档资源不存在：{path}", { path }));
-    if (entry.uncompressedSize > maxBytes) throw new Error(t("文件太大，超出了预览限制"));
-    const parts: Uint8Array[] = [];
-    let count = 0;
-    const writer = new WritableStream<Uint8Array>({ write(chunk) {
-      count += chunk.byteLength;
-      if (count > maxBytes) throw new Error(t("文件太大，超出了预览限制"));
-      parts.push(chunk);
-    } });
-    await entry.getData({ writable: writer }, { signal: this.controller.signal, checkSignature: true });
-    const bytes = new Uint8Array(count);
-    let offset = 0;
-    for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
-    return bytes;
+    return readArchiveEntry(entry, maxBytes, this.controller.signal, t("文件太大，超出了预览限制"));
   }
   async text(path: string, maxBytes = 8 * MiB): Promise<string> {
     return new TextDecoder("utf-8", { fatal: true }).decode(await this.read(path, maxBytes));
   }
-  async image(path: string): Promise<string> {
-    if (this.images.has(path)) return this.images.get(path)!;
-    if (this.pendingImages.has(path)) return this.pendingImages.get(path)!;
-    const pending = (async () => {
-      const bytes = await this.read(path, 32 * MiB);
-      const mime = rasterMime(bytes);
-      if (!mime) throw new Error(t("这种图片格式暂时无法预览"));
-      if (this.closed) throw new DOMException("Aborted", "AbortError");
-      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-      this.images.set(path, url);
-      return url;
-    })();
-    this.pendingImages.set(path, pending);
-    try { return await pending; } finally { this.pendingImages.delete(path); }
-  }
-  releaseImage(url: string): void {
-    for (const [path, value] of this.images) if (value === url) { URL.revokeObjectURL(url); this.images.delete(path); }
+  // An old chapter and its replacement may await the same illustration.
+  // Releasing the old page must not revoke the new page's image.
+  async image(path: string): Promise<ArchiveImage> {
+    let image = this.images.get(path);
+    if (!image) {
+      const shared: SharedImage = {
+        users: 0, url: "",
+        ready: this.read(path, 32 * MiB).then(bytes => {
+          const mime = rasterMime(bytes);
+          if (!mime) throw new Error(t("这种图片格式暂时无法预览"));
+          if (this.closed) throw new DOMException("Aborted", "AbortError");
+          shared.url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+        }).catch(error => {
+          this.images.delete(path);
+          throw error;
+        }),
+      };
+      this.images.set(path, shared);
+      image = shared;
+    }
+    const held = image;
+    held.users++;
+    await held.ready;
+    if (this.closed) throw new DOMException("Aborted", "AbortError");
+    let released = false;
+    return { url: held.url, release: () => {
+      if (released || this.closed) return;
+      released = true;
+      if (--held.users) return;
+      this.images.delete(path);
+      URL.revokeObjectURL(held.url);
+    } };
   }
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     this.controller.abort(); this.detach?.();
-    for (const url of this.images.values()) URL.revokeObjectURL(url);
+    for (const { url } of this.images.values()) if (url) URL.revokeObjectURL(url);
     this.images.clear(); this.files.clear();
     await this.zip?.close().catch(() => undefined);
   }

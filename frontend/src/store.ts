@@ -9807,6 +9807,20 @@ export const viewer = reactive({
   openedId: "",
 });
 
+// Both the controls and stepViewer use this position. Stepping through a
+// folder normally only needs to check the adjacent item, not scan every file.
+export const viewerIndex = computed<number>((previous) => {
+  const id = viewer.entry?.id;
+  if (!id) return -1;
+  const rows = viewer.siblings;
+  if (previous !== undefined && previous >= 0) {
+    if (rows[previous]?.id === id) return previous;
+    if (rows[previous + 1]?.id === id) return previous + 1;
+    if (rows[previous - 1]?.id === id) return previous - 1;
+  }
+  return rows.findIndex(row => row.id === id);
+});
+
 let viewerSerial = 0;
 let viewerFolderSerial = 0;
 let viewerFolderDeferred = false;
@@ -9816,9 +9830,14 @@ function viewerImageVersion(entry: Entry) {
   return `${entry.modifiedTime}:${entry.size}`;
 }
 
-function releaseViewerImage(url: string) {
-  viewer.images = viewer.images.filter((image) => image.url !== url);
-  void DriveService.ClosePreview(url).catch(() => undefined);
+// Keep the current proxy alive even if its decoded image exceeds the budget.
+function releaseViewerImages(keep: string) {
+  const images = viewer.images;
+  if (!images.length || (images.length === 1 && images[0].url === keep)) return;
+  viewer.images = keep ? images.filter(image => image.url === keep) : [];
+  for (const image of images) {
+    if (image.url !== keep) void DriveService.ClosePreview(image.url).catch(() => undefined);
+  }
 }
 
 /** Retain only successfully loaded images, within this viewer's account/session. */
@@ -9832,12 +9851,15 @@ export function rememberViewerImage(url: string, w: number, h: number) {
     id: entry.id, version: viewerImageVersion(entry), name: entry.name, url, natural,
     bytes: Math.max(0, entry.size) + w * h * 4,
   });
-  // LRU: 8 images / ~128 MiB, except the currently displayed image itself.
+  // Keep up to eight small images or ~64 MiB. Preserve instant back/forward
+  // for two larger photos if the pair still fits the former 128 MiB limit.
   let bytes = viewer.images.reduce((sum, image) => sum + image.bytes, 0);
-  while (viewer.images.length > 1 && (viewer.images.length > 8 || bytes > 128 * 1024 * 1024)) {
-    const oldest = viewer.images[0];
+  while (viewer.images.length > 1) {
+    const budget = viewer.images.length === 2 ? 128 : 64;
+    if (viewer.images.length <= 8 && bytes <= budget * 1024 * 1024) break;
+    const oldest = viewer.images.shift()!;
     bytes -= oldest.bytes;
-    releaseViewerImage(oldest.url);
+    void DriveService.ClosePreview(oldest.url).catch(() => undefined);
   }
 }
 
@@ -9870,8 +9892,9 @@ export async function openViewer(entry: Entry, siblings?: Entry[]): Promise<bool
     viewer.source = entry.path || (drive.trail.at(-1)?.id === entry.parentId
       ? [t("全部文件"), ...drive.trail.map((c) => c.name)].join(" / ")
       : t("所在文件夹"));
-    viewer.siblings = (siblings ?? visibleFiles.value).filter((e) => e.preview && e.parentId === entry.parentId);
-    if (!viewer.siblings.some((e) => e.id === entry.id)) viewer.siblings.push(entry);
+    const files = (siblings ?? visibleFiles.value).filter((e) => e.preview && e.parentId === entry.parentId);
+    if (!files.some((e) => e.id === entry.id)) files.push(entry);
+    viewer.siblings = markRaw(files);
   }
   if (viewer.entry?.id !== entry.id) resetViewerCopilot();
   viewer.entry = entry;
@@ -9928,7 +9951,9 @@ async function readViewerFolder() {
       offset = page.offset + entries.length;
       const next = page.nextPageToken;
       const done = page.live ? !next : offset >= page.total || entries.length === 0;
-      if (done || !lazy || viewer.navigation) viewer.siblings = sortEntries([...rows.values()], viewer.sort, viewer.asc);
+      // Folder pages replace the snapshot; proxying every thumbnail entry
+      // would make even a single cursor lookup retain all the row proxies.
+      if (done || !lazy || viewer.navigation) viewer.siblings = markRaw(sortEntries(rows.values(), viewer.sort, viewer.asc));
       if (done) break;
       if (page.live) {
         if (seen.has(next)) throw new Error(t("文件列表未能继续加载"));
@@ -9992,7 +10017,7 @@ function applyViewerSnapshot(state: ViewerWindowState) {
   // Standalone shortcuts have no browser snapshot. Fetch siblings only
   // if the user opens the list, not on every PDF or text preview.
   viewerFolderDeferred = state.siblings === null && !viewer.navigation;
-  viewer.siblings = state.siblings ?? [state.entry];
+  viewer.siblings = markRaw(state.siblings ?? [state.entry]);
   viewer.folderId = state.entry.parentId;
   viewer.source = state.source;
   viewer.sort = state.sort as SortKey;
@@ -10047,8 +10072,12 @@ export async function loadViewer(fresh = true) {
   if (previous && !viewer.images.some((image) => image.url === previous)) {
     void DriveService.ClosePreview(previous).catch(() => undefined);
   }
-  for (const image of [...viewer.images]) {
-    if (image.id === entry?.id && (fresh || image.version !== viewerImageVersion(entry))) releaseViewerImage(image.url);
+  const at = viewer.images.findIndex(image => image.id === entry?.id);
+  let cached = at < 0 ? undefined : viewer.images[at];
+  if (cached && entry && (fresh || cached.version !== viewerImageVersion(entry))) {
+    viewer.images.splice(at, 1);
+    void DriveService.ClosePreview(cached.url).catch(() => undefined);
+    cached = undefined;
   }
   viewer.url = "";
   viewer.text = null;
@@ -10056,9 +10085,8 @@ export async function loadViewer(fresh = true) {
   viewer.error = "";
   viewer.loading = false;
   if (!entry || viewer.kind === "unsupported") return;
-  const cached = viewer.kind === "image" && !viewer.comic ? viewer.images.find((image) => image.id === entry.id) : undefined;
-  if (cached) {
-    viewer.images = [...viewer.images.filter((image) => image !== cached), cached];
+  if (cached && viewer.kind === "image" && !viewer.comic) {
+    if (at !== viewer.images.length - 1) viewer.images.push(...viewer.images.splice(at, 1));
     viewer.natural = cached.natural;
     viewer.url = cached.url;
     return;
@@ -10103,7 +10131,7 @@ export function closeViewer() {
   viewer.error = "";
   viewer.loading = false;
   const retained = viewer.images.some((image) => image.url === previous);
-  for (const image of [...viewer.images]) releaseViewerImage(image.url);
+  releaseViewerImages("");
   if (previous && !retained) void DriveService.ClosePreview(previous).catch(() => undefined);
   if (inViewerWindow) {
     void Window.Close();
@@ -10130,7 +10158,7 @@ watch(
 
 export function stepViewer(delta: number) {
   if (!viewer.entry) return;
-  const i = viewer.siblings.findIndex((e) => e.id === viewer.entry!.id);
+  const i = viewerIndex.value;
   const next = i < 0 ? undefined : viewer.siblings[i + delta];
   if (next) void openViewer(next);
 }

@@ -11,20 +11,25 @@ import { N_, t } from "../i18n";
 import Icon from "./Icon.vue";
 import Orbit from "./Orbit.vue";
 import MarkdownDoc from "./MarkdownDoc";
-import BookReader from "./BookReader.vue";
-import ComicReader from "./ComicReader.vue";
-import TableReader from "./TableReader.vue";
-import OfficeReader from "./OfficeReader.vue";
-import PdfReader from "./PdfReader.vue";
-import TimedTextReader from "./TimedTextReader.vue";
+import { lazyView } from "../lazyView";
 import { DriveService } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import Thumb from "./Thumb.vue";
+import { useWindowedSection } from "../fileWindows";
 import { kindLabel } from "../format";
 import { WORKSPACE_QUERY, isTyping, onMac, onWindows, useMedia } from "../dom";
 import { parseMarkdown } from "../markdown";
 import { fitScale, unsupportedCopy, viewerBadge, zoomIn, zoomLabel, zoomOut, type Zoom } from "../viewer";
-import { closeViewer, drive, inViewerWindow, loadViewer, loadViewerFolder, notify, openViewer, popOutViewer, rememberViewerImage, resolveMarkdownImage, returnViewerToMain, setTextWrap, stepViewer, toggleViewerNavigation, ui, viewer, wholeDrive, type Route } from "../store";
+import { closeViewer, drive, inViewerWindow, loadViewer, loadViewerFolder, notify, openViewer, popOutViewer, rememberViewerImage, resolveMarkdownImage, returnViewerToMain, setTextWrap, stepViewer, toggleViewerNavigation, ui, viewer, viewerIndex as index, wholeDrive, type Route } from "../store";
 import type { Entry } from "../../bindings/github.com/tonyflux/pkp/internal/services";
+
+// Keep the shell synchronous for window handoff, but don't initialise
+// PDF.js, ZIP and Office just to show a picture or browse a directory.
+const BookReader = lazyView(() => import("./BookReader.vue"));
+const ComicReader = lazyView(() => import("./ComicReader.vue"));
+const TableReader = lazyView(() => import("./TableReader.vue"));
+const OfficeReader = lazyView(() => import("./OfficeReader.vue"));
+const PdfReader = lazyView(() => import("./PdfReader.vue"));
+const TimedTextReader = lazyView(() => import("./TimedTextReader.vue"));
 
 const entry = computed(() => viewer.entry);
 const kind = computed(() => viewer.kind);
@@ -54,19 +59,28 @@ const from = computed(() => {
   return drive.trail.at(-1)?.name ?? t("全部文件");
 });
 
-const index = computed(() => viewer.siblings.findIndex((e) => e.id === entry.value?.id));
 const canPrev = computed(() => index.value > 0);
 const canNext = computed(() => index.value >= 0 && index.value < viewer.siblings.length - 1);
-const fileList = ref<HTMLElement>();
+const { scroller: fileList, section, scheduleDraw } = useWindowedSection(
+  computed(() => viewer.navigation ? viewer.siblings : []), () => "navigation",
+);
+const { element: navRows, cells } = section;
 const navigationButton = ref<HTMLButtonElement>();
 const backTitle = computed(() => inViewerWindow ? t("关闭查看窗口（Esc）") : t("返回{from}（Esc）", { from: from.value }));
-watch(
-  () => [viewer.entry?.id, viewer.navigation],
-  async () => {
+watch([() => viewer.entry?.id, () => viewer.navigation, index], async () => {
+  if (!viewer.navigation) return;
+  await nextTick();
+  const root = fileList.value;
+  if (!root || index.value < 0) return;
+  if (!root.querySelector("[aria-current='true']")) {
+    // Mount a distant selection first, then align the real button.
+    const top = section.position(index.value);
+    root.scrollTop = top < root.scrollTop ? top : top - root.clientHeight;
+    section.draw(root);
     await nextTick();
-    fileList.value?.querySelector<HTMLElement>("[aria-current='true']")?.scrollIntoView({ block: "nearest" });
-  },
-);
+  }
+  root.querySelector<HTMLElement>("[aria-current='true']")?.scrollIntoView({ block: "nearest" });
+}, { immediate: true });
 
 function chooseFile(file: Entry) {
   if (file.id !== entry.value?.id) void openViewer(file);
@@ -85,13 +99,14 @@ let sizer: ResizeObserver | undefined;
 
 // What failed after the bytes arrived (the read itself failing is viewer.error).
 const imageFailed = ref(false);
-// The picture is decoded, or the PDF frame has loaded: the Receiving pill goes.
-const arrived = ref(false);
+// Only lay out the image once its dimensions are known. A hidden non-lazy
+// image still loads, without moving the stage's scrollbars while it decodes.
+const arrived = ref(viewer.images.some(image => image.url === viewer.url));
 const zoom = ref<Zoom>("fit");
 const pictures = computed(() => {
-  const images = viewer.images.map((image) => ({ url: image.url, name: image.name }));
+  const images = viewer.images;
   if (kind.value === "image" && viewer.url && !images.some((image) => image.url === viewer.url)) {
-    images.push({ url: viewer.url, name: entry.value?.name ?? "" });
+    return [...images, { url: viewer.url, name: entry.value?.name ?? "" }];
   }
   return images;
 });
@@ -137,6 +152,12 @@ const nextOut = computed(() => (zoomable.value ? zoomOut(zoom.value, fit.value) 
 function onImageLoad(event: Event) {
   const img = event.target as HTMLImageElement;
   if (img.getAttribute("src") !== viewer.url) return;
+  // Local images can decode before the first ResizeObserver delivery. Fit
+  // them before revealing the pixels, not a frame after showing full size.
+  if (!box.value.w && stage.value) {
+    const bounds = stage.value.getBoundingClientRect();
+    box.value = { w: bounds.width, h: bounds.height };
+  }
   rememberViewerImage(viewer.url, img.naturalWidth, img.naturalHeight);
   arrived.value = true;
 }
@@ -299,13 +320,18 @@ watch(
 // whichever element is there.
 watch(stage, (el, old) => {
   if (old) sizer?.unobserve(old);
-  if (el) sizer?.observe(el);
+  if (el) sizer?.observe(el, { box: "border-box" });
 });
 
 onMounted(() => {
   window.addEventListener("keydown", onKey);
-  sizer = new ResizeObserver(([e]) => (box.value = { w: e.contentRect.width, h: e.contentRect.height }));
-  if (stage.value) sizer.observe(stage.value);
+  // The fitted image determines whether scrollbars are needed. Measuring
+  // the inner scrollport here would make it resize its own observer.
+  sizer = new ResizeObserver(([e]) => {
+    const bounds = e.target.getBoundingClientRect();
+    box.value = { w: bounds.width, h: bounds.height };
+  });
+  if (stage.value) sizer.observe(stage.value, { box: "border-box" });
 });
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey);
@@ -345,7 +371,7 @@ onBeforeUnmount(() => {
 
     <div v-if="entry" class="card">
       <div class="body">
-        <nav v-if="viewer.navigation" id="viewer-files" ref="fileList" class="file-navigation" :aria-label="t('所在文件夹的文件')">
+        <nav v-if="viewer.navigation" id="viewer-files" class="file-navigation" :aria-label="t('所在文件夹的文件')">
           <div class="navigation-head">
             <strong>{{ t("当前文件夹") }}</strong>
             <span class="tnum">{{ viewer.siblings.length }}</span>
@@ -355,10 +381,13 @@ onBeforeUnmount(() => {
           <div v-if="viewer.folderError" class="navigation-status" role="alert">
             <span>{{ viewer.folderError }}</span><button @click="loadViewerFolder">{{ t("重试") }}</button>
           </div>
-          <div class="navigation-items">
+          <div ref="fileList" class="navigation-items" @scroll.passive="scheduleDraw" @focusin="scheduleDraw">
+            <div ref="navRows" class="navigation-rows">
+            <template v-for="{ item: file, index: i, space, spacerKey } in cells" :key="file?.id ?? spacerKey">
+            <div v-if="!file" aria-hidden="true" :style="{ height: `${space}px` }" />
             <button
-              v-for="file in viewer.siblings"
-              :key="file.id"
+              v-else
+              :data-index="i"
               class="navigation-file"
               :class="{ current: file.id === entry.id, 'navigation-image': file.preview === 'image' }"
               :aria-current="file.id === entry.id ? 'true' : undefined"
@@ -371,6 +400,8 @@ onBeforeUnmount(() => {
               </span>
               <span class="navigation-name">{{ file.name }}</span>
             </button>
+            </template>
+            </div>
           </div>
         </nav>
         <nav v-if="kind === 'markdown' && mode === 'read' && hasOutline && tocOpen" class="toc" :aria-label="t('目录')">
@@ -465,7 +496,7 @@ onBeforeUnmount(() => {
           <figure
             v-for="picture in pictures"
             :key="picture.url"
-            v-show="kind === 'image' && !viewer.comic && ready && !imageFailed && picture.url === viewer.url"
+            v-show="kind === 'image' && !viewer.comic && ready && arrived && !imageFailed && picture.url === viewer.url"
             class="picture"
           >
             <img
@@ -736,6 +767,12 @@ h1 {
   overflow-y: auto;
   padding: 4px 8px 8px;
 }
+.navigation-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 6px;
+  margin: 3px 0;
+}
 .navigation-file {
   width: 100%;
   min-width: 0;
@@ -744,7 +781,6 @@ h1 {
   text-align: left;
   gap: 10px;
   border-radius: 10px;
-  margin: 3px 0;
   padding: 7px;
   background: transparent;
   border: 1px solid transparent;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { t } from "../i18n";
-import { errorMessage, loadReading, saveReading, type ConsumptionEntry } from "../consumption";
+import { errorMessage, loadReading, saveReading, type ArchiveImage, type ConsumptionEntry } from "../consumption";
 import { BOOK_ENCODINGS, cooperative, TextBook, textPageEnd, type BookEncoding } from "../reader-book-text";
 import { epubPages, openEpub, type EpubBook, type EpubPage } from "../reader-book-epub";
 
@@ -24,7 +24,7 @@ const hitPage = ref(0), tocPage = ref(0), searchScanned = ref(0), searchLimited 
 let textBook: TextBook | undefined, epub: EpubBook | undefined, pages: EpubPage[] = [], pagesChapter = -1;
 let lifetime = new AbortController(), operation: AbortController | undefined;
 let generation = 0, navigation = 0, disposed = false;
-let imageUrls: string[] = [];
+const images: ArchiveImage[] = [];
 let persistTimer: ReturnType<typeof setTimeout> | undefined;
 const stateKey = computed(() => `${props.identity}.book.${props.format}`);
 let activeStateKey = "";
@@ -88,8 +88,8 @@ async function go(targetChapter: number, targetOffset = 0, fragment = "", scroll
       pages = loaded; pagesChapter = targetChapter; pageCount.value = pages.length;
       const anchorPage = fragment ? pages.findIndex(page => page.ids.includes(fragment)) : -1;
       chapter.value = targetChapter; offset.value = anchorPage >= 0 ? anchorPage : Math.max(0, Math.min(pages.length - 1, targetOffset));
-      for (const url of imageUrls) book.archive.releaseImage(url);
-      imageUrls = [];
+      for (const image of images) image.release();
+      images.length = 0;
       html.value = pages[offset.value].html;
       section.value = "";
     }
@@ -101,10 +101,11 @@ async function go(targetChapter: number, targetOffset = 0, fragment = "", scroll
     if (epub && article.value) {
       const book = epub;
       for (const image of Array.from(article.value.querySelectorAll<HTMLImageElement>("img[data-book-image]"))) {
+        if (current !== generation || request !== navigation) return;
         try {
-          const url = await book.archive.image(image.dataset.bookImage!);
-          if (current !== generation || request !== navigation) { book.archive.releaseImage(url); continue; }
-          imageUrls.push(url); image.src = url;
+          const asset = await book.archive.image(image.dataset.bookImage!);
+          if (current !== generation || request !== navigation) { asset.release(); return; }
+          images.push(asset); image.src = asset.url;
         } catch (failure) { if (current === generation && request === navigation && !lifetime.signal.aborted) image.alt = image.alt || errorMessage(failure); }
       }
     }
@@ -225,7 +226,7 @@ async function load() {
   const old = epub; epub = undefined; textBook = undefined;
   if (old) void old.archive.close();
   lifetime = new AbortController(); const signal = lifetime.signal, current = ++generation;
-  ++navigation; imageUrls = []; pages = []; pagesChapter = -1;
+  ++navigation; images.length = 0; pages = []; pagesChapter = -1;
   html.value = ""; section.value = ""; error.value = ""; toc.value = []; results.value = []; searchDone.value = false;
   chapter.value = 0; offset.value = 0; knownSegments.value = 0; textComplete.value = false; textProgress.value = 0; tocPage.value = 0;
   loading.value = true; navigating.value = false;

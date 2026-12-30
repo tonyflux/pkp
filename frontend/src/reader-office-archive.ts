@@ -1,6 +1,6 @@
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from "@zip.js/zip.js";
-import type { Entry, FileEntry } from "@zip.js/zip.js";
-import { rasterMime, readBounded, resolvePart } from "./consumption";
+import type { Entry } from "@zip.js/zip.js";
+import { rasterMime, readArchiveEntry, readBounded, resolvePart } from "./consumption";
 import { t } from "./i18n";
 import { checkXmlComplexity } from "./reader-xml";
 
@@ -87,14 +87,13 @@ export async function loadOfficePackage(url: string, signal: AbortSignal): Promi
       if (entry.directory) continue;
       const path = entry.filename;
       if (/\.(?:xml|rels)$/i.test(path) && (/^word\//.test(path) || ["[Content_Types].xml", "_rels/.rels", "docProps/app.xml"].includes(path)) && !/(?:embeddings|activeX|customXml|webExtensions)\//i.test(path)) {
-        if (entry.uncompressedSize > OFFICE_LIMITS.xml) throw new Error(t("office|文档太大或太长，超出了预览上限"));
-        const data = await extractOfficeEntry(entry, OFFICE_LIMITS.xml, signal);
+        const data = await readArchiveEntry(entry, OFFICE_LIMITS.xml, signal, t("office|文档太大或太长，超出了预览上限"));
         const source = new TextDecoder("utf-8", { fatal: true }).decode(data);
         xmlNodes += checkXmlComplexity(source, OFFICE_LIMITS.nodes - xmlNodes);
         if (namespaces[parseOfficeXml(source).documentElement.namespaceURI ?? ""] !== true) continue;
         rawXml.set(path, source); retained.add(path);
       } else if (/^word\/media\//.test(path) && /\.(?:png|jpe?g|gif|webp|bmp)$/i.test(path)) {
-        const data = await extractOfficeEntry(entry, OFFICE_LIMITS.member, signal);
+        const data = await readArchiveEntry(entry, OFFICE_LIMITS.member, signal, t("office|文档太大或太长，超出了预览上限"));
         if (rasterMime(data)) { files.set(path, data); retained.add(path); }
       }
     }
@@ -106,18 +105,4 @@ export async function loadOfficePackage(url: string, signal: AbortSignal): Promi
     const result = await writer.close(); outputClosed = true;
     return { bytes: result };
   } finally { await reader.close(); if (!outputClosed) await writer.close().catch(() => undefined); }
-}
-async function extractOfficeEntry(entry: FileEntry, maximum: number, signal: AbortSignal): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  const writable = new WritableStream<Uint8Array>({ write(chunk) {
-    size += chunk.byteLength;
-    if (size > maximum || size > entry.uncompressedSize) throw new Error(t("office|文档太大或太长，超出了预览上限"));
-    chunks.push(chunk);
-  } });
-  await entry.getData({ writable }, { signal, checkSignature: true });
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return bytes;
 }
