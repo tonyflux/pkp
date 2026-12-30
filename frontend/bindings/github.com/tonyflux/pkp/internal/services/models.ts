@@ -966,6 +966,7 @@ export interface CrashFeedbackReport {
     "text": string;
     "path": string;
     "truncated": boolean;
+    "startup": boolean;
 }
 
 /**

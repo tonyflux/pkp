@@ -4,7 +4,7 @@ import { Call } from "@wailsio/runtime";
 import AssistantSheet from "./AssistantSheet.vue";
 import { t } from "../i18n";
 
-interface CrashReport { id: string; text: string; path: string; truncated: boolean }
+interface CrashReport { id: string; text: string; path: string; truncated: boolean; startup: boolean }
 const props = defineProps<{ active: boolean }>();
 const emit = defineEmits<{ (e: "open-change", open: boolean): void; (e: "sent"): void }>();
 const service = "github.com/tonyflux/pkp/internal/services.CrashFeedbackService.";
@@ -75,7 +75,7 @@ watch(() => props.active && (!!report.value || (busy.value && !checked.value)), 
 <template>
   <AssistantSheet v-if="active && report" labelledby="crash-feedback-title" :dismissable="!busy" @close="finish(false)">
     <span class="sheet-eyebrow">{{ t("崩溃反馈") }}</span>
-    <h2 id="crash-feedback-title">{{ t("上次运行时发生了崩溃") }}</h2>
+    <h2 id="crash-feedback-title">{{ report.startup ? t("主窗口曾遇到加载问题") : t("上次运行时发生了崩溃") }}</h2>
     <p class="sheet-lede">{{ t("点击「发送报告」前不会上传任何数据；发送后报告将经由 Cloudflare 提交给开发者。") }}</p>
     <p class="sheet-small">{{ t("报告可能包含文件路径、账号等隐私信息，可在下方文本框中直接删改，仅发送编辑后的内容。") }}</p>
     <p class="sheet-small">{{ t("此为手动反馈通道，与使用统计相互独立；关闭统计后仍可正常发送。") }}</p>
