@@ -106,6 +106,9 @@ func (d *DriveService) SignIn(req SignInRequest) (SignInResult, error) {
 		return failed("cancelled", ""), nil
 	}
 	defer d.cancelAttempt(attempt)
+	if d.LocalSettings().settingsUnreadable {
+		return SignInResult{}, errSettingsRead
+	}
 	login := strings.TrimSpace(req.Login)
 	label := strings.TrimSpace(req.Label)
 	var target *accountSession
@@ -192,6 +195,9 @@ func (d *DriveService) finishSignIn(trial *drive.TokenManager, tok drive.Token, 
 	if options != nil && d.menu != nil && d.menu.main != nil {
 		d.menu.main.EmitEvent(EventPasswordCommitting, attempt.seq)
 	}
+	if options == nil && d.LocalSettings().settingsUnreadable {
+		return failed("other", errSettingsRead.Error())
+	}
 	if seedQR {
 		if err := trial.Seed(tok); err != nil {
 			return failed("other", i18n.T("无法保存登录信息，请重试"))
@@ -222,9 +228,12 @@ func (d *DriveService) finishSignIn(trial *drive.TokenManager, tok drive.Token, 
 		warning = d.rememberLogin(s, login, password, options.AutoSignIn, old.hasPasswordKey() && old.Login == login)
 	}
 	s.mu.Lock()
-	s.licenseGeneration++
+	s.cloudGeneration++
+	s.resetPersonalLocked()
+	s.stopPKPLocked()
 	s.mu.Unlock()
 	d.refreshProfile(s)
+	d.startPKP(s, true)
 	d.emitAccounts()
 	res := s.signInResult(d.Status(), existing != nil, warning)
 	if res.Failure == "" {
@@ -423,8 +432,8 @@ func (d *DriveService) deleteLoginPassword(login string) error {
 // stays addressable for retry, but is no longer offered or used at startup.
 func (d *DriveService) preparePassword(existing *accountSession, old *accountRecord, login string, opts SignInOptions) error {
 	settings := d.LocalSettings()
-	if settings.readErr != nil {
-		return settings.readErr
+	if settings.settingsUnreadable {
+		return errSettingsRead
 	}
 	noRemember, noAuto := !opts.Remember, !opts.Remember || !opts.AutoSignIn
 	legacy := settings.SignInAccount

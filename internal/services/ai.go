@@ -270,16 +270,16 @@ func (d *DriveService) SetAIKey(key string) (AISettings, error) {
 	}
 	d.settingsMu.Lock()
 	defer d.settingsMu.Unlock()
-	s := d.readSettings()
-	if s.readErr != nil {
-		return d.aiSettings(s), s.readErr
+	s, err := d.readSettingsStrict()
+	if err != nil {
+		return AISettings{}, errSettingsRead
 	}
 	if key == "" {
 		if err := d.forgetAIKey(); err != nil {
 			return d.aiSettings(s), err
 		}
 		s.AIKeyFor = ""
-		err := d.writeSettings(s)
+		err = d.writeSettings(s)
 		return d.aiSettings(d.readSettings()), err
 	}
 	// The security tool's complaint may quote what it was given, so the
@@ -514,9 +514,9 @@ func (d *DriveService) startAICall(id string) (context.Context, func(), error) {
 func (d *DriveService) changeAISettings(change func(*LocalSettings) error) (AISettings, error) {
 	d.settingsMu.Lock()
 	defer d.settingsMu.Unlock()
-	s := d.readSettings()
-	if s.readErr != nil {
-		return d.aiSettings(s), s.readErr
+	s, err := d.readSettingsStrict()
+	if err != nil {
+		return AISettings{}, errSettingsRead
 	}
 	if err := change(&s); err != nil {
 		return d.aiSettings(s), err
@@ -533,9 +533,13 @@ func (d *DriveService) changeAISettings(change func(*LocalSettings) error) (AISe
 func (d *DriveService) rememberAICapability(capKey string, change func(*AICapability)) AICapability {
 	d.settingsMu.Lock()
 	defer d.settingsMu.Unlock()
-	s := d.readSettings()
+	s, err := d.readSettingsStrict()
 	c, known := s.AICapabilities[capKey]
 	change(&c)
+	if err != nil {
+		d.log.Warn("ai: settings unreadable, not saving model capabilities", "error", err)
+		return c
+	}
 	if s.AICapabilities == nil || (!known && len(s.AICapabilities) >= maxAICapabilities) {
 		s.AICapabilities = map[string]AICapability{}
 	}

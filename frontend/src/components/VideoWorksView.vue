@@ -63,9 +63,9 @@ function back() {
   selected.value = "";
 }
 
-async function start(value: LibraryVersion) {
+async function start(value: LibraryVersion, intent?: "resume" | "start") {
   if (!usable.value || !work.value || !work.value.episodes.some((episode) => episode.versions.some((version) => version.entry.id === value.entry.id))) return;
-  await play(value.entry, libraryQueue(work.value, value), value.progress ? value.history!.position : 0);
+  await play(value.entry, libraryQueue(work.value, value), intent ?? (value.progress ? "resume" : undefined));
 }
 
 async function locate(value: LibraryVersion) {
@@ -181,7 +181,7 @@ useCommand("back", () => { if (ui.route === "files" && videoWorksShown.value && 
         <div class="work-actions">
           <span class="type">{{ work.type === 'unknown' ? t("未识别") : work.type === 'series' ? t("剧集") : t("电影") }}</span>
           <span>{{ t("已看完 {done} / {total} 集", { done: work.episodes.filter((episode) => episode.finished).length, total: work.episodes.length }) }}</span>
-          <button class="primary" :disabled="!usable" @click="start(continueLibrary(work))"><Icon name="play" :size="15" filled />{{ work.progress ? t("继续播放") : t("从头播放") }}</button>
+          <button class="primary" :disabled="!usable" @click="start(continueLibrary(work), work.progress ? 'resume' : 'start')"><Icon name="play" :size="15" filled />{{ work.progress ? t("继续播放") : t("从头播放") }}</button>
         </div>
         <p v-if="work.type === 'unknown'" class="explain">{{ t("无法可靠识别的文件单独保留。可手动分组，不会更改云盘文件。") }}</p>
         <div v-if="work.type === 'series'" class="seasons" role="group" :aria-label="t('季')">

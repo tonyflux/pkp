@@ -15,6 +15,7 @@ import Orbit from "./Orbit.vue";
 import RangeSlider from "./RangeSlider.vue";
 import SelectMenu from "./SelectMenu.vue";
 import SeekSettings from "./SeekSettings.vue";
+import PlaybackResumeToast from "./PlaybackResumeToast.vue";
 import SpeedOptions from "./SpeedOptions.vue";
 import { Window } from "@wailsio/runtime";
 import Thumb from "./Thumb.vue";
@@ -35,6 +36,7 @@ import {
   playingOwner,
   playNextTrack,
   playPreviousTrack,
+  resumeToast,
   setFullscreen,
   setPlayMode,
   stopPlayback,
@@ -385,6 +387,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         </div>
       </aside>
     </main>
+    <PlaybackResumeToast v-if="resumeToast" :key="resumeToast.id" :notice="resumeToast" class="music-resume" />
   </section>
 </template>
 
@@ -401,6 +404,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
   --progress-from: var(--tone);
   --tone: color-mix(in srgb, var(--accent) 65%, white);
   container: music / size;
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -967,6 +971,13 @@ h1 {
   padding: 28px 18px 22px;
   border: 1px solid var(--line);
   background: #262628;
+}
+
+.music-resume {
+  position: absolute;
+  bottom: 24px;
+  right: 24px;
+  max-width: calc(100% - 48px);
 }
 
 .queue-top {

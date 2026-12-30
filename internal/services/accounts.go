@@ -80,6 +80,11 @@ type Account struct {
 	// NeedsPassword marks an account whose session ended: it stays listed,
 	// its uploads wait, and it needs sign-in again before anything of it works.
 	NeedsPassword bool `json:"needsPassword"`
+	// Only the public identity and its state cross the webview boundary.
+	PKPID        string `json:"pkpId,omitempty"`
+	PKPState     string `json:"pkpState,omitempty"`
+	Roaming      bool   `json:"roaming,omitempty"`
+	RoamingEpoch string `json:"roamingEpoch,omitempty"`
 	// UsedAt is when the account was last on screen, RFC 3339.
 	UsedAt string `json:"usedAt"`
 	// AIConsent is the account's Before Sending to AI choice for L1 metadata
@@ -120,6 +125,16 @@ type accountRecord struct {
 	// same for L2 content. Each account decides for its own files.
 	AIConsent        bool `json:"aiConsent,omitempty"`
 	AIContentConsent bool `json:"aiContentConsent,omitempty"`
+	// Empty asks once, "off" declines, otherwise the public key pinned on consent.
+	PersonalLogin string `json:"personalLogin,omitempty"`
+	// A legacy boolean or a different receiver cannot authorize this issuer.
+	IdentityIssuer string `json:"identityIssuer,omitempty"`
+	// Older sign-ins approved only manual backups. Edits are immutable once published.
+	Roaming bool `json:"roaming,omitempty"`
+	// Local consent generation, stable across restarts but not opt-out. Empty for legacy grants.
+	RoamingEpoch string                  `json:"roamingEpoch,omitempty"`
+	RoamingEdits map[string]roamingValue `json:"roamingEdits,omitempty"`
+	RoamingSeen  map[string]int64        `json:"roamingSeen,omitempty"`
 }
 
 type accountsFile struct {
@@ -157,12 +172,29 @@ type accountSession struct {
 	uploads *upload.Queue
 	// downloads is the account's Download to Computer queue; while the session needs
 	// a password, a closed one that only lists the records.
-	downloads *download.Queue
-	plays     *playLog
-	// licenseMu serializes explicit .pkp/license.json cloud operations for this session.
-	licenseMu sync.Mutex
-	// licenseGeneration also fences re-logins that reuse the client.
-	licenseGeneration uint64
+	downloads      *download.Queue
+	plays          *playLog
+	pkp            pkpSession
+	pkpState       string
+	pkpCancel      context.CancelFunc
+	licenseCancel  context.CancelFunc // license-only recovery, independent of login consent
+	licensePending bool               // a shared startup check has not finished yet
+	pkpSync        chan struct{}
+	pkpWG          sync.WaitGroup
+	pkpRun         sync.Mutex // serialize identity loops across re-authentication
+	pkpVault       sync.Mutex // fence a final cache write against opt-out
+	// Only uploads share the stage journal. A slow license verification must
+	// not block other services. When both are needed, take licenseMu first.
+	licenseMu           sync.Mutex
+	licenseDenials      map[string]licenseDenial // guarded by licenseMu
+	licenseDenialsDirty bool
+	cloudMu             sync.Mutex
+	// cloudGeneration also fences re-logins that reuse the client.
+	cloudGeneration uint64
+	personal        personalSession
+	personalCancel  context.CancelFunc
+	personalDone    chan struct{}
+	roamingRead     *roamingReadCache
 }
 
 func (s *accountSession) record() accountRecord {
@@ -254,6 +286,8 @@ func (s *accountSession) view(current bool) Account {
 		Avatar:           s.rec.Avatar,
 		Current:          current,
 		NeedsPassword:    s.needsPassword,
+		PKPID:            s.pkp.ID,
+		PKPState:         s.pkpState,
 		UsedAt:           s.rec.UsedAt,
 		AIConsent:        s.rec.AIConsent,
 		AIContentConsent: s.rec.AIContentConsent,
@@ -269,7 +303,13 @@ func (d *DriveService) Accounts() []Account {
 	d.mu.RUnlock()
 	out := make([]Account, 0, len(list))
 	for _, s := range list {
-		out = append(out, s.view(s == current))
+		account := s.view(s == current)
+		rec := s.record()
+		account.Roaming = rec.Roaming && !account.NeedsPassword && d.loginChoice(rec) == "on"
+		if account.Roaming {
+			account.RoamingEpoch = rec.RoamingEpoch
+		}
+		out = append(out, account)
 	}
 	return out
 }
@@ -293,8 +333,8 @@ func (d *DriveService) SwitchAccount(id string) (DriveStatus, error) {
 }
 
 func (d *DriveService) selectAccountLocked(s *accountSession) {
-	if d.current != s && d.shortcutCancel != nil {
-		d.shortcutCancel(context.Canceled)
+	if d.current != s {
+		d.stopWorkspaceOperationsLocked(context.Canceled)
 	}
 	d.current = s
 }
@@ -359,6 +399,13 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	if d.byKey(id) != s {
 		return d.Status(), errNoSuchAccount
 	}
+	settings := d.LocalSettings()
+	if settings.settingsUnreadable {
+		return d.Status(), errSettingsRead
+	}
+	if err := settings.roamingJournalError(); err != nil {
+		return d.Status(), err
+	}
 	// Resolve accepted sync writes while this account's queues and credentials
 	// are still available. Removing a relation never deletes completed files.
 	manager, err := d.syncManager()
@@ -382,17 +429,12 @@ func (d *DriveService) clearAccount(s *accountSession) error {
 	tokens, rec := s.tokens, s.rec
 	s.mu.RUnlock()
 	settings := d.LocalSettings()
-	if settings.readErr != nil {
-		return settings.readErr
+	if settings.settingsUnreadable {
+		return errSettingsRead
 	}
 	legacy := rec.Login != "" && settings.SignInAccount == rec.Login
 	if legacy || rec.hasPasswordKey() {
 		if err := d.deleteLoginPassword(rec.Login); err != nil {
-			return err
-		}
-	}
-	if legacy {
-		if err := d.updateSettings(func(ls *LocalSettings) { ls.SignInAccount = "" }); err != nil {
 			return err
 		}
 	}
@@ -408,6 +450,8 @@ func (d *DriveService) clearAccount(s *accountSession) error {
 	s.client, s.uploads, s.plays, s.password = nil, nil, nil, ""
 	s.needsPassword = true
 	s.rec.Remember, s.rec.AutoSignIn, s.rec.PasswordCleared = false, false, true
+	s.stopPKPLocked()
+	s.resetPersonalLocked()
 	s.sessionEpoch.Add(1)
 	s.mu.Unlock()
 	d.closeIndexLocked(s)
@@ -422,6 +466,17 @@ func (d *DriveService) clearAccount(s *accountSession) error {
 		s.mu.Lock()
 		s.downloads = nil
 		s.mu.Unlock()
+	}
+
+	s.pkpWG.Wait()
+	d.forgetIdentity(s.key, rec.UserID)
+	if err := d.updateSettings(func(ls *LocalSettings) {
+		delete(ls.nativePending, s.key)
+		if ls.SignInAccount == rec.Login {
+			ls.SignInAccount = ""
+		}
+	}); err != nil {
+		return err
 	}
 
 	// No concurrent metadata save may persist the temporary removal on failure.
@@ -493,6 +548,10 @@ func (d *DriveService) removeAccountFiles(key string) error {
 		d.accountFile(key, "index-", ".sqlite-shm"),
 		d.accountFile(key, "plays-", ".json"),
 		d.accountFile(key, "license-", ".json"),
+		d.accountFile(key, "license-denials-", ".json"),
+		d.accountFile(key, "license-denials-", ".json.tmp"),
+		d.accountFile(key, "pkp-stage-", ".json"),
+		d.accountFile(key, "pkp-stage-", ".json.tmp"),
 		d.accountFile(key, "uploads-", ".json"),
 		d.accountFile(key, "downloads-", ".json"),
 		d.organizePath(key),
@@ -620,7 +679,18 @@ func (d *DriveService) saveAccountsLocked() error {
 	if d.configErr != nil {
 		return nil
 	}
+	if err := d.writeAccounts(d.accountsSnapshot()); err != nil {
+		return err
+	}
+	d.unsavedOptOuts = nil
+	return nil
+}
+
+// Called under accountsMu. Consent changes persist the proposed snapshot
+// before publishing it, so a failed write can never authorize a later login.
+func (d *DriveService) accountsSnapshot() accountsFile {
 	d.mu.RLock()
+	defer d.mu.RUnlock()
 	file := accountsFile{Version: accountsVersion, Accounts: make([]accountRecord, 0, len(d.accounts))}
 	if d.current != nil {
 		file.Current = d.current.key
@@ -628,9 +698,7 @@ func (d *DriveService) saveAccountsLocked() error {
 	for _, s := range d.accounts {
 		file.Accounts = append(file.Accounts, s.record())
 	}
-	d.mu.RUnlock()
-
-	return d.writeAccounts(file)
+	return file
 }
 
 // writeAccounts replaces the list while accountsMu is held.
@@ -646,14 +714,18 @@ func (d *DriveService) writeAccounts(file accountsFile) error {
 }
 
 func (d *DriveService) replaceAccounts(data []byte) error {
+	if err := d.stageAccounts(data); err != nil {
+		return err
+	}
+	return os.Rename(d.accountsPath()+".tmp", d.accountsPath())
+}
+
+// Called under accountsMu. Consent can still be cancelled while writing.
+func (d *DriveService) stageAccounts(data []byte) error {
 	if err := os.MkdirAll(d.configDir, 0o700); err != nil {
 		return err
 	}
-	tmp := d.accountsPath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, d.accountsPath())
+	return os.WriteFile(d.accountsPath()+".tmp", data, 0o600)
 }
 
 func readAccounts(path string) (accountsFile, bool, error) {
@@ -717,8 +789,8 @@ func (d *DriveService) adoptLegacySession() (accountsFile, error) {
 		return file, errAccountsUnreadable
 	}
 	settings := d.LocalSettings()
-	if settings.readErr != nil {
-		return file, settings.readErr
+	if settings.settingsUnreadable {
+		return file, errSettingsRead
 	}
 	remember := !settings.NoRememberSignIn && settings.SignInAccount == tok.Username
 	now := time.Now().UTC().Format(time.RFC3339)

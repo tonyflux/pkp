@@ -9,5 +9,7 @@ export type {
     Node,
     Pair,
     Preview,
-    Progress
+    Progress,
+    RemovalItem,
+    RemovalReview
 } from "./models.js";

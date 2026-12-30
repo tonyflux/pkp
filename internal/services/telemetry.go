@@ -19,7 +19,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -90,7 +89,6 @@ type TelemetryService struct {
 	now    func() time.Time
 	client func() *http.Client
 
-	off  atomic.Bool
 	stop chan struct{}
 	wake chan struct{}
 	once sync.Once
@@ -98,6 +96,8 @@ type TelemetryService struct {
 	sendMu sync.Mutex
 	mu     sync.Mutex
 	// All setting, record, disk and cancellation changes are serialized by mu.
+	off        bool
+	suspended  bool
 	noticeSeen bool
 	rec        *telemetryRecord
 	dirty      bool
@@ -119,15 +119,25 @@ func NewTelemetryService(drive *DriveService, endpoint, version string) *Telemet
 		stop:     make(chan struct{}),
 		wake:     make(chan struct{}, 1),
 	}
-	settings := drive.LocalSettings()
-	u.off.Store(!settings.UsageStatsEnabled)
-	u.noticeSeen = settings.UsageStatsNoticeSeen
-	if settings.readErr == nil && u.endpoint != "" && u.off.Load() {
+	u.refreshSettingsLocked()
+	return u
+}
+
+// An unreadable policy suspends reporting without erasing activity. Retry
+// on the next foreground action or report, not after a confirmed opt-out.
+func (u *TelemetryService) refreshSettingsLocked() {
+	if u.off && !u.suspended {
+		return
+	}
+	s := u.drive.LocalSettings()
+	u.off, u.suspended = !s.UsageStatsEnabled, s.settingsUnreadable
+	u.noticeSeen = s.UsageStatsNoticeSeen
+	if u.endpoint != "" && u.off && !u.suspended {
+		u.rec, u.dirty = nil, false
 		if err := u.removeLocked(); err != nil {
 			u.log.Warn("telemetry: old activity not removed", "error", err)
 		}
 	}
-	return u
 }
 
 // ServiceStartup marks this local day active and sends asynchronously.
@@ -183,13 +193,14 @@ func (u *TelemetryService) loop() {
 func (u *TelemetryService) State() TelemetryState {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	u.refreshSettingsLocked()
 	return u.stateLocked()
 }
 
 func (u *TelemetryService) stateLocked() TelemetryState {
 	state := TelemetryState{
-		Enabled:     !u.off.Load(),
-		NeedsNotice: u.endpoint != "" && !u.off.Load() && !u.noticeSeen,
+		Enabled:     !u.off,
+		NeedsNotice: u.endpoint != "" && !u.off && !u.noticeSeen,
 		Available:   u.endpoint != "",
 		SendFailed:  u.sendFailed,
 	}
@@ -221,9 +232,18 @@ func (u *TelemetryService) SetEnabled(on bool) (TelemetryState, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	// Never reuse a leftover id after a failed migration cleanup.
-	if on && u.off.Load() {
-		if err := u.removeLocked(); err != nil {
+	if on && u.off {
+		u.drive.settingsMu.Lock()
+		s, err := u.drive.readSettingsStrict()
+		u.drive.settingsMu.Unlock()
+		if err != nil {
 			return u.stateLocked(), err
+		}
+		if !u.suspended || !s.UsageStatsEnabled {
+			if err := u.removeLocked(); err != nil {
+				return u.stateLocked(), err
+			}
+			u.rec, u.dirty = nil, false
 		}
 	}
 	if err := u.drive.updateSettings(func(s *LocalSettings) {
@@ -232,7 +252,7 @@ func (u *TelemetryService) SetEnabled(on bool) (TelemetryState, error) {
 	}); err != nil {
 		return u.stateLocked(), err
 	}
-	u.off.Store(!on)
+	u.off, u.suspended = !on, false
 	u.noticeSeen = true
 	if !on {
 		if u.cancelSend != nil {
@@ -272,12 +292,13 @@ func (u *TelemetryService) RecordActivity() {
 }
 
 func (u *TelemetryService) recordActivity(wake bool) {
-	if u.endpoint == "" || u.off.Load() {
+	if u.endpoint == "" {
 		return
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.off.Load() {
+	u.refreshSettingsLocked()
+	if u.off {
 		return
 	}
 	added, err := u.recordActivityLocked()
@@ -339,7 +360,8 @@ func (u *TelemetryService) send(ctx context.Context) (err error) {
 		return nil
 	default:
 	}
-	if u.endpoint == "" || u.off.Load() {
+	u.refreshSettingsLocked()
+	if u.endpoint == "" || u.off {
 		u.mu.Unlock()
 		return nil
 	}
@@ -376,7 +398,7 @@ func (u *TelemetryService) send(ctx context.Context) (err error) {
 	defer func() {
 		cancel()
 		u.mu.Lock()
-		if u.rec != nil && u.rec.Install == report.Install && !u.off.Load() {
+		if u.rec != nil && u.rec.Install == report.Install && !u.off {
 			u.sendFailed = !sentOK
 		}
 		u.cancelSend = nil
@@ -518,7 +540,7 @@ func (u *TelemetryService) pruneLocked() {
 
 // saveLocked writes telemetry.json when it changed; u.mu must be held.
 func (u *TelemetryService) saveLocked() error {
-	if u.off.Load() || u.rec == nil || !u.dirty {
+	if u.off || u.rec == nil || !u.dirty {
 		return nil
 	}
 	path, ok := u.path()

@@ -79,18 +79,38 @@ func (d *DriveService) SetSubtitleStyle(style SubtitleStyle) error {
 	if err := style.check(); err != nil {
 		return err
 	}
-	if err := d.updateSettings(func(s *LocalSettings) { s.SubtitleStyle = style }); err != nil {
-		return err
-	}
-	if d.player == nil {
+	return d.saveSettings(func(s *LocalSettings) { s.SubtitleStyle = style }, true)
+}
+
+// mpv can reject a property after accepting the earlier ones. Invalidate
+// even the previous style on error, so reverting it also reapplies all three.
+func (n *nativeSettings) applyStyle(style SubtitleStyle) error {
+	if n.setStyle == nil || n.applied == style {
 		return nil
 	}
-	return d.player.setSubtitleStyle(style)
+	if err := n.setStyle(style); err != nil {
+		n.applied = SubtitleStyle{}
+		return err
+	}
+	n.applied = style
+	return nil
+}
+
+// A style queued before startup can still fail when the core starts. Don't
+// invalidate a different style committed while the notification waited.
+func (n *nativeSettings) rejectStyle(style SubtitleStyle) {
+	n.mu.Lock()
+	if n.applied == style {
+		n.applied = SubtitleStyle{}
+	}
+	n.mu.Unlock()
 }
 
 // setSubtitleStyle makes style the one in use. Before mpv runs it is only
 // kept: ensureRunning applies it.
 func (p *PlayerService) setSubtitleStyle(style SubtitleStyle) error {
+	p.startMu.Lock()
+	defer p.startMu.Unlock()
 	p.mu.Lock()
 	p.state.SubtitleStyle = style
 	p.dirty = true

@@ -14,7 +14,17 @@ import (
 
 	"github.com/tonyflux/pkp/internal/drive"
 	"github.com/tonyflux/pkp/internal/index"
+	"github.com/tonyflux/pkp/internal/mpv"
 )
+
+// Seed a confirmed play with the test's timestamp.
+func (l *playLog) opened(rec playRecord) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.active = &rec
+	l.lastSample, l.remoteAt = time.Time{}, time.Time{}
+	return l.putLocked(rec, l.indexLocked(rec.FileID))
+}
 
 func TestPlayLogRoundTripsAndCaps(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "plays-dev.json")
@@ -24,8 +34,8 @@ func TestPlayLogRoundTripsAndCaps(t *testing.T) {
 	}
 	// Reopening moves a file to the top instead of duplicating it.
 	l.opened(playRecord{FileID: "f10", Name: "v10.mkv", Position: 5, Duration: 100})
-	l.progress("f10", 42, 0, time.Date(2026, 10, 13, 1, 0, 0, 0, time.UTC))
-	l.progress("unknown", 1, 1, time.Now())
+	l.progress(playTrack{fileID: "f10", record: l.active, position: 42}, time.Date(2026, 10, 13, 1, 0, 0, 0, time.UTC))
+	l.progress(playTrack{fileID: "unknown", position: 1, duration: 1}, time.Now())
 	l.forget("f53")
 
 	got := openPlayLog(path, quiet()).list()
@@ -91,12 +101,146 @@ func TestPlayTrackReportsEveryStepAndTheEnd(t *testing.T) {
 			t.Errorf("step %d (%+v) reported %v, want %v", i, s.state, got, s.want)
 		}
 	}
-	account, id, pos, dur, ok := tr.end()
-	if !ok || id != "f1" || pos != 35 || dur != 100 || account != "" {
-		t.Errorf("end = %q %s %v/%v %v", account, id, pos, dur, ok)
+	if got := tr.end(); !got.valid || got.fileID != "f1" || got.position != 35 || got.duration != 100 || got.account != "" {
+		t.Errorf("end = %+v", got)
 	}
-	if _, _, _, _, ok := tr.end(); ok {
+	if tr.end().valid {
 		t.Error("end must forget the file")
+	}
+}
+
+func TestShortcutFallbackProtectsCloudUntilProgress(t *testing.T) {
+	for _, start := range []float64{0, 60} {
+		t.Run(fmt.Sprint(start), func(t *testing.T) {
+			events := `{"events":[` + playEvent("f1", "2020-01-02T08:00:00Z", 2895, 6600, liveRef("f1")) + `]}`
+			d := playsService(t, events, 0)
+			owner, _ := d.active()
+			l := owner.playLog()
+			if start != 0 {
+				if err := l.opened(playRecord{FileID: "f1", Position: start, PlayedAt: "2020-01-01T08:00:00Z"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := l.list()
+			rec := l.beginOpen("f1")
+			rec.Name = "clip.mp4"
+			if err := l.activate(rec, true); err != nil {
+				t.Fatal(err)
+			}
+			l.releaseOpen(rec)
+			p := &PlayerService{onPlayback: d.notePlayback}
+			d.player = p
+			p.track = playTrack{fileID: "f1", account: owner.key, saved: start, record: rec, fallback: true}
+			for _, pos := range []float64{0, start, start + 4} {
+				if p.track.observe("f1", PlayerState{Position: pos, Duration: 6600}) {
+					t.Fatal("brief fallback requested a periodic write")
+				}
+			}
+			if saved, err := d.SavePlayback(); saved || err != nil {
+				t.Fatalf("save on lock = %t, %v", saved, err)
+			}
+			if got, err := d.PlaybackPosition(owner.key, "f1"); err != nil || got == nil || got.Position != 2895 {
+				t.Fatalf("live fallback masked recovered cloud position: %+v, %v", got, err)
+			}
+			brief := p.track.end()
+			p.reportPlayback(brief)
+			if got := l.list(); len(got) != len(before) || len(got) > 0 && got[0] != before[0] {
+				t.Fatalf("brief fallback changed local history: %+v -> %+v", before, got)
+			}
+			if got, err := d.PlaybackPosition(owner.key, "f1"); err != nil || got == nil || got.Position != 2895 {
+				t.Fatalf("closed fallback masked recovered cloud position: %+v, %v", got, err)
+			}
+			p.track = brief
+			if !p.track.observe("f1", PlayerState{Position: start + 15, Duration: 6600}) {
+				t.Fatal("continued playback did not request a save")
+			}
+			p.reportPlayback(p.track)
+			p.track.observe("f1", PlayerState{Position: start + 17, Duration: 6600})
+			p.reportPlayback(p.track.end())
+			if got := openPlayLog(l.path, quiet()).list(); len(got) != 1 || got[0].Position != start+17 || got[0].Name != "clip.mp4" {
+				t.Fatalf("real playback not persisted: %+v", got)
+			}
+		})
+	}
+}
+
+func TestShortcutFallbackCannotReviveClearedHistory(t *testing.T) {
+	for _, action := range []string{"clear", "forget", "reopen"} {
+		t.Run(action, func(t *testing.T) {
+			l := openPlayLog("", quiet())
+			track := playTrack{fileID: "f1", record: l.beginOpen("f1"), fallback: true}
+			if err := l.activate(track.record, true); err != nil {
+				t.Fatal(err)
+			}
+			l.releaseOpen(track.record)
+			if !track.observe("f1", PlayerState{Position: 8, Duration: 8, EOF: true}) {
+				t.Fatal("finished short track was not saved")
+			}
+			switch action {
+			case "clear":
+				l.clear(time.Now())
+			case "forget":
+				l.forget("f1")
+			case "reopen":
+				l.opened(playRecord{FileID: "f1", Position: 50})
+			}
+			if saved, err := l.progress(track, time.Now()); saved || err != nil {
+				t.Fatalf("late save accepted after %s: %t, %v", action, saved, err)
+			}
+		})
+	}
+}
+
+func TestPlayLogInvalidatesOnlyDeletedOpens(t *testing.T) {
+	for _, action := range []string{"clear", "forget", "other", "failed clear", "failed forget"} {
+		t.Run(action, func(t *testing.T) {
+			l := openPlayLog("", quiet())
+			if err := l.opened(playRecord{FileID: "f1", Position: 9}); err != nil {
+				t.Fatal(err)
+			}
+			old := playTrack{record: l.active, position: 13}
+			pending := l.beginOpen("f1")
+			defer l.releaseOpen(pending)
+			failed := action == "failed clear" || action == "failed forget"
+			if failed {
+				l.path = filepath.Join(t.TempDir(), "missing", "plays.json")
+			}
+			var err error
+			switch action {
+			case "clear", "failed clear":
+				err = l.clear(time.Now())
+			case "forget", "failed forget":
+				err = l.forget("f1")
+			case "other":
+				err = l.forget("f2")
+			}
+			if (err != nil) != failed {
+				t.Fatalf("%s: %v", action, err)
+			}
+			l.path = ""
+			keep := failed || action == "other"
+			if saved, err := l.progress(old, time.Now()); saved != keep || err != nil {
+				t.Fatalf("outgoing save = %t, %v", saved, err)
+			}
+			if err := l.activate(pending, true); err != nil {
+				t.Fatal(err)
+			}
+			late := playTrack{record: pending, position: 26}
+			if saved, err := l.progress(late, time.Now()); saved != keep || err != nil {
+				t.Fatalf("pending save = %t, %v", saved, err)
+			}
+			if err := l.opened(playRecord{FileID: "f1", Position: 32}); err != nil {
+				t.Fatal(err)
+			}
+			for _, stale := range []playTrack{old, late} {
+				if saved, err := l.progress(stale, time.Now()); saved || err != nil {
+					t.Fatalf("stale save after replay = %t, %v", saved, err)
+				}
+			}
+			if rows := l.list(); len(rows) != 1 || rows[0].Position != 32 {
+				t.Fatalf("replay lost: %+v", rows)
+			}
+		})
 	}
 }
 
@@ -187,14 +331,14 @@ func TestRecentPlaysMergesCloudAndLocal(t *testing.T) {
 	want := []RecentPlay{
 		// Local was played after the cloud event: its position wins, the
 		// cloud keeps the runtime it knows, the name and the thumbnail.
-		{FileID: "both", Name: "both-now.mkv", Thumbnail: "https://thumb/both", Position: 900, Duration: 7200, PlayedAt: "2026-10-12T13:00:00Z", Available: true, Local: true},
+		{FileID: "both", Name: "both-now.mkv", Thumbnail: "https://thumb/both", Position: 900, Duration: 7200, PlayedAt: "2026-10-12T13:00:00Z", Revision: "2026-10-12T13:00:00Z", Available: true, Local: true},
 		{FileID: "cloud", Name: "cloud-now.mkv", Thumbnail: "https://thumb/cloud", Position: 100, Duration: 3600, PlayedAt: "2026-10-12T11:00:00Z", Available: true},
-		{FileID: "indexed", Name: "renamed.mkv", Thumbnail: "https://thumb/fresh", Position: 300, Duration: 1000, PlayedAt: "2026-10-12T10:00:00Z", Available: true, Local: true},
-		{FileID: "trashed", Name: "t.mkv", Position: 300, Duration: 1000, PlayedAt: "2026-10-12T09:00:00Z", Local: true},
-		{FileID: "absent", Name: "a.mkv", Position: 300, Duration: 1000, PlayedAt: "2026-10-12T08:00:00Z", Local: true},
+		{FileID: "indexed", Name: "renamed.mkv", Thumbnail: "https://thumb/fresh", Position: 300, Duration: 1000, PlayedAt: "2026-10-12T10:00:00Z", Revision: "2026-10-12T10:00:00Z", Available: true, Local: true},
+		{FileID: "trashed", Name: "t.mkv", Position: 300, Duration: 1000, PlayedAt: "2026-10-12T09:00:00Z", Revision: "2026-10-12T09:00:00Z", Local: true},
+		{FileID: "absent", Name: "a.mkv", Position: 300, Duration: 1000, PlayedAt: "2026-10-12T08:00:00Z", Revision: "2026-10-12T08:00:00Z", Local: true},
 		{FileID: "opened", Name: "opened-now.mkv", Thumbnail: "https://thumb/opened", Position: 2, PlayedAt: "2026-10-12T07:00:00Z", Available: true},
 		// The cloud says it is in the bin: kept for remove, not offered to play.
-		{FileID: "binned", Name: "binned.mkv", Position: 60, Duration: 3600, PlayedAt: "2026-10-12T06:30:00Z", Local: true},
+		{FileID: "binned", Name: "binned.mkv", Position: 60, Duration: 3600, PlayedAt: "2026-10-12T06:30:00Z", Revision: "2026-10-12T06:30:00Z", Local: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d entries:\n%+v\nwant %d", len(got), got, len(want))
@@ -334,6 +478,7 @@ func TestClearPlaysPersistsAndIsAccountScoped(t *testing.T) {
 	if err := second.opened(playRecord{FileID: "same", Name: "second.mp4"}); err != nil {
 		t.Fatal(err)
 	}
+	old := second.active
 	if err := svc.ClearPlays(); err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +489,7 @@ func TestClearPlaysPersistsAndIsAccountScoped(t *testing.T) {
 	if len(rows) != 0 || cutoff.IsZero() {
 		t.Fatalf("clear did not survive restart: %+v, %s", rows, cutoff)
 	}
-	if saved, err := second.progress("same", 30, 100, time.Now()); saved || err != nil {
+	if saved, err := second.progress(playTrack{fileID: "same", record: old, position: 30, duration: 100}, time.Now()); saved || err != nil {
 		t.Fatalf("the running video resurrected a cleared record: %t, %v", saved, err)
 	}
 }
@@ -404,6 +549,12 @@ func TestLocalPlayHistoryNeverFetchesCloud(t *testing.T) {
 	}
 	if plays, err := svc.LocalPlayHistory(other.key); err != nil || len(plays) != 0 {
 		t.Fatalf("other account history = %+v, %v", plays, err)
+	}
+	if got, err := svc.LocalPlaybackPosition(owner.key, "gone"); err != nil || got == nil || got.Available {
+		t.Fatalf("indexed removal ignored by local resume: %+v %v", got, err)
+	}
+	if got, err := svc.LocalPlaybackPosition(other.key, "one"); err != nil || got != nil {
+		t.Fatalf("local resume crossed accounts: %+v %v", got, err)
 	}
 	for _, account := range []string{"", "missing"} {
 		if _, err := svc.LocalPlayHistory(account); err == nil {
@@ -523,7 +674,7 @@ func TestPlayHistoryPageKeepsExplicitOwnerAndLatestLocalProgress(t *testing.T) {
 	if _, err := svc.SwitchAccount(owner.key); err != nil {
 		t.Fatal(err)
 	}
-	if saved, err := owner.playLog().progress("same", 65, 100, time.Date(2026, 10, 23, 8, 0, 0, 0, time.UTC)); err != nil || !saved {
+	if saved, err := owner.playLog().progress(playTrack{fileID: "same", record: owner.playLog().active, position: 65, duration: 100}, time.Date(2026, 10, 23, 8, 0, 0, 0, time.UTC)); err != nil || !saved {
 		t.Fatalf("progress while fetching = %t, %v", saved, err)
 	}
 	if err := owner.playLog().opened(playRecord{FileID: "during", Position: 10, Duration: 100, PlayedAt: "2026-10-24T08:00:00Z"}); err != nil {
@@ -681,7 +832,7 @@ func TestPlaybackPositionNoRecordClearAndLive(t *testing.T) {
 	if err := owner.playLog().opened(playRecord{FileID: "same", Position: 50, Duration: 100, PlayedAt: "2026-10-23T08:00:00Z"}); err != nil {
 		t.Fatal(err)
 	}
-	svc.player = &PlayerService{track: playTrack{account: owner.key, fileID: "same", position: 57, duration: 100, valid: true}}
+	svc.player = &PlayerService{track: playTrack{account: owner.key, fileID: "same", record: owner.playLog().active, position: 57, duration: 100, valid: true}}
 	got, err := svc.PlaybackPosition(owner.key, "same")
 	if err != nil || got == nil || got.Position != 57 {
 		t.Fatalf("live = %+v, %v", got, err)
@@ -697,6 +848,90 @@ func TestPlaybackPositionNoRecordClearAndLive(t *testing.T) {
 	svc.player.track.account = owner.key
 	if got, err := svc.PlaybackPosition(owner.key, "same"); err != nil || got != nil {
 		t.Fatalf("cleared = %+v, %v", got, err)
+	}
+	if err := owner.playLog().opened(playRecord{FileID: "same", Position: 21, Duration: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.PlaybackPosition(owner.key, "same"); err != nil || got == nil || got.Position != 21 {
+		t.Fatalf("old live position masked the replay: %+v, %v", got, err)
+	}
+}
+
+func TestLocalPlaybackPositionAfterCloudFailure(t *testing.T) {
+	var requests atomic.Int32
+	d := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if !authAndTokenRoutes(w, r) {
+			requests.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"error":"permission_denied","error_code":10}`)
+		}
+	})
+	s, _ := d.active()
+	l := s.playLog()
+	if err := l.opened(playRecord{FileID: "same", Name: "same.mp4", Position: 5, Duration: 100, PlayedAt: "2020-01-01T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	d.player = &PlayerService{track: playTrack{account: s.key, fileID: "same", record: l.active}}
+	d.player.track.observe("same", PlayerState{Position: 10, Duration: 100, Paused: true})
+	remote := roamingHistory{Plays: []roamingPlay{{"same", "same.mp4", 60, 100, time.Now().Add(time.Hour).UnixNano(), 0, 0}}}
+	if _, err := l.applyRoaming(remote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PlaybackPosition(s.key, "same"); err == nil {
+		t.Fatal("expected failed official lookup")
+	}
+	before := requests.Load()
+	check := func(want float64) {
+		t.Helper()
+		got, err := d.LocalPlaybackPosition(s.key, "same")
+		if err != nil || got == nil || !got.Local || !got.Available || got.Position != want {
+			t.Fatalf("local resume = %+v, %v; want %v", got, err, want)
+		}
+	}
+	check(60)
+	d.player.track.observe("same", PlayerState{Position: 11, Duration: 100})
+	check(11)
+	if err := l.forget("same"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.LocalPlaybackPosition(s.key, "same"); err != nil || got != nil {
+		t.Fatalf("forgotten play restored from live state: %+v %v", got, err)
+	}
+	rec := l.beginOpen("same")
+	rec.Name, rec.Position, rec.Duration = "again.mp4", 20, 100
+	if err := l.activate(rec, false); err != nil {
+		t.Fatal(err)
+	}
+	l.releaseOpen(rec)
+	check(20) // The player still has the revoked handle.
+	pending := l.beginOpen("unseen")
+	pending.Name = "unseen.mp4"
+	if err := l.activate(pending, true); err != nil {
+		t.Fatal(err)
+	}
+	l.releaseOpen(pending)
+	d.player.track = playTrack{account: s.key, fileID: "unseen", record: pending, fallback: true}
+	d.player.track.observe("unseen", PlayerState{Position: 7, Duration: 100})
+	if got, err := d.LocalPlaybackPosition(s.key, "unseen"); err != nil || got != nil {
+		t.Fatalf("provisional play published before confirmation: %+v %v", got, err)
+	}
+	d.player.track.observe("unseen", PlayerState{Position: 18, Duration: 100})
+	if got, err := d.LocalPlaybackPosition(s.key, "unseen"); err != nil || got == nil || got.Position != 18 || got.Duration != 100 {
+		t.Fatalf("confirmed progress missing before first write: %+v %v", got, err)
+	}
+	if err := l.clear(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.LocalPlaybackPosition(s.key, "unseen"); err != nil || got != nil {
+		t.Fatalf("revoked provisional handle restored after clear: %+v %v", got, err)
+	}
+	for _, account := range []string{"", "missing"} {
+		if _, err := d.LocalPlaybackPosition(account, "same"); !errors.Is(err, errNoSuchAccount) {
+			t.Fatalf("invalid owner %q: %v", account, err)
+		}
+	}
+	if requests.Load() != before {
+		t.Fatal("local resume contacted the cloud")
 	}
 }
 
@@ -718,6 +953,22 @@ func TestPlaybackPositionCloudFailureOnLaterPage(t *testing.T) {
 	}
 	if got, err := svc.PlaybackPosition(owner.key, "same"); err == nil || got != nil {
 		t.Fatalf("cloud failure = %+v, %v", got, err)
+	}
+}
+
+func TestPlaybackPositionFollowsEmptyPage(t *testing.T) {
+	d := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if authAndTokenRoutes(w, r) {
+			return
+		}
+		if r.URL.Query().Get("page_token") == "older" {
+			io.WriteString(w, `{"events":[`+playEvent("f1", "2020-01-02T08:00:00Z", 2895, 6600, liveRef("f1"))+`]}`)
+			return
+		}
+		io.WriteString(w, `{"events":[],"next_page_token":"older"}`)
+	})
+	if got, err := d.PlaybackPosition(d.Status().AccountID, "f1"); err != nil || got == nil || got.Position != 2895 {
+		t.Fatalf("missing progress after empty page: %+v, %v", got, err)
 	}
 }
 
@@ -844,6 +1095,192 @@ func playIDs(plays []RecentPlay) []string {
 	return ids
 }
 
+func TestHistoryRemovalDuringNativeOpen(t *testing.T) {
+	clip, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media, _ := serveClip(t, clip)
+	for _, tc := range []struct {
+		name             string
+		fallback, forget bool
+	}{
+		{"clear confirmed", false, false},
+		{"clear fallback", true, false},
+		{"forget fallback", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			var first atomic.Bool
+			d, p := playingDrive(t, func() string {
+				if !first.Swap(true) {
+					close(entered)
+					<-release
+				}
+				return videoJSON(media.URL+"/origin", media.URL+"/t480")
+			})
+			owner, _ := d.active()
+			result := make(chan error, 1)
+			go func() {
+				_, err := d.PlayShortcut(owner.key, "f1", "", "video", 0, 1, tc.fallback)
+				result <- err
+			}()
+			select {
+			case <-entered:
+			case err := <-result:
+				t.Fatalf("open returned before PLAY: %v", err)
+			}
+			var err error
+			if tc.forget {
+				err = d.ForgetPlay("f1") // No record yet.
+			} else {
+				err = d.ClearPlays()
+			}
+			close(release)
+			if openErr := <-result; err != nil || openErr != nil {
+				t.Fatalf("remove: %v, open: %v", err, openErr)
+			}
+			late := p.lastPlayed()
+			if !late.observe("f1", PlayerState{Position: late.saved + playSaveStep, Duration: 100}) {
+				t.Fatal("expected progress to be eligible to save")
+			}
+			d.notePlayback(late)
+			if rows := owner.playLog().list(); len(rows) != 0 {
+				t.Fatalf("late open restored history: %+v", rows)
+			}
+			previous := p.State().PlayID
+			id, err := d.PlayShortcut(owner.key, "f1", "", "video", 1, 1, false)
+			if err != nil || id <= previous || p.State().PlayID != id {
+				t.Fatalf("replay id = %d, previous = %d, state = %d, err = %v", id, previous, p.State().PlayID, err)
+			}
+			d.notePlayback(late)
+			if rows := owner.playLog().list(); len(rows) != 1 || rows[0].Position != 1 {
+				t.Fatalf("stale save overwrote replay: %+v", rows)
+			}
+		})
+	}
+}
+
+func TestShortcutFallbackCloseAndExplicitRestart(t *testing.T) {
+	clip, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media, _ := serveClip(t, clip)
+	var offline atomic.Bool
+	offline.Store(true)
+	d, p := playingDriveWith(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/drive/v1/events" {
+			return false
+		}
+		if offline.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"error":"permission_denied","error_code":10}`)
+		} else {
+			io.WriteString(w, `{"events":[`+playEvent("f1", "2020-01-02T08:00:00Z", 2895, 6600, liveRef("f1"))+`]}`)
+		}
+		return true
+	}, func() string { return videoJSON(media.URL+"/origin", media.URL+"/t480") })
+	owner, _ := d.active()
+	if _, err := d.PlaybackPosition(owner.key, "f1"); err == nil {
+		t.Fatal("expected failed history lookup")
+	}
+	open := func(start float64, fallback bool) {
+		t.Helper()
+		if _, err := d.PlayShortcut(owner.key, "f1", "", "video", start, 0.25, fallback); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open(0, true)
+	waitFor(t, 5*time.Second, "brief playback", func() bool { return p.State().Position > 0 })
+	if err := p.StopPlayback(); err != nil {
+		t.Fatal(err)
+	}
+	offline.Store(false)
+	if got, err := d.PlaybackPosition(owner.key, "f1"); err != nil || got == nil || got.Position != 2895 || got.Local {
+		t.Fatalf("after recovery: %+v, %v", got, err)
+	}
+	// Keep the window between ticks open deterministically, without stopping mpv.
+	p.stopOnce.Do(func() { close(p.stop) })
+	p.wg.Wait()
+	for _, fallback := range []bool{true, false} {
+		open(1, fallback)
+		waitFor(t, 5*time.Second, "resume", func() bool { return !p.State().Loading && p.State().Position >= 0.9 })
+		if err := p.SetPaused(true); err != nil {
+			t.Fatal(err)
+		}
+		p.samplePlayback()
+		if err := p.SeekTo(0); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.StopPlayback(); err != nil {
+			t.Fatal(err)
+		}
+		if got := owner.playLog().list(); len(got) != 1 || got[0].Position != 0 {
+			t.Fatalf("explicit restart not kept (fallback=%t): %+v", fallback, got)
+		}
+		if err := owner.playLog().forget("f1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open(0, false)
+	if got := owner.playLog().list(); len(got) != 1 || got[0].Position != 0 {
+		t.Fatalf("confirmed start was deferred: %+v", got)
+	}
+	// Keep landing events out of the way: rapid relative steps must build on
+	// the last accepted target, not on the same old time-pos for every step.
+	waitFor(t, 5*time.Second, "confirmed playback", func() bool { return !p.State().Loading && p.State().Duration > 1.5 })
+	if err := p.SetPaused(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "pause", func() bool { return p.State().Paused && !p.State().Seeking })
+	p.mpv.SetEventHandler(nil)
+	if err := p.SeekTo(0.25); err != nil {
+		t.Fatal(err)
+	}
+	steps := make(chan error, 3)
+	for range cap(steps) {
+		go func() { steps <- p.Seek(0.25) }()
+	}
+	for range cap(steps) {
+		if err := <-steps; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.StopPlayback(); err != nil {
+		t.Fatal(err)
+	}
+	if got := owner.playLog().list(); len(got) != 1 || got[0].Position != 1 {
+		t.Fatalf("lost a relative step before close: %+v", got)
+	}
+	if pos := p.State().Position; pos != 0 {
+		t.Fatalf("stopped player retained the outgoing seek target %v", pos)
+	}
+}
+
+func TestSeekHistoryWaitsForFreshPosition(t *testing.T) {
+	p := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
+	p.fileID = "f1"
+	p.state = PlayerState{Position: 60, Duration: 120}
+	p.track = playTrack{record: &playRecord{}, fileID: "f1", position: 0, valid: true}
+	p.seek = seekHold{pending: true, target: 0, since: time.Now(), awaitingPosition: true}
+	// A rejected command must not replace an earlier accepted restart.
+	if err := p.Seek(15); err == nil {
+		t.Fatal("seek on a stopped engine succeeded")
+	}
+	p.samplePlayback()
+	p.onMpvEvent(mpv.Event{Name: mpv.EventPlaybackRestart})
+	p.samplePlayback()
+	if got := p.lastPlayed(); !got.valid || got.position != 0 {
+		t.Fatalf("failed command or pre-restart position replaced the restart: %+v", got)
+	}
+	p.onMpvEvent(mpv.Event{Name: mpv.EventPropertyChange, Property: "time-pos", Data: json.RawMessage("2")})
+	p.samplePlayback()
+	if got := p.lastPlayed(); got.position != 2 {
+		t.Fatalf("fresh progress ignored after restart: %+v", got)
+	}
+}
+
 // ResumeFile opens the video where it was left, and what PKP plays lands in
 // its own record: on open, then where playback stood when it stopped.
 func TestResumeFileStartsThereAndIsRecorded(t *testing.T) {
@@ -871,8 +1308,7 @@ func TestResumeFileStartsThereAndIsRecorded(t *testing.T) {
 		t.Errorf("position = %.2f, want playback to have started at 1.0", pos)
 	}
 	waitFor(t, 5*time.Second, "the player to sample the video", func() bool {
-		_, _, _, _, ok := p.lastPlayed()
-		return ok
+		return p.lastPlayed().valid
 	})
 	if err := p.StopPlayback(); err != nil {
 		t.Fatalf("stop: %v", err)

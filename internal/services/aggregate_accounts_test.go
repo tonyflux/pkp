@@ -200,6 +200,30 @@ func TestAggregatePlayedSortAndAccountIsolation(t *testing.T) {
 	}
 }
 
+func TestAggregatePlayedUsesRevisionButShowsWatchTime(t *testing.T) {
+	svc, a, b := aggregateFixture(t)
+	const watched = "2026-01-01T10:00:00Z"
+	for i, session := range []*accountSession{a, a, b} {
+		id := fmt.Sprintf("film%d", i)
+		if err := session.index().store.Upsert([]index.Row{indexedVideo(id, "", id+".mkv", 100, watched)}); err != nil {
+			t.Fatal(err)
+		}
+		rec := playRecord{FileID: id, PlayedAt: watched, Position: 20, Duration: 120, Revision: playNanos(watched) + int64(i)}
+		if err := session.playLog().opened(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := AIQuery{Played: "unfinished", Sort: "played"}
+	single, err := svc.SearchIndex(a.key, q)
+	if err != nil || len(single.Hits) != 2 || single.Hits[0].ID != "film1" || single.Hits[0].PlayedAt != watched {
+		t.Fatal("logical ordering changed displayed time or lost replay", single, err)
+	}
+	all, err := svc.ListAllAccounts(ListRequest{}, "", &q)
+	if err != nil || len(all.Entries) != 3 || all.Entries[0].Entry.ID != "film2" || all.Entries[1].Entry.ID != "film1" {
+		t.Fatal("account-local order and merged cursor order disagree", all, err)
+	}
+}
+
 func TestAggregateSearchOfflineFallsBackToLocalPlays(t *testing.T) {
 	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
 		if authAndTokenRoutes(w, r) {

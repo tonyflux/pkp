@@ -559,7 +559,14 @@ func TestRemovingAccountsLeavesNoTrace(t *testing.T) {
 	if err := os.MkdirAll(checkpoint, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	denials := svc.accountFile(a, "license-denials-", ".json")
+	for _, path := range []string{denials, denials + ".tmp"} {
+		if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	files := []string{
+		denials, denials + ".tmp",
 		svc.credentialsPath(a),
 		svc.accountFile(a, "plays-", ".json"),
 		journal,
@@ -620,7 +627,7 @@ func TestPlaybackPositionStaysWithItsAccount(t *testing.T) {
 		}
 	}
 
-	svc.notePlayback(a, "f1", 42, 100) // b is on screen
+	svc.notePlayback(playTrack{account: a, fileID: "f1", record: svc.byKey(a).playLog().active, position: 42, duration: 100, valid: true}) // b is on screen
 	if got := svc.byKey(a).playLog().list(); got[0].Position != 42 {
 		t.Errorf("a's record = %+v, want position 42", got[0])
 	}

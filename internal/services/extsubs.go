@@ -46,9 +46,11 @@ type extSub struct {
 // load (PlayerService.loads) they were last added to: mpv drops external
 // tracks whenever a file is loaded again, a quality switch included.
 type extSubs struct {
-	account, fileID string
-	items           []extSub
-	attached        uint64
+	items    []extSub
+	attached uint64
+	// The choice to preserve if extracted tracks arrive after a switch.
+	carried trackRef
+	manual  bool
 }
 
 // hasTranscode reports whether any rendition is a transcode: only then can
@@ -65,7 +67,7 @@ func hasTranscode(options []rendition) bool {
 // loadExtracted fetches file's extracted subtitles and gives them to the
 // player for that play. Nothing found, or a failure, leaves the transcodes
 // as they were: without subtitles.
-func (d *DriveService) loadExtracted(s *accountSession, fileID string, file drive.File) {
+func (d *DriveService) loadExtracted(s *accountSession, fileID string, playID int64, file drive.File) {
 	gcid := strings.ToUpper(file.Hash)
 	if len(gcid) != 40 {
 		return
@@ -79,7 +81,7 @@ func (d *DriveService) loadExtracted(s *accountSession, fileID string, file driv
 	}
 	items := d.fetchSubtitles(extractedOnly(list))
 	if len(items) > 0 {
-		d.player.setExtracted(s.key, fileID, items)
+		d.player.setExtracted(playID, items)
 	}
 }
 
@@ -186,45 +188,35 @@ func subtitleText(raw []byte) (string, error) {
 
 /* ---------------- the player's side ---------------- */
 
-// setExtracted gives the player the extracted subtitles of the file it
-// opened for account; a file that has been replaced meanwhile ignores them.
-func (p *PlayerService) setExtracted(account, fileID string, items []extSub) {
+// Match the play, not just the file: a replay has a new request of its own.
+func (p *PlayerService) setExtracted(playID int64, items []extSub) {
+	p.loadMu.Lock()
+	defer p.loadMu.Unlock()
 	p.mu.Lock()
-	if p.fileID != fileID || p.account != account {
+	if p.state.PlayID != playID {
 		p.mu.Unlock()
 		return
 	}
-	p.subs = extSubs{account: account, fileID: fileID, items: items}
+	p.subs.items = items
+	// Even while a switch is fetching its link, the current load may survive.
+	ready := p.tracksSettledLocked()
 	p.mu.Unlock()
-	p.attachExtracted()
+	if ready {
+		p.applyTracks(trackRef{}, true)
+	}
 }
 
-// attachExtracted adds the extracted subtitles to the file mpv has loaded
-// when it is a transcode, once per load. The first returned entry is selected;
-// a quality switch then puts back what was chosen before it (see
-// restoreTracks, which runs
-// after this). Never call it from mpv's event goroutine.
-func (p *PlayerService) attachExtracted() {
+// Caller holds loadMu. With no preference the first extracted track is the
+// default, as before. A manual choice, AI or subtitles off suppresses it.
+func (p *PlayerService) attachExtracted(show bool) bool {
 	p.mu.Lock()
-	subs := p.subs
-	load := p.loads
-	q := p.state.Quality.Current
-	if subs.fileID == "" || subs.fileID != p.fileID || subs.account != p.account || len(subs.items) == 0 ||
-		q == "" || q == OriginKey || subs.attached == load {
-		p.mu.Unlock()
-		return
+	load, q := p.loads, p.state.Quality.Current
+	p.mu.Unlock()
+	if len(p.subs.items) == 0 || q == "" || q == OriginKey || p.subs.attached == load {
+		return false
 	}
 	p.subs.attached = load
-	show := !p.state.AISubtitles.On
-	p.mu.Unlock()
-
-	for i, sub := range subs.items {
-		p.mu.Lock()
-		stale := p.loads != load
-		p.mu.Unlock()
-		if stale {
-			return
-		}
+	for i, sub := range p.subs.items {
 		flag := "auto"
 		if i == 0 && show {
 			flag = "select"
@@ -236,4 +228,5 @@ func (p *PlayerService) attachExtracted() {
 			p.log.Warn("player: extracted subtitle not added", "lang", sub.lang, "error", err)
 		}
 	}
+	return true
 }

@@ -7,7 +7,10 @@ const backend = vi.hoisted(() => {
   const service = new Proxy({}, { get: (_, key: string) => async (...args: unknown[]) => {
     calls.push(key);
     if (key === "Status") return { accountId: "a", configured: true };
-    if (key === "Accounts") return [{ id: "a" }];
+    if (key === "Accounts") return [{ id: "a", roaming: true }];
+    if (key === "SyncPlaybackHistory") return { historyChanged: true };
+    if (key === "PlaybackPosition") return { available: true, position: 43, duration: 100, playedAt: "2026-10-22T08:00:00Z" };
+    if (key === "PlayShortcut") { expect(args[4]).toBe(43); return 1; }
     if (key === "OpenWindow") return 42;
     if (key === "List") return { entries: [], total: 0 };
     if (key === "Tasks") return tasks(...args);
@@ -30,9 +33,17 @@ it("keeps the workspace dormant after shortcut close and preserves progressive r
   document.documentElement.dataset.pkpPage = "1";
   const { bootstrap, currentTasks, workspaceActive, loadTasks, play, player } = await import("./store");
   delete document.documentElement.dataset.pkpPage;
-  await bootstrap();
+  let unlock!: () => void;
+  const startup = bootstrap(new Promise<void>(resolve => { unlock = resolve; }));
+  await Promise.resolve();
+  expect(backend.calls).not.toContain("Accounts");
+  unlock();
+  await startup;
   const movie = { id: "movie", account: "a", category: "video", name: "Movie.mp4", parentId: "", shortcut: true } as Parameters<typeof play>[0];
   expect(await play(movie)).toBe("opened");
+  expect(backend.calls).toContain("SyncPlaybackHistory");
+  expect(backend.calls.indexOf("SyncPlaybackHistory")).toBeLessThan(backend.calls.indexOf("PlaybackPosition"));
+  expect(backend.calls).not.toContain("SyncPersonal");
   backend.events.get("player:window-closed")!({ data: 42 });
   await vi.waitFor(() => expect(player.presentation).toBe("off"));
   expect(backend.calls).toContain("StopPlayback");

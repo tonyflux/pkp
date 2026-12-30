@@ -101,6 +101,16 @@ var version string
 // verify signed /.pkp/license.json roaming documents (-X main.licensePublicKey=…).
 var licensePublicKey string
 
+func identityAPI() string {
+	if api, ok := os.LookupEnv("PKP_IDENTITY_API"); ok {
+		return api
+	}
+	if releaseBuild {
+		return defaultTelemetryAPI
+	}
+	return ""
+}
+
 func licenseAPI() string {
 	if api, ok := os.LookupEnv("PKP_LICENSE_API"); ok {
 		return api
@@ -218,6 +228,8 @@ func main() {
 		APIBaseURL:       os.Getenv("PKP_DRIVE_API"),
 		AuthBaseURL:      os.Getenv("PKP_AUTH_API"),
 		SubsrelayURL:     subsrelayAPI(),
+		IdentityAPIURL:   identityAPI(),
+		PersonalAPIURL:   "https://personal.pkpapp.cc",
 		LicenseAPIURL:    licenseAPI(),
 		LicensePublicKey: parseLicensePublicKey(),
 	}, player)
@@ -253,7 +265,7 @@ func main() {
 	edgeDock := services.NewEdgeDockService(library, player, menu, lock, edgeDockDir)
 
 	var frame *winframe.Keeper
-	app := application.New(application.Options{
+	app := newApplication(application.Options{
 		Name:        "pkp",
 		Description: "High-performance PikPak desktop client",
 		RawMessageHandler: func(window application.Window, message string, _ *application.OriginInfo) {

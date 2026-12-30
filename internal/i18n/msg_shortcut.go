@@ -8,6 +8,18 @@ func init() {
 			Ja:   "保存先が移動されたか利用できません。選び直してください。",
 			Ko:   "저장 폴더가 이동되었거나 사용할 수 없습니다. 다시 선택해 주세요.",
 		},
+		"无法读取快捷方式所在磁盘的信息，请检查磁盘连接后重试": {
+			Hant: "無法讀取捷徑所在磁碟的資訊，請檢查磁碟連線後重試",
+			En:   "Could not read the shortcut’s volume information. Check the drive connection and try again.",
+			Ja:   "ショートカットの保存先ディスクの情報を読み取れません。接続を確認して再試行してください。",
+			Ko:   "바로가기가 있는 디스크 정보를 읽을 수 없습니다. 연결을 확인한 후 다시 시도해 주세요.",
+		},
+		"无法保存原件记录，请检查本机存储空间和写入权限后重试": {
+			Hant: "無法儲存原件記錄，請檢查本機儲存空間和寫入權限後重試",
+			En:   "Could not save this shortcut as the original. Check local storage and write permissions, then try again.",
+			Ja:   "元のショートカットとして保存できません。空き容量と書き込み権限を確認して再試行してください。",
+			Ko:   "원본 바로가기로 저장할 수 없습니다. 저장 공간과 쓰기 권한을 확인한 후 다시 시도해 주세요.",
+		},
 		"此快捷方式已失效或不属于本机，请在 PKP 中重新创建": {
 			Hant: "此捷徑已失效或不屬於本機，請在 PKP 中重新建立",
 			En:   "This shortcut is invalid or was created on another device. Create it again in PKP.",

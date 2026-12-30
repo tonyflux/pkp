@@ -96,6 +96,11 @@ type DriveOptions struct {
 	TMDBBaseURL string
 	TMDBHTTP    *http.Client
 
+	// IdentityAPIURL configures identity recovery after per-account consent.
+	IdentityAPIURL string
+	// PersonalAPIURL is the independent, opt-in PKP sign-in service.
+	PersonalAPIURL string
+
 	// LicenseAPIURL, LicensePublicKey, and LicenseHTTP configure paid roaming
 	// license verification and activation.
 	LicenseAPIURL    string
@@ -123,8 +128,10 @@ type DriveStatus struct {
 	ConfigDir   string `json:"configDir"`
 	// NeedsPassword marks an account on screen whose session died. The
 	// account is known, the password is not: the UI asks for it in place.
-	NeedsPassword     bool `json:"needsPassword"`
-	LicenseConfigured bool `json:"licenseConfigured,omitempty"`
+	NeedsPassword     bool   `json:"needsPassword"`
+	LicenseConfigured bool   `json:"licenseConfigured,omitempty"`
+	IdentityEndpoint  string `json:"identityEndpoint,omitempty"`
+	SessionGeneration uint64 `json:"sessionGeneration,omitempty"`
 }
 
 // Entry is one row of the file browser.
@@ -304,8 +311,10 @@ type DriveService struct {
 	// which may be mid-request, so the swap cannot run under mu.
 	idxMu sync.Mutex
 	// settingsMu serialises settings.json, accountsMu accounts.json.
-	settingsMu sync.Mutex
-	accountsMu sync.Mutex
+	settingsMu     sync.Mutex
+	native         nativeSettings
+	accountsMu     sync.Mutex
+	unsavedOptOuts map[string]bool // guarded by accountsMu, only allocated on write failure
 	// signIn is the sign-in in flight, which CancelSignIn can call off.
 	signInMu       sync.Mutex
 	signInSeq      uint64 // main document and request number, including cancellations
@@ -363,6 +372,7 @@ type DriveService struct {
 	linkPreview        linkPreviewCache
 
 	onSignIn    func()
+	identityAPI string
 	licenseAPI  string
 	licenseKey  ed25519.PublicKey
 	licenseHTTP *http.Client
@@ -398,7 +408,8 @@ func NewDriveService(opts DriveOptions, player *PlayerService) *DriveService {
 		player:      player,
 		vault:       opts.Passwords,
 		tmdb:        newTMDBState(opts),
-		licenseAPI:  strings.TrimRight(opts.LicenseAPIURL, "/"),
+		identityAPI: pkpEndpoint(opts.IdentityAPIURL, "v1/identity"),
+		licenseAPI:  strings.TrimRight(pkpEndpoint(opts.LicenseAPIURL, ""), "/"),
 		licenseKey:  append(ed25519.PublicKey(nil), opts.LicensePublicKey...),
 		licenseHTTP: opts.LicenseHTTP,
 		licenseNow:  time.Now,
@@ -418,7 +429,11 @@ func NewDriveService(opts DriveOptions, player *PlayerService) *DriveService {
 		// Before ServiceStartup, so before anything plays.
 		player.onStall = d.autoStepDown
 		player.onPlayback = d.notePlayback
-		_ = player.setSubtitleStyle(d.LocalSettings().SubtitleStyle)
+		player.onTrackChoice = d.saveTrackLanguage
+		player.trackSettings = d.LocalSettings
+		d.native.setStyle = player.setSubtitleStyle
+		player.onStyleFailure = d.native.rejectStyle
+		_ = d.native.applyStyle(d.LocalSettings().SubtitleStyle)
 		if opts.SubsrelayURL != "" && pcm.Supported {
 			if client, err := subsrelay.New(opts.SubsrelayURL); err != nil {
 				log.Warn("drive: AI subtitles are unavailable", "error", err)
@@ -498,7 +513,7 @@ func (d *DriveService) telemetryUserID() string {
 // ServiceStartup restores every stored session.
 func (d *DriveService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	d.appDone = ctx.Done()
-	context.AfterFunc(ctx, func() { d.stopShortcuts(context.Canceled) })
+	context.AfterFunc(ctx, func() { d.stopWorkspaceOperations(context.Canceled) })
 	// Library users have no application event loop; explicit tests remain available.
 	if application.Get() != nil {
 		d.viewerDispatch = application.InvokeAsync
@@ -508,6 +523,9 @@ func (d *DriveService) ServiceStartup(ctx context.Context, _ application.Service
 		// A broken credentials file must not stop the app from starting: the
 		// user still needs the UI to fix it.
 		d.log.Warn("drive: no usable session", "error", err)
+	}
+	for _, s := range d.sessions() {
+		d.startPKP(s, true)
 	}
 	if manager, err := d.syncManager(); err != nil {
 		d.log.Error("sync: durable store unavailable", "error", err)
@@ -522,6 +540,7 @@ func (d *DriveService) Status() DriveStatus {
 	status := DriveStatus{
 		SignInEpoch:       d.currentSignInEpoch(),
 		LicenseConfigured: d.licenseConfigured(),
+		IdentityEndpoint:  d.identityAPI,
 		ClientID:          d.profile().ClientID,
 		APIBaseURL:        d.apiBaseURL(),
 		ConfigDir:         d.configDir,
@@ -532,6 +551,7 @@ func (d *DriveService) Status() DriveStatus {
 	}
 	s.mu.RLock()
 	client, tokens, needsPassword, rec := s.client, s.tokens, s.needsPassword, s.rec
+	status.SessionGeneration = s.cloudGeneration
 	s.mu.RUnlock()
 
 	status.AccountID = s.key
@@ -564,12 +584,97 @@ func (d *DriveService) shuttingDown() bool {
 	}
 }
 
+// Persist first, even offline or locked. Only the active record's owner may
+// use the remaining quit budget, not the account currently on screen.
+func (d *DriveService) flushPlayback(ctx context.Context) {
+	p := d.player
+	if p == nil || p.lastPlayed().account == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	// Don't queue a pause behind a load or seek. samplePlayback also uses
+	// TryLock and leaves the last accepted position intact in that case.
+	if p.mpv != nil && p.loadMu.TryLock() {
+		_ = p.SetPaused(true)
+		p.loadMu.Unlock()
+	}
+	p.samplePlayback()
+	t := p.lastPlayed()
+	if !t.valid {
+		return
+	}
+	s := d.byKey(t.account)
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	if s.plays == nil {
+		s.mu.RUnlock()
+		return
+	}
+	saved, err := s.plays.progress(t, t.sampledAt)
+	eligible := s.rec.Roaming && d.loginChoice(s.rec) == "on" && s.client != nil && !s.needsPassword
+	generation, epoch := s.cloudGeneration, s.rec.RoamingEpoch
+	s.mu.RUnlock()
+	if err != nil {
+		d.log.Warn("drive: could not save where playback was left", "error", err)
+	} else if !saved {
+		return // forgotten or superseded
+	}
+	if !eligible || ctx.Err() != nil || d.shuttingDown() || d.appLock != nil && d.appLock.Locked() {
+		return
+	}
+	d.connectivityMu.Lock()
+	for _, target := range d.connectivity.Targets {
+		if target.Service == "files" && !target.Reachable {
+			d.connectivityMu.Unlock()
+			return
+		}
+	}
+	d.connectivityMu.Unlock()
+
+	// The previous exchange may already have sent an older snapshot. Let
+	// it release the account's cancellation hook before taking a fresh one.
+	s.mu.Lock()
+	if s.personalCancel != nil {
+		if s.personalDone == nil {
+			s.personalDone = make(chan struct{})
+		}
+		s.personalCancel()
+	}
+	done := s.personalDone
+	s.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return
+		}
+		// A re-login, revocation or remote deletion may have won the race.
+		s.mu.RLock()
+		current := s.cloudGeneration == generation && s.rec.RoamingEpoch == epoch && s.plays != nil && s.plays.isActive(t.record)
+		s.mu.RUnlock()
+		if !current {
+			return
+		}
+	}
+	_, _ = d.syncPlaybackHistory(drive.WithCachedTokenOnly(ctx), t.account, personalExit)
+}
+
 // ServiceShutdown writes where playback was left and stops every account's
 // transfers and index loop. It runs before PlayerService's shutdown, whose
 // position it records.
 func (d *DriveService) ServiceShutdown() error {
 	d.stopping.Store(true)
-	d.stopShortcuts(context.Canceled)
+	d.stopWorkspaceOperations(context.Canceled)
+	for _, s := range d.sessions() {
+		s.mu.Lock()
+		s.stopPKPLocked()
+		s.resetPersonalLocked()
+		s.mu.Unlock()
+		s.pkpWG.Wait()
+	}
 	d.closeMCP()
 	d.invalidateSignIns()
 	// LAN preparation shares the account queues; revoke readers and settle it
@@ -928,7 +1033,8 @@ func (d *DriveService) indexedChildren(s *accountSession, folderID string) int {
 
 var (
 	// errConfigDir is a computer with no per-user config directory.
-	errConfigDir = i18n.New("找不到保存设置的文件夹，改动无法保存")
+	errConfigDir    = i18n.New("找不到保存设置的文件夹，改动无法保存")
+	errSettingsRead = i18n.New("无法读取本机设置，未更改设置或凭据。请检查 settings.json 及其访问权限。")
 	// errNoPlayer is a build without the player wired in.
 	errNoPlayer = i18n.New("播放器还没有准备好")
 	// errNoDownloadLink is a file the server offers no link for yet;
@@ -1123,47 +1229,59 @@ func (d *DriveService) indexErr(err error) {
 // carries on in the account it was started in: the next video of a session
 // that keeps playing across a switch is still that account's.
 func (d *DriveService) PlayFile(account, fileID string) (string, error) {
-	return d.play(account, fileID, 0, nil, nil)
+	return d.play(account, fileID, 0, nil, false, nil)
 }
 
 // ResumeFile is PlayFile starting at position seconds: Continue Watching picks a
 // video up where it was left.
 func (d *DriveService) ResumeFile(account, fileID string, position float64) (string, error) {
-	return d.play(account, fileID, max(position, 0), nil, nil)
+	return d.play(account, fileID, max(position, 0), nil, false, nil)
 }
 
 // PlayFileAtSpeed opens a file at speed without changing the outgoing file's
 // speed while its links are being resolved.
 func (d *DriveService) PlayFileAtSpeed(account, fileID string, speed float64) (string, error) {
-	return d.play(account, fileID, 0, &speed, nil)
+	return d.play(account, fileID, 0, &speed, false, nil)
 }
 
-// ResumeFileAtSpeed opens a file at position and speed.
-func (d *DriveService) ResumeFileAtSpeed(account, fileID string, position, speed float64) (string, error) {
-	return d.play(account, fileID, max(position, 0), &speed, nil)
+// ResumeFileAtSpeed keeps an unverified position (including zero) provisional
+// until playback advances, the user seeks or the track ends.
+func (d *DriveService) ResumeFileAtSpeed(account, fileID string, position, speed float64, fallback bool) (string, error) {
+	return d.play(account, fileID, max(position, 0), &speed, fallback, nil)
 }
 
-func (d *DriveService) play(account, fileID string, start float64, speed *float64, shortcut *Entry) (string, error) {
+type shortcutPlay struct {
+	parent, category string
+	playID           int64
+}
+
+func (d *DriveService) play(account, fileID string, start float64, speed *float64, fallback bool, shortcut *shortcutPlay) (string, error) {
 	if speed != nil && !(*speed > 0) {
 		return "", i18n.New("播放速度必须大于 0")
 	}
 	if d.player == nil {
 		return "", errNoPlayer
 	}
-	d.player.loadMu.Lock()
-	speedGen := d.player.speedGen
-	d.player.loadMu.Unlock()
 	s, err := d.sessionFor(account)
 	if err != nil {
 		return "", err
 	}
+	track := playTrack{account: s.key, fileID: fileID, fallback: fallback}
+	log := s.playLog()
+	if log != nil {
+		track.record = log.beginOpen(fileID)
+		defer log.releaseOpen(track.record)
+	}
+	d.player.loadMu.Lock()
+	speedGen := d.player.speedGen
+	d.player.loadMu.Unlock()
 	// The link lookup is the first of the two waits a click incurs; the UI
 	// gets its loading state from the player for both.
 	d.player.setLoading(true)
 	epoch := s.sessionEpoch.Load()
 	file, err := d.getFile(context.Background(), s, fileID, drive.GetFileParams{Usage: drive.UsagePlay})
 	if err == nil && shortcut != nil && (s.sessionEpoch.Load() != epoch || d.byKey(account) != s || d.shortcutLocked() ||
-		file.ID != fileID || !shortcutChild(*file, s.record().UserID, shortcut.ParentID) || categoryOf(*file) != shortcut.Category) {
+		file.ID != fileID || !shortcutChild(*file, s.record().UserID, shortcut.parent) || categoryOf(*file) != shortcut.category) {
 		err = errShortcutCloud
 	}
 	if err != nil {
@@ -1176,54 +1294,62 @@ func (d *DriveService) play(account, fileID string, start float64, speed *float6
 		d.log.Warn("drive: no playable link", "file", fileID, "phase", file.Phase)
 		return "", i18n.New("暂无可播放地址，视频可能仍在处理中")
 	}
-	choice := d.LocalSettings().PlaybackQuality
+	settings := d.LocalSettings()
+	choice := settings.PlaybackQuality
 	qualities := qualitiesOf(options)
 	chosen, _ := find(options, pick(qualities, choice))
-	// The video is the account's that opened it for as long as it plays:
-	// its position goes into that account's play record and a quality
-	// switch reads links through that account, whatever is on screen then.
-	local, err := d.player.openVideo(s.key, fileID, chosen.url, d.mediaHeaders(), QualityState{
+	if track.fallback {
+		track.saved = start
+	}
+	if track.record != nil {
+		d.preparePlay(s, track, file, start)
+	}
+	var openedID int64
+	local, err := d.player.openVideo(track, chosen.url, d.mediaHeaders(), QualityState{
 		Options: qualities,
 		Current: chosen.Key,
 		Choice:  choice,
-	}, start, speed, speedGen)
+	}, settings.trackLanguages(), start, speed, speedGen, func(playID int64) {
+		openedID = playID
+		if shortcut != nil {
+			shortcut.playID = playID
+		}
+		if log != nil && s.playLog() == log {
+			if err := log.activate(track.record, track.fallback); err != nil {
+				d.log.Warn("drive: could not save the play record", "error", err)
+			} else if !track.fallback && log.isActive(track.record) {
+				d.emitPersonalPlays(s.key)
+			}
+		}
+	})
 	if err != nil {
 		return "", err
 	}
-	// After openVideo, which has written where the outgoing file was left:
-	// replaying the same file must end up with this play's position.
-	d.notePlay(s, *file, start)
 	// The transcodes lost the file's own subtitles; the drive keeps them.
 	// Fetched now, whichever rendition plays first, so a switch to a
 	// transcode finds them ready.
 	if hasTranscode(options) {
-		go d.loadExtracted(s, fileID, *file)
+		go d.loadExtracted(s, fileID, openedID, *file)
 	}
 	return local, nil
 }
 
-// notePlay puts a file PKP has just started playing at the top of the
-// account's local play record. A play link carries no thumbnail; the index
-// usually has one.
-func (d *DriveService) notePlay(s *accountSession, file drive.File, start float64) {
-	l := s.playLog()
-	if l == nil {
+// Prepare metadata outside the native load lock. The ID was reserved before
+// the link lookup and stays immutable while a concurrent forget can read it.
+func (d *DriveService) preparePlay(s *accountSession, track playTrack, file *drive.File, start float64) {
+	rec := track.record
+	rec.Name, rec.Thumbnail = file.Name, file.ThumbnailLink
+	if track.fallback {
 		return
 	}
-	thumbnail := file.ThumbnailLink
-	if row, found, ok := d.indexedFile(s, file.ID); thumbnail == "" && ok && found {
-		thumbnail = row.ThumbnailLink
+	if rec.Thumbnail == "" {
+		if row, found, ok := d.indexedFile(s, rec.FileID); ok && found {
+			rec.Thumbnail = row.ThumbnailLink
+		}
 	}
-	duration := mediaDuration(file)
-	if duration == 0 {
-		duration, _ = strconv.ParseFloat(file.Params["duration"], 64)
-	}
-	if err := l.opened(playRecord{
-		FileID: file.ID, Name: file.Name, Thumbnail: thumbnail,
-		Position: start, Duration: duration,
-		PlayedAt: time.Now().UTC().Format(time.RFC3339),
-	}); err != nil {
-		d.log.Warn("drive: could not save the play record", "error", err)
+	rec.Position, rec.Duration = start, mediaDuration(*file)
+	if rec.Duration == 0 {
+		rec.Duration, _ = strconv.ParseFloat(file.Params["duration"], 64)
 	}
 }
 
@@ -1690,6 +1816,9 @@ func (d *DriveService) expire(s *accountSession, client *drive.Client) {
 	// It was turned down, or there was none: the next sign-in brings one.
 	s.password = ""
 	s.needsPassword = true
+	s.cloudGeneration++
+	s.stopPKPLocked()
+	s.resetPersonalLocked()
 	epoch := s.sessionEpoch.Add(1)
 	s.mu.Unlock()
 	d.closeIndexLocked(s)
@@ -1832,6 +1961,15 @@ func (d *DriveService) syncLoop(s *accountSession, idx *indexSession, client *dr
 	ticker := time.NewTicker(indexSyncInterval)
 	defer ticker.Stop()
 	ended := func(err error) bool {
+		if err == nil {
+			s.mu.RLock()
+			wake := s.pkpSync
+			s.mu.RUnlock()
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
 		if !sessionEnded(err) {
 			return false
 		}

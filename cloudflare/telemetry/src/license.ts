@@ -3,6 +3,8 @@
  * codes (with optional PikPak account rebinding), and per-license device limits.
  */
 
+import { randomHex, sha256Hex } from "./crypto";
+
 const PKCS8_ED25519_PREFIX = new Uint8Array([
 	0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
 	0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
@@ -89,17 +91,6 @@ function constantTimeEqualHex(a: string, b: string): boolean {
 		diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
 	}
 	return diff === 0;
-}
-
-export async function sha256Hex(text: string): Promise<string> {
-	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-	return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-export function randomHex(byteCount: number): string {
-	const buf = new Uint8Array(byteCount);
-	crypto.getRandomValues(buf);
-	return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export function normalizeFeatures(features: string[]): string[] {

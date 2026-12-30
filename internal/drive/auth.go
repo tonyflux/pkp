@@ -376,7 +376,14 @@ func (m *TokenManager) Persist(store Store, password func() (string, error)) err
 
 // Current returns the cached credentials without contacting the server.
 func (m *TokenManager) Current() (Token, error) {
-	m.mu <- struct{}{}
+	return m.CurrentContext(context.Background())
+}
+
+// CurrentContext is Current with a cancellable wait for any ongoing refresh.
+func (m *TokenManager) CurrentContext(ctx context.Context) (Token, error) {
+	if err := m.lock(ctx); err != nil {
+		return Token{}, err
+	}
 	defer m.unlock()
 	if err := m.loadLocked(); err != nil {
 		return Token{}, err
@@ -421,6 +428,14 @@ func (m *TokenManager) SignIn(ctx context.Context, username, password string) (T
 	return m.signInLocked(ctx, username, password)
 }
 
+type cachedTokenOnly struct{}
+
+// WithCachedTokenOnly restricts requests to an already usable bearer. A
+// bounded shutdown must not spend a refresh token or prompt for a password.
+func WithCachedTokenOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cachedTokenOnly{}, true)
+}
+
 // Token returns a usable access token, climbing the cheapest ladder that can
 // produce one: the cached session, the session another process sharing the
 // store has renewed since, a refresh, then a password sign-in.
@@ -444,6 +459,9 @@ func (m *TokenManager) Token(ctx context.Context) (Token, error) {
 	}
 	if m.token.Usable() {
 		return m.token, nil
+	}
+	if ctx.Value(cachedTokenOnly{}) == true {
+		return Token{}, ErrNoCredentials
 	}
 
 	release, err := m.lockStore(ctx)

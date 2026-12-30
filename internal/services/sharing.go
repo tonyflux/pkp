@@ -2,10 +2,13 @@ package services
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/tonyflux/pkp/internal/drive"
+	"github.com/tonyflux/pkp/internal/foldersync"
 	"github.com/tonyflux/pkp/internal/i18n"
 )
 
@@ -74,6 +77,64 @@ func (d *DriveService) ListShares(pageToken string) (SharePage, error) {
 	return page, nil
 }
 
+var errShareScope = i18n.New("无法确认所选项目的位置，未创建分享。请刷新后重试")
+
+// Check the entire selection before publishing anything. Fetch each live
+// ancestor once, batching siblings and retaining only the parent graph.
+func checkShareScope(ctx context.Context, client *drive.Client, owner string, ids []string) error {
+	type node struct {
+		parent string
+		folder bool
+	}
+	known := make(map[string]node, len(ids))
+	level, next := make(map[string]bool, len(ids)), make(map[string]bool)
+	for _, id := range ids {
+		if !drive.ValidShareID(id) {
+			return errShareScope
+		}
+		level[id] = true
+	}
+	var missing []string
+	for depth := 0; len(level) != 0; depth++ {
+		if depth >= maxCloudDepth {
+			return errShareScope
+		}
+		missing = missing[:0]
+		for id := range level {
+			if _, ok := known[id]; !ok {
+				missing = append(missing, id)
+			}
+		}
+		for chunk := range slices.Chunk(missing, drive.MaxListLimit) {
+			files, err := batchCloudMetadata(ctx, client, owner, chunk, "")
+			if errors.Is(err, errCloudMetadata) {
+				return errShareScope
+			}
+			if err != nil {
+				return err
+			}
+			for _, f := range files {
+				if privateCloudFolder(f) {
+					return foldersync.ErrPrivate
+				}
+				known[f.ID] = node{f.ParentID, f.IsFolder()}
+			}
+		}
+		clear(next)
+		for id := range level {
+			n := known[id]
+			if depth > 0 && !n.folder {
+				return errShareScope
+			}
+			if n.parent != "" {
+				next[n.parent] = true
+			}
+		}
+		level, next = next, level
+	}
+	return nil
+}
+
 // CreateShare publishes a link for the given entries.
 func (d *DriveService) CreateShare(req ShareRequest) (CreatedShare, error) {
 	if len(req.FileIDs) == 0 {
@@ -83,7 +144,21 @@ func (d *DriveService) CreateShare(req ShareRequest) (CreatedShare, error) {
 	if err != nil {
 		return CreatedShare{}, err
 	}
-	created, err := call(d, func(ctx context.Context, client *drive.Client) (*drive.CreatedShare, error) {
+	s, err := d.active()
+	if err != nil {
+		return CreatedShare{}, err
+	}
+	created, err := callIn(d, s, func(ctx context.Context, client *drive.Client) (*drive.CreatedShare, error) {
+		owner := s.record().UserID
+		if owner == "" {
+			return nil, errShareScope
+		}
+		if err := checkShareScope(ctx, client, owner, req.FileIDs); err != nil {
+			return nil, err
+		}
+		if current, err := s.api(); err != nil || current != client || s.record().UserID != owner || d.byKey(s.key) != s {
+			return nil, errShareScope
+		}
 		return client.CreateShare(ctx, drive.CreateShareParams{
 			FileIDs:        req.FileIDs,
 			ExpirationDays: req.ExpirationDays,

@@ -196,7 +196,7 @@ func TestLANCloudRejectsForeignAndCyclicAncestry(t *testing.T) {
 		case "foreign":
 			io.WriteString(w, `{"id":"foreign","kind":"drive#file","user_id":"other","parent_id":"root"}`)
 		case "cycle":
-			io.WriteString(w, `{"id":"cycle","kind":"drive#folder","user_id":"u","parent_id":"cycle"}`)
+			io.WriteString(w, `{"id":"cycle","name":"Cycle","kind":"drive#folder","user_id":"u","parent_id":"cycle"}`)
 		default:
 			io.WriteString(w, `{"files":[]}`)
 		}
@@ -208,6 +208,57 @@ func TestLANCloudRejectsForeignAndCyclicAncestry(t *testing.T) {
 		if _, err := c.Resolve(context.Background(), s.key, "root", id, "u"); err == nil {
 			t.Fatalf("unauthorized %q accepted", id)
 		}
+	}
+}
+
+func TestLANCloudPrivateRootRevokesExistingSpaceAndIDs(t *testing.T) {
+	f := newLANThumbnailFixture(t)
+	ctx, c, account := t.Context(), f.cloud, f.session.key
+	m, err := lanshare.New(lanshare.Options{ConfigDir: t.TempDir(), OriginalDir: t.TempDir(), Cloud: c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	add := func(id string) (lanshare.Space, error) {
+		return m.AddSpace(lanshare.SpaceRequest{Name: "Archives", Kind: "cloud", AccountID: account, RootID: id, AllowPrepare: true})
+	}
+	space, err := add("folder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A nested namesake is not the credential directory. Warm path hints
+	// must not authorize the same ID after the top-level folder changes.
+	f.change("folder", func(file *drive.File) { file.Name = ".pkp" })
+	if _, err := c.Resolve(ctx, account, "folder", "film", "u"); err != nil {
+		t.Fatal(err)
+	}
+	f.change("root", func(file *drive.File) { file.Name = ".pkp" })
+	page, _, err := c.VisitorPage(ctx, account, "", "", "u", "")
+	if err != nil || len(page) != 1 || page[0].ID != "outside" {
+		t.Fatalf("drive root exposed credentials or hid ordinary folders: %+v %v", page, err)
+	}
+	for _, root := range []string{"", "root", "folder"} {
+		if root != "" {
+			if _, err := add(root); err == nil {
+				t.Fatalf("accepted private space %q", root)
+			}
+		}
+		if _, err := c.List(ctx, account, root, "folder", "u"); !errors.Is(err, errLANScope) {
+			t.Fatalf("private listing under %q: %v", root, err)
+		}
+		if _, err := c.Resolve(ctx, account, root, "film", "u"); !errors.Is(err, errLANScope) {
+			t.Fatalf("private ID under %q: %v", root, err)
+		}
+	}
+	if _, err := m.PrepareDesktop(ctx, space.ID, "film", "original"); err == nil {
+		t.Fatal("prepared an original from a revoked space")
+	}
+	dir := t.TempDir()
+	if _, err := c.Prepare(ctx, account, "folder", "film", f.version(), filepath.Join(dir, "file"), filepath.Join(dir, "checkpoint"), "u", nil); !errors.Is(err, errLANScope) {
+		t.Fatalf("stale prepare: %v", err)
+	}
+	if _, err := c.Thumbnail(ctx, account, "folder", "film", "u", f.version()); !errors.Is(err, errLANScope) {
+		t.Fatalf("stale cover: %v", err)
 	}
 }
 
@@ -240,8 +291,8 @@ func TestLANVisitorPreparationDownloadsOriginalsAfterDeviceRenumbering(t *testin
 	}))
 	defer cdn.Close()
 	files := map[string]drive.File{
-		"root":    {ID: "root", Kind: drive.KindFolder, UserID: "u"},
-		"private": {ID: "private", Kind: drive.KindFolder, UserID: "u"},
+		"root":    {ID: "root", Name: "Shared", Kind: drive.KindFolder, UserID: "u"},
+		"private": {ID: "private", Name: "Private", Kind: drive.KindFolder, UserID: "u"},
 		"normal":  {ID: "normal", Name: "original.bin", MimeType: "application/octet-stream"},
 		"image":   {ID: "image", Name: "wallhaven.jpg", MimeType: "image/jpeg"},
 		"text":    {ID: "text", Name: "notes.txt", MimeType: "text/plain"},
@@ -433,7 +484,25 @@ func TestLANVisitorPreparationDownloadsOriginalsAfterDeviceRenumbering(t *testin
 	if len(account.downloadQueue().List()) != 0 {
 		t.Fatal("visitor preparations leaked into desktop download history")
 	}
+	// A prepared original and its history must lose authorization together.
 	mu.Lock()
+	private, shared := files["private"], files["root"]
+	private.Name, shared.ParentID = ".pkp", "private"
+	files["private"], files["root"] = private, shared
+	mu.Unlock()
+	for _, route := range []string{"/api/tasks?space=", "/api/content?download=1&id=normal&space="} {
+		response, err := visitor.Get(address + route + space.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode < 400 {
+			t.Fatalf("guest access after moving the space under /.pkp: %s", route)
+		}
+	}
+	mu.Lock()
+	shared.ParentID = ""
+	files["root"] = shared
 	original := files["text"]
 	mu.Unlock()
 	for _, test := range []struct {

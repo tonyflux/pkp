@@ -86,7 +86,7 @@ watch([currentId, () => ui.route], async ([id, route], previous) => {
 
     <fieldset v-if="confirming" class="clear-confirm" :disabled="playHistory.clearing">
       <ConfirmInline
-        :message="t('仅清除本机的播放记录，不会删除云盘文件或云端记录。')"
+        :message="t('开启自动同步后，清除也会同步到其他设备。不会删除云盘文件或 PikPak 播放记录。')"
         :confirm-label="playHistory.clearing ? t('正在清除播放记录') : t('清除播放记录')"
         danger
         @confirm="clear"
@@ -162,7 +162,7 @@ watch([currentId, () => ui.route], async ([id, route], previous) => {
                 <Icon name="play" :size="15" filled />
                 {{ finished ? t("从头播放") : t("继续播放") }}
               </button>
-              <button v-if="!record.available && record.local" class="quiet forget" :disabled="playHistory.clearing" :title="t('仅移除本地记录，云端记录可能再次出现。')" @click="forgetPlay(record)">
+              <button v-if="!record.available && record.local" class="quiet forget" :disabled="playHistory.clearing" :title="t('移除 PKP 记录。PikPak 播放记录可能再次出现。')" @click="forgetPlay(record)">
                 {{ t("移除记录") }}
               </button>
             </div>

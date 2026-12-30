@@ -2,11 +2,15 @@ package services
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tonyflux/pkp/internal/drive"
+	"github.com/tonyflux/pkp/internal/foldersync"
 )
 
 // The share list flattens the server's quoted numbers and "-1 means never"
@@ -45,10 +49,61 @@ func TestListSharesFlattensServerConventions(t *testing.T) {
 	}
 }
 
+func TestCreateShareRejectsPrivateAndUnprovenSelections(t *testing.T) {
+	files := map[string]drive.File{
+		"private": {ID: "private", Name: ".pkp", Kind: drive.KindFolder},
+		"backup":  {ID: "backup", Name: "backup", ParentID: "private", Kind: drive.KindFolder},
+		"login":   {ID: "login", Name: "login.json", ParentID: "backup", Kind: drive.KindFile},
+		"root":    {ID: "root", Name: "Safe", Kind: drive.KindFolder},
+		"folder":  {ID: "folder", Name: ".pkp", ParentID: "root", Kind: drive.KindFolder},
+		"link":    {ID: "link", Name: "film.pkp", ParentID: "folder", Kind: drive.KindFile},
+		"cycle":   {ID: "cycle", Name: "loop", ParentID: "cycle", Kind: drive.KindFolder},
+	}
+	published, reads := 0, 0
+	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if authAndTokenRoutes(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case "/drive/v1/files:batchGet":
+			var page drive.FileList
+			for _, id := range r.URL.Query()["ids"] {
+				reads++
+				if file, ok := files[id]; ok {
+					page.Files = append(page.Files, file)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(page)
+		case "/drive/v1/share":
+			published++
+			io.WriteString(w, `{"share_id":"s"}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+		}
+	})
+	for _, id := range []string{"private", "backup", "login", "missing", "cycle", "*", ""} {
+		_, err := svc.CreateShare(ShareRequest{FileIDs: []string{"link", id}})
+		if err == nil || published != 0 {
+			t.Fatalf("shared mixed selection containing %q: %v", id, err)
+		}
+		if id == "login" && !errors.Is(err, foldersync.ErrPrivate) {
+			t.Fatalf("lost credential exclusion reason: %v", err)
+		}
+	}
+	reads = 0
+	if _, err := svc.CreateShare(ShareRequest{FileIDs: []string{"folder", "link"}}); err != nil || published != 1 || reads != 3 {
+		t.Fatalf("normal share: %v, publications=%d reads=%d", err, published, reads)
+	}
+}
+
 func TestCreateShareMapsRequest(t *testing.T) {
 	var body map[string]any
 	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
 		if authAndTokenRoutes(w, r) {
+			return
+		}
+		if r.URL.Path == "/drive/v1/files:batchGet" {
+			io.WriteString(w, `{"files":[{"id":"f","kind":"drive#file","name":"f"}]}`)
 			return
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -77,6 +132,10 @@ func TestCreateShareCustomPassCode(t *testing.T) {
 			return
 		}
 		calls++
+		if r.URL.Path == "/drive/v1/files:batchGet" {
+			io.WriteString(w, `{"files":[{"id":"f","kind":"drive#file","name":"f"}]}`)
+			return
+		}
 		body = nil
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		io.WriteString(w, `{"share_id":"s","share_url":"https://x/s","pass_code":"ab12"}`)

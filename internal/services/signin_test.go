@@ -165,7 +165,7 @@ func TestSignInPasswordDeletionFailureSurvivesRestart(t *testing.T) {
 			t.Fatal("pending deletion lost the previous key or enabled sign-in")
 		}
 		l := lockService(restored, &memLockStore{})
-		l.lock()
+		lockForReset(t, l)
 		if err := l.ForgetAndSignOut(); err == nil || !l.Locked() || restored.byKey(id) == nil {
 			t.Fatal("reset ignored pending credential cleanup")
 		}
@@ -273,6 +273,31 @@ func TestSignInCannotOrphanCredentialsOnListFailure(t *testing.T) {
 	}
 	if _, err := vault.Password(login); !errors.Is(err, ErrNoSavedPassword) {
 		t.Fatal("orphaned password")
+	}
+}
+
+func TestUnreadableSettingsKeepAccountCredentials(t *testing.T) {
+	vault := &memoryVault{}
+	d := startSignInService(t, t.TempDir(), newSignInServer(t), vault)
+	const login = "user@example.com"
+	id := signIn(t, d, SignInRequest{Login: login, Password: "hunter2", SignInOptions: SignInOptions{Remember: true}}).Account.ID
+	if err := os.WriteFile(d.settingsPath(), []byte(`{"appLock":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SignIn(SignInRequest{Seq: nextSignIn(d), Login: login, Password: "hunter2", Account: id}); !errors.Is(err, errSettingsRead) {
+		t.Fatal(err)
+	}
+	if _, err := d.RemoveAccount(id); !errors.Is(err, errSettingsRead) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(d.settingsPath(), []byte(`{"nativePending":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RemoveAccount(id); !errors.Is(err, errRoamingJournal) {
+		t.Fatal(err)
+	}
+	if password, err := vault.Password(login); err != nil || password != "hunter2" || !d.Status().Configured {
+		t.Fatal("account credentials changed on failed preflight", err)
 	}
 }
 

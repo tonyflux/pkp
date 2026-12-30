@@ -166,10 +166,10 @@ func (d *DriveService) ApplyProxy(in ProxyInput) (ProxySettings, error) {
 		return d.ProxySettings(), err
 	}
 	d.settingsMu.Lock()
-	s := d.readSettings()
-	if s.readErr != nil {
+	s, err := d.readSettingsStrict()
+	if err != nil {
 		d.settingsMu.Unlock()
-		return d.proxySettings(s), s.readErr
+		return ProxySettings{}, errSettingsRead
 	}
 	bound := proxyPasswordFor(cfg)
 	switch {
@@ -267,17 +267,17 @@ func (d *DriveService) TestProxy(in ProxyInput) ProxyTestResult {
 // and the proxy is reinstalled without credentials.
 func (d *DriveService) ForgetProxyPassword() (ProxySettings, error) {
 	d.settingsMu.Lock()
-	s := d.readSettings()
-	if s.readErr != nil {
+	s, err := d.readSettingsStrict()
+	if err != nil {
 		d.settingsMu.Unlock()
-		return d.proxySettings(s), s.readErr
+		return ProxySettings{}, errSettingsRead
 	}
 	if err := d.forgetProxyPassword(); err != nil {
 		d.settingsMu.Unlock()
 		return d.proxySettings(s), err
 	}
 	s.ProxyPasswordFor = ""
-	err := d.writeSettings(s)
+	err = d.writeSettings(s)
 	d.settingsMu.Unlock()
 	d.installProxy(s)
 	if err != nil {

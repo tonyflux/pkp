@@ -124,26 +124,30 @@ func newAISubs(d *DriveService, p *PlayerService, client *subsrelay.Client) *aiS
 	return &aiSubs{d: d, p: p, client: client, log: d.log, wake: make(chan struct{}, 1), stop: make(chan struct{})}
 }
 
-// SetAISubtitles turns AI subtitles on in language ("" for the language
-// spoken), or off. On, they replace the file's own subtitles, and every
-// video after this one gets them too until they are turned off.
-func (d *DriveService) SetAISubtitles(on bool, language string) error {
+// SetAISubtitles changes AI captions from the current track menu only. The
+// chosen language ("" for the original speech) carries over to later videos.
+func (d *DriveService) SetAISubtitles(on bool, language string, playID int64, loadID uint64) error {
 	if d.ai == nil {
 		return i18n.New("AI 字幕服务未配置")
 	}
-	return d.ai.set(on, language)
+	return d.ai.set(on, language, playID, loadID)
 }
 
-func (a *aiSubs) set(on bool, language string) error {
+func (a *aiSubs) set(on bool, language string, playID int64, loadID uint64) error {
 	a.control.Lock()
 	defer a.control.Unlock()
-	a.p.mu.Lock()
-	a.mu.Lock()
 	if a.closed {
-		a.mu.Unlock()
-		a.p.mu.Unlock()
 		return errAICancelled
 	}
+	p := a.p
+	p.loadMu.Lock()
+	p.mu.Lock()
+	if !p.currentMenuLocked(playID, loadID) {
+		p.mu.Unlock()
+		p.loadMu.Unlock()
+		return errNotPlaying
+	}
+	a.mu.Lock()
 	if on != a.on || language != a.lang {
 		a.gen++
 	}
@@ -153,7 +157,7 @@ func (a *aiSubs) set(on bool, language string) error {
 		a.looping = true
 		a.wg.Add(1)
 	}
-	a.p.setAILocked(func(s *AISubtitleState) {
+	p.setAILocked(func(s *AISubtitleState) {
 		s.On, s.Language = on, language
 		if on {
 			s.Error = ""
@@ -162,7 +166,8 @@ func (a *aiSubs) set(on bool, language string) error {
 		}
 	})
 	a.mu.Unlock()
-	a.p.mu.Unlock()
+	p.mu.Unlock()
+	p.loadMu.Unlock()
 	if start {
 		go a.manage()
 	}
@@ -475,12 +480,23 @@ func (r *aiRun) run(last <-chan struct{}) error {
 		sess.Close(ctx)
 	}()
 	defer drawCaption(r.a.p, "", captionLook{})
-	if !r.setStatus("live") {
+	// A replacement must not slip between validating this run and hiding
+	// the native track. Off waits for the run without holding loadMu.
+	p := r.a.p
+	p.loadMu.Lock()
+	live := r.setStatus("live")
+	if live {
+		// This play, not the user's language preference. Keep it across
+		// reloads and failed reconnects, even on a rendition without tracks.
+		p.subs.manual = false
+		p.subs.carried = trackRef{known: true, off: true}
+		_ = p.selectTrack("subtitle", 0)
+	}
+	p.loadMu.Unlock()
+	if !live {
 		r.cancel()
 		return nil
 	}
-	// A new video may have picked its own subtitles on load.
-	_ = r.a.p.SelectTrack("subtitle", 0)
 	return r.stream(sess, src)
 }
 

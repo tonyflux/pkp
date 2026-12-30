@@ -38,21 +38,6 @@ function button(host: HTMLElement, text: string): HTMLButtonElement {
   return found!;
 }
 
-it("re-reads damaged settings without authenticating or discarding account data", async () => {
-  const host = await screen();
-  appLock.state = { ...base, method: "unavailable", unavailable: "restore settings.json" };
-  await nextTick();
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain("settings.json");
-  expect(host.textContent).not.toContain("无法使用系统验证？");
-  expect(host.textContent).not.toContain("忘记密码？");
-  actions.state.mockResolvedValue({ ...base, method: "password", hasPassword: true });
-  button(host, "重试").click();
-  await vi.waitFor(() => expect(host.querySelector('input[type="password"]')).not.toBeNull());
-  expect(appLock.state?.locked).toBe(true);
-  expect(actions.unlock).not.toHaveBeenCalled();
-  expect(actions.forget).not.toHaveBeenCalled();
-});
-
 describe("unavailable system authentication", () => {
   it("allows retrying after the system recovers without clearing data", async () => {
     actions.unlock.mockResolvedValue({ result: "ok", message: "", state: { ...base, locked: false, available: true } });
@@ -60,6 +45,20 @@ describe("unavailable system authentication", () => {
     button(host, "解锁 PKP").click();
     await vi.waitFor(() => expect(appLock.state?.locked).toBe(false));
     expect(actions.unlock).toHaveBeenCalledOnce();
+    expect(actions.forget).not.toHaveBeenCalled();
+  });
+
+  it("offers a settings retry, not a data reset, until the original password policy is readable", async () => {
+    const host = await screen();
+    appLock.state = { ...base, settingsUnreadable: true, unavailable: "Repair settings.json" };
+    await nextTick();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Repair settings.json");
+    expect(host.textContent).not.toContain("清除");
+    expect(host.querySelector(".ways")).toBeNull();
+    actions.unlock.mockResolvedValue({ result: "unavailable", state: { ...base, method: "password", hasPassword: true } });
+    button(host, "重试").click();
+    await vi.waitFor(() => expect(host.querySelector('input[type="password"]')).not.toBeNull());
+    expect(appLock.state?.locked).toBe(true);
     expect(actions.forget).not.toHaveBeenCalled();
   });
 

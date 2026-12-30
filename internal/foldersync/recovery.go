@@ -24,7 +24,7 @@ func (m *Manager) validatePending(ctx context.Context, r *runtimePair, b Backend
 		if o.Action != "trash" || o.Stage != planned {
 			continue
 		}
-		if !same(nodeAt(s.Local, o.Path), o.Local) || !cloudProof(nodeAt(s.Cloud, o.Path), o.Cloud) {
+		if s.private.blocks(o.Path, r.record.Identity, o.directory()) || !same(nodeAt(s.Local, o.Path), o.Local) || !cloudProof(nodeAt(s.Cloud, o.Path), o.Cloud) {
 			m.mu.Lock()
 			kept := r.record.Operations[:0]
 			for _, pending := range r.record.Operations {

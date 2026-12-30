@@ -39,6 +39,23 @@ func nativeVolume(path string) (string, bool, error) {
 	}
 	return hex.EncodeToString(uuid[:]), sensitive != 0, nil
 }
+
+// FileVolumeUUID identifies the open file's volume and whether it is the startup
+// data volume. Only ErrUnsupported permits a device-number fallback.
+func FileVolumeUUID(f *os.File) (string, bool, error) {
+	var uuid [16]byte
+	var rootData C.int
+	code := syscall.Errno(C.pkp_file_volume(C.int(f.Fd()), (*C.uchar)(unsafe.Pointer(&uuid[0])), &rootData))
+	switch code {
+	case 0:
+		return hex.EncodeToString(uuid[:]), rootData != 0, nil
+	case unix.ENOTSUP, unix.EOPNOTSUPP:
+		return "", false, ErrUnsupported
+	default:
+		return "", false, code
+	}
+}
+
 func platformIdentity(path string) (Identity, error) {
 	info, err := os.Lstat(path)
 	if err != nil {

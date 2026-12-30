@@ -328,6 +328,10 @@ export function AttachWebview(window: application$0.WebviewWindow | null): $Canc
     return $Call.ByID(1131828075, window);
 }
 
+export function BackupPreferences(account: string, prefs: $models.PersonalPreferences): $CancellablePromise<$models.PersonalStatus> {
+    return $Call.ByID(3964662659, account, prefs);
+}
+
 /**
  * BeginQRSignIn starts an anonymous grant for the web QR client. The same
  * client and stable device identity are retained for token refresh.
@@ -385,8 +389,8 @@ export function CheckLicense(account: string): $CancellablePromise<$models.Licen
 
 /**
  * ClearPlays forgets PKP's play record of the account on screen and hides
- * cloud play events at or before now on this computer. Files are not deleted,
- * and the cloud log other clients read is left as it is.
+ * older cloud play events here and on opted-in PKP devices. Files and the
+ * cloud log other clients read are left as they are.
  */
 export function ClearPlays(): $CancellablePromise<void> {
     return $Call.ByID(3830479197);
@@ -688,7 +692,15 @@ export function LocalPlayHistory(account: string): $CancellablePromise<$models.R
 }
 
 /**
- * LocalSettings uses defaults for a new installation, not a failed read.
+ * LocalPlaybackPosition resolves a resume point without contacting the cloud.
+ */
+export function LocalPlaybackPosition(account: string, fileID: string): $CancellablePromise<$models.RecentPlay | null> {
+    return $Call.ByID(1291174558, account, fileID);
+}
+
+/**
+ * LocalSettings reads this computer's settings. Only missing settings get
+ * installation defaults. Unreadable settings keep private data locked.
  */
 export function LocalSettings(): $CancellablePromise<$models.LocalSettings> {
     return $Call.ByID(3178658213);
@@ -810,6 +822,13 @@ export function PauseDownload(account: string, id: string): $CancellablePromise<
 }
 
 /**
+ * PersonalState is local, including when the user has never answered.
+ */
+export function PersonalState(account: string): $CancellablePromise<$models.PersonalStatus> {
+    return $Call.ByID(3850112446, account);
+}
+
+/**
  * PickFolders lists the folders directly under parentID ("" = root) of
  * account, sorted by name, for a destination picker.
  */
@@ -867,9 +886,11 @@ export function PlayHistoryPage(account: string, pageToken: string): $Cancellabl
 
 /**
  * PlayShortcut uses the actual PLAY response as the final identity check.
+ * Fallback means cloud progress was unknown, not that no record exists.
+ * The returned ID identifies this open in the player state stream.
  */
-export function PlayShortcut(account: string, id: string, parent: string, category: string, position: number, speed: number): $CancellablePromise<string> {
-    return $Call.ByID(460736929, account, id, parent, category, position, speed);
+export function PlayShortcut(account: string, id: string, parent: string, category: string, position: number, speed: number, fallback: boolean): $CancellablePromise<number> {
+    return $Call.ByID(460736929, account, id, parent, category, position, speed, fallback);
 }
 
 /**
@@ -1001,6 +1022,21 @@ export function RecentPlays(limit: number): $CancellablePromise<$models.RecentPl
  */
 export function RecentUnread(account: string): $CancellablePromise<$models.RecentUnreadSnapshot> {
     return $Call.ByID(1136080253, account);
+}
+
+/**
+ * RecordPersonalChanges journals edits before the debounced network job.
+ * Merely switching to a different account never dirties its preferences.
+ */
+export function RecordPersonalChanges(account: string, changes: { [_ in string]?: string } | null, epoch: string, versions: { [_ in string]?: number } | null): $CancellablePromise<void> {
+    return $Call.ByID(1878194445, account, changes, epoch, versions);
+}
+
+/**
+ * RecoverPersonal gives an explicit Sync Now enough time to verify a backlog.
+ */
+export function RecoverPersonal(account: string, web: { [_ in string]?: string } | null): $CancellablePromise<$models.PersonalSyncResult> {
+    return $Call.ByID(2127622411, account, web);
 }
 
 /**
@@ -1168,6 +1204,10 @@ export function RestoreFiles(account: string, fileIDs: string[] | null): $Cancel
     return $Call.ByID(3113181308, account, fileIDs);
 }
 
+export function RestorePreferences(account: string): $CancellablePromise<$models.PersonalPreferences> {
+    return $Call.ByID(867503585, account);
+}
+
 /**
  * RestoreShare is the only share-import mutation, called after confirmation.
  * Retain every possibly accepted write independently of its presentation status.
@@ -1193,10 +1233,18 @@ export function ResumeFile(account: string, fileID: string, position: number): $
 }
 
 /**
- * ResumeFileAtSpeed opens a file at position and speed.
+ * ResumeFileAtSpeed keeps an unverified position (including zero) provisional
+ * until playback advances, the user seeks or the track ends.
  */
-export function ResumeFileAtSpeed(account: string, fileID: string, position: number, speed: number): $CancellablePromise<string> {
-    return $Call.ByID(2639090900, account, fileID, position, speed);
+export function ResumeFileAtSpeed(account: string, fileID: string, position: number, speed: number, fallback: boolean): $CancellablePromise<string> {
+    return $Call.ByID(2639090900, account, fileID, position, speed, fallback);
+}
+
+/**
+ * ResumePersonalLogin cannot create files or turn a refusal into consent.
+ */
+export function ResumePersonalLogin(account: string): $CancellablePromise<$models.PersonalStatus> {
+    return $Call.ByID(2949465295, account);
 }
 
 /**
@@ -1270,8 +1318,8 @@ export function SaveConversation(account: string, info: $models.ConversationInfo
  * of the account it belongs to, before the webview stops it — switching
  * accounts pauses playback by default and says the position was kept. saved
  * is false when there is nothing to keep: nothing plays, mpv has not
- * reported a position yet, or the video's record was removed. An error
- * means the position is not on disk; it is still in memory until quit.
+ * reported a position yet, a fallback is still provisional, or the video's
+ * record was removed. An error means the position is only in memory.
  */
 export function SavePlayback(): $CancellablePromise<boolean> {
     return $Call.ByID(1762154057);
@@ -1372,12 +1420,11 @@ export function SetAISkillsPath(path: string): $CancellablePromise<$models.AISki
 }
 
 /**
- * SetAISubtitles turns AI subtitles on in language ("" for the language
- * spoken), or off. On, they replace the file's own subtitles, and every
- * video after this one gets them too until they are turned off.
+ * SetAISubtitles changes AI captions from the current track menu only. The
+ * chosen language ("" for the original speech) carries over to later videos.
  */
-export function SetAISubtitles(on: boolean, language: string): $CancellablePromise<void> {
-    return $Call.ByID(3573352598, on, language);
+export function SetAISubtitles(on: boolean, language: string, playID: number, loadID: number): $CancellablePromise<void> {
+    return $Call.ByID(3573352598, on, language, playID, loadID);
 }
 
 /**
@@ -1460,6 +1507,22 @@ export function SetParallelDownloads(n: number): $CancellablePromise<void> {
  */
 export function SetParallelUploads(n: number): $CancellablePromise<void> {
     return $Call.ByID(1084572250, n);
+}
+
+/**
+ * SetPersonalLogin is the only call allowed to initialize a cloud identity.
+ * Decline and sign-out have no dependency on the network or the cloud folder.
+ */
+export function SetPersonalLogin(account: string, enabled: boolean): $CancellablePromise<$models.PersonalStatus> {
+    return $Call.ByID(1428102000, account, enabled);
+}
+
+/**
+ * SetPersonalRoaming is separate from sign-in: an older approval never
+ * authorized automatic uploads, and turning sync off must work offline.
+ */
+export function SetPersonalRoaming(account: string, on: boolean): $CancellablePromise<$models.PersonalStatus> {
+    return $Call.ByID(1253802394, account, on);
 }
 
 /**
@@ -1633,6 +1696,10 @@ export function SyncCancelPreview(id: string): $CancellablePromise<void> {
     return $Call.ByID(1022108060, id);
 }
 
+export function SyncConfirmRemoval(id: string, reviewID: string): $CancellablePromise<void> {
+    return $Call.ByID(161231930, id, reviewID);
+}
+
 export function SyncFolderTrail(account: string, id: string): $CancellablePromise<$models.Crumb[] | null> {
     return $Call.ByID(2452382246, account, id);
 }
@@ -1652,6 +1719,7 @@ export function SyncKeepBoth(pairID: string, issueID: string): $CancellablePromi
 /**
  * SyncLicenseToCloud uploads the account's verified local license credential to
  * /.pkp/license.json so other devices can recover it without re-entering a code.
+ * After verification, upload failures are reported in CloudError, not as denials.
  */
 export function SyncLicenseToCloud(account: string): $CancellablePromise<$models.LicenseStatus> {
     return $Call.ByID(1022205309, account);
@@ -1673,6 +1741,22 @@ export function SyncPairs(): $CancellablePromise<foldersync$0.Pair[] | null> {
 
 export function SyncPause(id: string, paused: boolean): $CancellablePromise<void> {
     return $Call.ByID(37519804, id, paused);
+}
+
+/**
+ * SyncPersonal snapshots only PKP's own history. Official drive events and
+ * live URLs never enter the roaming document or the identity service.
+ */
+export function SyncPersonal(account: string, web: { [_ in string]?: string } | null): $CancellablePromise<$models.PersonalSyncResult> {
+    return $Call.ByID(417083178, account, web);
+}
+
+/**
+ * SyncPlaybackHistory neither imports nor seeds global preferences for a
+ * background account. It never enables sign-in or creates a login credential.
+ */
+export function SyncPlaybackHistory(account: string): $CancellablePromise<$models.PlaybackSyncResult> {
+    return $Call.ByID(1643195521, account);
 }
 
 /**

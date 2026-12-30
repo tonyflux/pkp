@@ -18,6 +18,8 @@ export function database(): DatabaseSync {
 	db.exec(readFileSync(join(import.meta.dirname, "../migrations/0002_crashes.sql"), "utf8"));
 	db.exec(readFileSync(join(import.meta.dirname, "../migrations/0003_licenses.sql"), "utf8"));
 	db.exec(readFileSync(join(import.meta.dirname, "../migrations/0004_daily_user_hashes.sql"), "utf8"));
+	db.exec(readFileSync(join(import.meta.dirname, "../migrations/0005_identity.sql"), "utf8"));
+	db.exec(readFileSync(join(import.meta.dirname, "../migrations/0006_identity_claims.sql"), "utf8"));
 	return db;
 }
 

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -538,6 +539,16 @@ func queuedLoginCalls(t *testing.T, l *AppLockService) <-chan int {
 	return done
 }
 
+func lockForReset(t *testing.T, l *AppLockService) {
+	t.Helper()
+	if err := l.drive.updateSettings(func(s *LocalSettings) { s.AppLock = true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Lock(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestForgetAndSignOutPartialFailureFencesOldCalls(t *testing.T) {
 	lockSystem(t)
 	api := newAccountsAPI(t)
@@ -552,7 +563,7 @@ func TestForgetAndSignOutPartialFailureFencesOldCalls(t *testing.T) {
 	if err := d.byKey(id).tokens.Persist(store, nil); err != nil {
 		t.Fatal(err)
 	}
-	l.lock()
+	lockForReset(t, l)
 	before := l.State().Reset
 	done := queuedLoginCalls(t, l)
 	if err := l.ForgetAndSignOut(); err == nil || !l.Locked() || len(d.Accounts()) != 1 || d.byKey(id) == nil {
@@ -579,7 +590,7 @@ func TestForgetAndSignOutInvalidatesQueuedLogin(t *testing.T) {
 	l := lockService(d, &memLockStore{})
 	grant := beginQR(t, d, QRSignInRequest{})
 	pollQR(t, d, grant.ID, "authorized")
-	l.lock()
+	lockForReset(t, l)
 	before := l.State().Reset
 	done := queuedLoginCalls(t, l)
 	if err := l.ForgetAndSignOut(); err != nil {
@@ -614,7 +625,7 @@ func TestForgetAndSignOutWaitsForClaimedLogin(t *testing.T) {
 	result := make(chan SignInResult, 1)
 	go func() { result <- d.FinishQRSignIn(grant.ID) }()
 	<-entered
-	l.lock()
+	lockForReset(t, l)
 	done := make(chan error, 1)
 	go func() { done <- l.ForgetAndSignOut() }()
 	select {
@@ -842,6 +853,52 @@ func TestShortcutReauthKeepsBrowserAccount(t *testing.T) {
 	}
 }
 
+func TestQRSignInRetainsUnsavedOptOutUntilCommit(t *testing.T) {
+	api := newQRAccountsAPI(t)
+	svc := startAccounts(t, t.TempDir(), api.accountsAPI, &memoryVault{})
+	login := signIn(t, svc, SignInRequest{Login: api.login, Password: "unused-password"})
+	id := login.Account.ID
+	tmp := svc.accountsPath() + ".tmp"
+	if err := os.Mkdir(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetPersonalLogin(t.Context(), id, false); !errors.Is(err, errPersonalDisable) {
+		t.Fatal(err)
+	}
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	credentials := svc.credentialsPath(id)
+	if err := os.Rename(credentials, credentials+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(credentials, 0700); err != nil {
+		t.Fatal(err)
+	}
+	qr := beginQR(t, svc, QRSignInRequest{Account: id})
+	pollQR(t, svc, qr.ID, "authorized")
+	if res := svc.FinishQRSignIn(qr.ID); res.Failure != "other" {
+		t.Fatalf("failed credential write: %+v", res)
+	}
+	if st, err := svc.PersonalState(t.Context(), id); err != nil || st.DisableWarning == "" || st.Choice != "off" {
+		t.Fatalf("rolled back QR write lost pending refusal: %+v %v", st, err)
+	}
+	if err := os.Remove(credentials); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(credentials+".old", credentials); err != nil {
+		t.Fatal(err)
+	}
+	qr = beginQR(t, svc, QRSignInRequest{Account: id})
+	res := finishQR(t, svc, qr.ID)
+	if res.Status.SessionGeneration == login.Status.SessionGeneration {
+		t.Fatal("QR reauthentication reused the previous UI session")
+	}
+	if st, err := svc.PersonalState(t.Context(), id); err != nil || st.DisableWarning != "" || storedLoginChoice(t, svc, id) != "off" {
+		t.Fatalf("successful QR snapshot did not persist refusal: %+v %v", st, err)
+	}
+}
+
 func TestQRExistingAccountPersistenceFailureKeepsSession(t *testing.T) {
 	for _, mode := range []string{"android-to-web", "web-reauth", "duplicate-live", "parked"} {
 		for _, failure := range []string{"accounts", "credentials"} {
@@ -899,7 +956,7 @@ func TestQRExistingAccountPersistenceFailureKeepsSession(t *testing.T) {
 				}
 				pollQR(t, svc, qr.ID, "authorized")
 				result := svc.FinishQRSignIn(qr.ID)
-				if result.Failure != "other" || svc.Status().AccountID != other.Account.ID || s.record() != beforeRecord || s.tokens != beforeTokens || s.client != beforeClient || s.uploads != beforeUploads || s.downloads != beforeDownloads || s.needsPassword != beforeParked {
+				if result.Failure != "other" || svc.Status().AccountID != other.Account.ID || !reflect.DeepEqual(s.record(), beforeRecord) || s.tokens != beforeTokens || s.client != beforeClient || s.uploads != beforeUploads || s.downloads != beforeDownloads || s.needsPassword != beforeParked {
 					t.Fatal("failed QR commit changed live account, current selection or queues")
 				}
 				if token, err := s.tokens.Current(); err != nil || token != beforeToken {

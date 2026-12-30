@@ -117,15 +117,11 @@ func (c *lanCloud) AccountIdentity(ctx context.Context, accountID string) (strin
 	return a.user, nil
 }
 
-func liveCloudEntry(f *drive.File, owner string) bool {
-	return !f.Trashed && f.DeleteTime == "" && (f.UserID == "" || f.UserID == owner)
-}
-
 func (c *lanCloud) get(ctx context.Context, a lanAccount, id string) (*drive.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if id == "" || id == drive.WholeTree {
+	if !drive.ValidShareID(id) {
 		return nil, errLANScope
 	}
 	if err := c.current(a); err != nil {
@@ -143,16 +139,13 @@ func (c *lanCloud) get(ctx context.Context, a lanAccount, id string) (*drive.Fil
 	}
 	callCtx, cancel := context.WithTimeout(ctx, driveTimeout)
 	defer cancel()
-	f, err := a.client.GetFile(callCtx, id, drive.GetFileParams{ThumbnailSize: drive.ThumbnailMedium})
+	f, err := cloudMetadata(callCtx, a.client, a.user, id, drive.ThumbnailMedium)
 	if err != nil {
 		_ = c.drive.classify(a.session, a.client, err)
 		return nil, errLANSource
 	}
 	if err := c.current(a); err != nil {
 		return nil, err
-	}
-	if f.ID != id || !liveCloudEntry(f, a.user) {
-		return nil, errLANSource
 	}
 	f.UserID = a.user
 	if scope != nil {
@@ -193,35 +186,31 @@ func (c *lanCloud) prefetchPath(ctx context.Context, a lanAccount, root, id stri
 		return err
 	}
 	call, cancel := context.WithTimeout(ctx, driveTimeout)
-	files, err := a.client.BatchGetFiles(call, missing, drive.GetFileParams{ThumbnailSize: drive.ThumbnailMedium})
+	files, err := batchCloudMetadata(call, a.client, a.user, missing, drive.ThumbnailMedium)
 	cancel()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err != nil {
+		if retryCloudPath(err) {
+			return c.current(a)
+		}
 		_ = c.drive.classify(a.session, a.client, err)
-		return c.current(a)
+		return errLANSource
 	}
 	if err := c.current(a); err != nil {
 		return err
 	}
-	seen := make(map[string]bool, len(files))
-	for i := range files {
-		f := &files[i]
-		if !slices.Contains(missing, f.ID) || seen[f.ID] || !liveCloudEntry(f, a.user) || f.Kind != drive.KindFile && f.Kind != drive.KindFolder {
+	for _, f := range files {
+		if !f.IsFolder() && (f.Phase == "" || f.ModifiedTime == "" && f.Hash == "" && f.MD5Checksum == "") {
 			return nil
 		}
-		if !f.IsFolder() && (f.Name == "" || f.Phase == "" || f.ModifiedTime == "" && f.Hash == "" && f.MD5Checksum == "") {
-			return nil
-		}
-		seen[f.ID] = true
 		f.UserID = a.user
 	}
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
 	if scope.generation == generation {
-		for i := range files {
-			f := &files[i]
+		for _, f := range files {
 			key := lanProofKey{a.session, a.client, a.user, f.ID}
 			if scope.files[key] == nil && len(scope.files) < 4096 {
 				scope.files[key] = f
@@ -247,8 +236,7 @@ func (c *lanCloud) rememberPath(a lanAccount, root, id string, path []string) {
 	c.paths[key] = path
 }
 
-// within proves the complete current ancestor chain to the explicitly granted
-// root. A cloud ID is not itself a capability, and prefixes are never compared.
+// Prove the grant and its ancestors: a previously shared folder can move under /.pkp.
 func (c *lanCloud) within(ctx context.Context, a lanAccount, rootID, id string) (*drive.File, error) {
 	if err := c.prefetchPath(ctx, a, rootID, id); err != nil {
 		return nil, err
@@ -258,7 +246,11 @@ func (c *lanCloud) within(ctx context.Context, a lanAccount, rootID, id string) 
 		if len(path) <= 64 {
 			path = append(path, nodeID)
 		}
-		return c.get(ctx, a, nodeID)
+		node, err := c.get(ctx, a, nodeID)
+		if err == nil && privateCloudFolder(node) {
+			return nil, errLANScope
+		}
+		return node, err
 	})
 	if err == nil {
 		c.rememberPath(a, rootID, id, path)
@@ -271,7 +263,7 @@ func (c *lanCloud) within(ctx context.Context, a lanAccount, rootID, id string) 
 func walkCloudPath(rootID, id string, lookup func(string) (*drive.File, error)) (*drive.File, error) {
 	var target *drive.File
 	seen := map[string]bool{}
-	for range 512 {
+	for range maxCloudDepth {
 		if seen[id] {
 			return nil, errLANScope
 		}
@@ -286,10 +278,10 @@ func walkCloudPath(rootID, id string, lookup func(string) (*drive.File, error)) 
 		if target == nil {
 			target = node
 		}
-		if id == rootID || rootID == "" && node.ParentID == "" {
-			return target, nil
-		}
 		if node.ParentID == "" {
+			if rootID == "" || seen[rootID] {
+				return target, nil
+			}
 			break
 		}
 		id = node.ParentID
@@ -429,11 +421,14 @@ func (c *lanCloud) list(ctx context.Context, accountID, rootID, parentID, identi
 			return nil, "", err
 		}
 		for _, f := range page.Files {
-			if f.ID == "" || f.ParentID != parentID || !liveCloudEntry(&f, a.user) || seen[f.ID] {
+			if f.ParentID != parentID || !liveCloudEntry(&f, a.user) || seen[f.ID] || !knownCloudEntry(&f) {
 				return nil, "", errLANSource
 			}
 			f.UserID = a.user
 			seen[f.ID] = true
+			if privateCloudFolder(&f) {
+				continue
+			}
 			entry := lanEntry(&f)
 			if !entry.IsDir && f.Phase == drive.PhaseComplete {
 				if downloads == nil {
@@ -471,8 +466,12 @@ func (c *lanCloud) list(ctx context.Context, accountID, rootID, parentID, identi
 		}
 	}
 	if parentID != "" {
-		if _, err := c.within(fresh, a, rootID, parentID); err != nil {
+		parent, err := c.within(fresh, a, rootID, parentID)
+		if err != nil {
 			return nil, "", err
+		}
+		if !parent.IsFolder() {
+			return nil, "", errLANScope
 		}
 	}
 	slices.SortStableFunc(entries, func(a, b lanshare.Entry) int {
@@ -712,21 +711,17 @@ func (c *lanCloud) Prepare(ctx context.Context, accountID, rootID, fileID, versi
 	if identity == "" || a.user != identity {
 		return "", errLANSource
 	}
-	validate := func(ctx context.Context) error {
-		ctx = c.SourceProofContext(ctx)
-		f, err := c.within(ctx, a, rootID, fileID)
+	validate := func(ctx context.Context) (*drive.File, error) {
+		f, err := c.within(c.SourceProofContext(ctx), a, rootID, fileID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if f.IsFolder() || f.Phase != drive.PhaseComplete || version == "" || lanVersion(f) != version {
-			return download.ErrChanged
+			return nil, download.ErrChanged
 		}
-		return nil
+		return f, nil
 	}
-	if err := validate(ctx); err != nil {
-		return "", err
-	}
-	f, err := c.get(c.SourceProofContext(ctx), a, fileID)
+	f, err := validate(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -746,7 +741,7 @@ func (c *lanCloud) Prepare(ctx context.Context, accountID, rootID, fileID, versi
 			case <-run.Done():
 				return
 			case <-ticker.C:
-				if err := validate(run); err != nil {
+				if _, err := validate(run); err != nil {
 					cancel(err)
 					return
 				}
@@ -782,7 +777,7 @@ func (c *lanCloud) Prepare(ctx context.Context, accountID, rootID, fileID, versi
 	if err != nil {
 		return "", err
 	}
-	if err := validate(ctx); err != nil {
+	if _, err := validate(ctx); err != nil {
 		return "", err
 	}
 	// Receive publishes only after every byte range completes and its source
@@ -812,7 +807,7 @@ func (c *lanCloud) Prepare(ctx context.Context, accountID, rootID, fileID, versi
 	if after, err := lanshare.LocalVersion(destination); err != nil || after != token {
 		return "", download.ErrChanged
 	}
-	if err := validate(ctx); err != nil {
+	if _, err := validate(ctx); err != nil {
 		return "", err
 	}
 	return token, nil

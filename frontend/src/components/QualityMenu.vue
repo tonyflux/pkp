@@ -16,7 +16,8 @@ const q = computed(() => player.state.quality);
 const value = computed(() => entryValue(q.value));
 // A failed switch is shown where it happened: the immersive page has no
 // status pill, and the menu that says Switch Failed · Retry is closed by then.
-const failed = computed(() => !!q.value.failed && !q.value.switching);
+const busy = computed(() => !!q.value.switching || player.state.loading || (!player.state.loadId && !player.state.error));
+const failed = computed(() => !!q.value.failed && !busy.value);
 const title = computed(() =>
   failed.value
     ? t("清晰度：{value}（切换失败，打开菜单重试）", { value: value.value })
@@ -40,7 +41,7 @@ watch(
     :label="t('清晰度')"
     :value="value"
     :title="title"
-    :busy="!!q.switching"
+    :busy="busy"
     :failed="failed"
   >
     <template #default="{ close }">

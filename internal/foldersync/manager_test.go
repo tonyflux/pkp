@@ -132,6 +132,61 @@ func pairFromPreview(t *testing.T, m *Manager, c Config) Pair {
 	return pair
 }
 
+func TestDriveRootSyncPreservesLegacyCredentialMirror(t *testing.T) {
+	m, cloud, root := newTestManager(t)
+	c := previewConfig(root)
+	c.CloudID = ""
+	if err := os.Mkdir(filepath.Join(root, ".pkp"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const path = ".pkp/login.json"
+	login := filepath.Join(root, path)
+	if err := os.WriteFile(login, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pair := pairFromPreview(t, m, c)
+	r := m.pairs[pair.ID]
+	if len(r.record.Operations) != 0 || len(r.record.Snapshot.Local) != 0 {
+		t.Fatal("proposed uploading a private mirror")
+	}
+	// Model a version that already tracked the local copy with deletes enabled.
+	r.record.Baseline[path] = tracked(file(path, "key", "a"))
+	r.record.Operations = []*operation{{ID: uid(), Action: "download", Direction: "download", Path: path, Stage: planned, ConfigVersion: configProof(pair.Config)}}
+	if err := m.saveBaselineLocked(r); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(m.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ctx = t.Context()
+	r = m.pairs[pair.ID]
+	m.reconcile(r)
+	m.reconcile(r)
+	if r.record.Pair.State != "idle" || r.record.Pair.DeletePlan != nil || cloud.writes != 0 || len(r.record.Operations) != 0 {
+		t.Fatalf("credential recovery changed normal sync: %+v", r.record.Pair)
+	}
+	if data, err := os.ReadFile(login); err != nil || string(data) != "secret" {
+		t.Fatalf("mirror changed: %q %v", data, err)
+	}
+}
+
+func TestDriveRootPrivateDownloadCannotResumeDuringRemoval(t *testing.T) {
+	m, cloud, root := newTestManager(t)
+	c := previewConfig(root)
+	c.CloudID = ""
+	pair := pairFromPreview(t, m, c)
+	r := m.pairs[pair.ID]
+	r.record.Operations = []*operation{{ID: uid(), Action: "download", Direction: "download", Path: ".pkp/login.json", Stage: "download-intent", ConfigVersion: configProof(pair.Config)}}
+	m.reconcile(r)
+	if r.record.Pair.State != "permission" || cloud.writes != 0 {
+		t.Fatalf("replayed private operation: %+v", r.record.Pair)
+	}
+	if err := m.Remove(t.Context(), pair.ID); err != nil || len(m.List()) != 0 || cloud.writes != 0 {
+		t.Fatalf("failed to remove revoked pair without replay: %v", err)
+	}
+}
+
 func TestPreviewReadsOnlyAndStartRejectsStalePlan(t *testing.T) {
 	m, b, root := newTestManager(t)
 	if err := os.WriteFile(filepath.Join(root, "x"), []byte("a"), 0600); err != nil {
@@ -643,6 +698,99 @@ func holdScan(t *testing.T, m *Manager, cloud *memoryCloud) (<-chan struct{}, ch
 		}
 	}
 	return entered, resume
+}
+
+func TestRebindReleasesOnlyAnEmptyOwnedStage(t *testing.T) {
+	m, cloud, root := newTestManager(t)
+	pair := pairFromPreview(t, m, previewConfig(root))
+	m.ctx = nil // Drive the lifecycle explicitly without a background scan.
+	original := m.pairs[pair.ID].record.Identity
+	stage, err := syncfs.EnsureStage(original, pair.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := pair.Config
+	cfg.LocalPath = t.TempDir()
+	p, err := m.Preview(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSyncFile(t, stage, "unexpected", "only copy")
+	if _, _, err = m.Start(t.Context(), p.ID); !errors.Is(err, ErrUnknown) || m.List()[0].LocalPath != original.Path {
+		t.Fatalf("abandoned non-empty stage: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(stage, "unexpected")); err != nil || string(data) != "only copy" {
+		t.Fatalf("lost unknown file: %q %v", data, err)
+	}
+	if err = os.Rename(filepath.Join(stage, "unexpected"), filepath.Join(t.TempDir(), "saved")); err != nil {
+		t.Fatal(err)
+	}
+	if next, changed, err := m.Start(t.Context(), p.ID); err != nil || changed != nil || next.LocalPath == original.Path || cloud.writes != 0 {
+		t.Fatalf("rebind: %+v %+v %v", next, changed, err)
+	}
+	if _, err = syncfs.EnsureStage(original, "new-pair"); err != nil {
+		t.Fatalf("old folder cannot be reused: %v", err)
+	}
+}
+
+func TestRebindDoesNotAbandonDisconnectedRoot(t *testing.T) {
+	m, _, root := newTestManager(t)
+	pair := pairFromPreview(t, m, previewConfig(root))
+	m.ctx = nil
+	original := m.pairs[pair.ID].record.Identity
+	if _, err := syncfs.EnsureStage(original, pair.ID); err != nil {
+		t.Fatal(err)
+	}
+	cfg := pair.Config
+	cfg.LocalPath = t.TempDir()
+	p, err := m.Preview(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(t.TempDir(), "unmounted")
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = m.Start(t.Context(), p.ID); !errors.Is(err, syncfs.ErrUnavailable) || m.List()[0].LocalPath != original.Path {
+		t.Fatalf("released a disconnected root: %v", err)
+	}
+	if err := os.Rename(moved, root); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := m.Start(t.Context(), p.ID); err != nil || changed != nil {
+		t.Fatalf("retry after reconnect: %v %+v", err, changed)
+	}
+	if _, err := syncfs.EnsureStage(original, "next"); err != nil {
+		t.Fatalf("stale owner after reconnect: %v", err)
+	}
+}
+
+func TestRebindRejectsForeignOwnerAndStalePreview(t *testing.T) {
+	m, _, root := newTestManager(t)
+	pair := pairFromPreview(t, m, previewConfig(root))
+	m.ctx = nil
+	original := m.pairs[pair.ID].record.Identity
+	stage, err := syncfs.EnsureStage(original, "foreign")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := pair.Config
+	cfg.LocalPath = t.TempDir()
+	p, err := m.Preview(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSyncFile(t, cfg.LocalPath, "late", "new")
+	_, fresh, err := m.Start(t.Context(), p.ID)
+	if err != nil || fresh == nil {
+		t.Fatalf("stage touched before accepting refreshed plan: %v", err)
+	}
+	if _, _, err = m.Start(t.Context(), fresh.ID); !errors.Is(err, syncfs.ErrStageOccupied) {
+		t.Fatalf("foreign stage: %v", err)
+	}
+	if _, err = os.Stat(filepath.Join(stage, "owner.json")); err != nil || m.List()[0].LocalPath != original.Path {
+		t.Fatalf("abandoned original directory: %v", err)
+	}
 }
 
 func TestWithdrawalCancelsInFlightReplacement(t *testing.T) {

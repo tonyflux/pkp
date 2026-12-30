@@ -45,9 +45,9 @@ type lanThumbnailFixture struct {
 func newLANThumbnailFixture(t *testing.T) *lanThumbnailFixture {
 	t.Helper()
 	f := &lanThumbnailFixture{files: map[string]drive.File{
-		"root":    {ID: "root", Kind: drive.KindFolder, UserID: "u"},
-		"folder":  {ID: "folder", ParentID: "root", Kind: drive.KindFolder, UserID: "u"},
-		"outside": {ID: "outside", Kind: drive.KindFolder, UserID: "u"},
+		"root":    {ID: "root", Name: "Root", Kind: drive.KindFolder, UserID: "u"},
+		"folder":  {ID: "folder", Name: "Folder", ParentID: "root", Kind: drive.KindFolder, UserID: "u"},
+		"outside": {ID: "outside", Name: "Outside", Kind: drive.KindFolder, UserID: "u"},
 		"film":    {ID: "film", ParentID: "folder", Kind: drive.KindFile, UserID: "u", Name: "film.mp4", MimeType: "video/mp4", Size: 900000000, Phase: drive.PhaseComplete, ModifiedTime: "v1", ThumbnailLink: lanTestCoverURL, WebContentLink: "https://original.example/private-film"},
 	}}
 	svc := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {

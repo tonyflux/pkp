@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, h, nextTick } from "vue";
-import type { Account, AISubtitleState, Chapter, DriveStatus, Entry, Membership, Track } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import type { Account, AISubtitleState, Chapter, DriveStatus, Entry, Membership, Track, TrackList } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import type * as Services from "../bindings/github.com/tonyflux/pkp/internal/services";
 
 const backend = vi.hoisted(() => ({
-  tracks: vi.fn<() => Promise<Track[]>>(),
+  tracks: vi.fn<() => Promise<TrackList>>(),
+  quality: vi.fn<(choice: string) => Promise<void>>(),
   chapters: vi.fn<() => Promise<Chapter[]>>(),
-  select: vi.fn<(kind: string, id: number) => Promise<void>>(),
-  ai: vi.fn<(on: boolean, language: string) => Promise<void>>(),
+  select: vi.fn<(kind: string, id: number, playId: number, loadId: number) => Promise<void>>(),
+  ai: vi.fn<(on: boolean, language: string, playId: number, loadId: number) => Promise<void>>(),
   playFile: vi.fn<(account: string, id: string, speed: number) => Promise<void>>(),
   membership: vi.fn<(account: string) => Promise<Membership>>(),
   stage: vi.fn<() => Promise<void>>(),
@@ -28,7 +29,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", async (importOr
       SetSpeed: backend.speed,
       Seek: backend.seek, SeekTo: backend.seekTo,
     },
-    DriveService: { ...services.DriveService, SetAISubtitles: backend.ai, Membership: backend.membership, PlayFileAtSpeed: backend.playFile, PlaybackPosition: backend.position },
+    DriveService: { ...services.DriveService, Status: async () => ({ configured: true, accountId: "browsing" }), SetPlaybackQuality: backend.quality, SetAISubtitles: backend.ai, Membership: backend.membership, PlayFileAtSpeed: backend.playFile, PlaybackPosition: backend.position },
   };
 });
 import PlayerView from "./components/PlayerView.vue";
@@ -146,14 +147,14 @@ beforeEach(() => {
   ui.fullscreen = false;
   ui.message = "";
   player.state = {
-    ...player.state, source: "test-video", duration: 120, position: 10, paused: true, error: "", loading: false,
+    ...player.state, playId: 7, loadId: 11, source: "test-video", duration: 120, position: 10, paused: true, error: "", loading: false,
     quality: { options: [], current: "", choice: "auto", switching: "", failed: "", error: "", lowered: false },
     aiSubtitles: {
       available: true, requiresMembership: true, on: false, language: "", status: "", error: "", errorRevision: 0,
       quota: { account: "playing", known: false, exceeded: false, limit: 0, usage: 0, nextResetTime: "" },
     },
   };
-  backend.tracks.mockImplementation(async () => nativeTracks());
+  backend.tracks.mockImplementation(async () => ({ playId: player.state.playId, loadId: player.state.loadId, tracks: nativeTracks() }));
   backend.chapters.mockResolvedValue([]);
   backend.stage.mockResolvedValue(undefined);
   backend.windowButtons.mockResolvedValue(undefined);
@@ -318,6 +319,160 @@ describe("video queue controls", () => {
   });
 });
 
+describe("quality recovery", () => {
+  it("blocks choices and retry until the fallback has restored its tracks", async () => {
+    const origin = { key: "origin", origin: true, tier: 1080, width: 1920, height: 1080, bitRate: 0 };
+    player.state = {
+      ...player.state, loadId: 0,
+      quality: {
+        ...player.state.quality, current: "origin", failed: "480", choice: "480",
+        options: [origin, { ...origin, key: "480", origin: false, tier: 480 }],
+      },
+    };
+    const host = await mountPlayer();
+    host.querySelector<HTMLButtonElement>('[data-fold="quality"] button.entry')!.click();
+    await settle();
+    const menu = host.querySelector<HTMLElement>(".quality-options")!;
+    const retry = menu.querySelector<HTMLButtonElement>(".retry")!;
+    expect(retry.disabled).toBe(true);
+    retry.click();
+    option(menu, "自动").click();
+    expect(backend.quality).not.toHaveBeenCalled();
+    player.state = { ...player.state, loadId: 12 };
+    await settle();
+    expect(retry.disabled).toBe(false);
+    retry.click();
+    await settle();
+    expect(backend.quality).toHaveBeenCalledExactlyOnceWith("480");
+  });
+});
+
+describe("track menu identity", () => {
+  const audio = nativeTracks(1).map((track) => ({ ...track, type: "audio" }));
+
+  it("recovers a paused player's menus without another native event", async () => {
+    backend.tracks.mockRejectedValueOnce(new Error("busy"));
+    const host = await mountPlayer(true);
+    expect(host.querySelector('[data-fold="subtitles"]')).toBeNull();
+    await vi.advanceTimersByTimeAsync(2000);
+    expectCurrent(host, "Native English");
+    expect(backend.tracks).toHaveBeenCalledTimes(2);
+  });
+
+  it("bounds retries and lets a fresh load recover independently", async () => {
+    backend.tracks.mockRejectedValue(new Error("unavailable"));
+    const host = await mountPlayer();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(backend.tracks.mock.calls.length).toBeGreaterThan(1);
+    expect(backend.tracks.mock.calls.length).toBeLessThanOrEqual(4);
+    backend.tracks.mockRejectedValueOnce(new Error("busy"))
+      .mockResolvedValue({ playId: 7, loadId: 12, tracks: nativeTracks(2) });
+    player.state = { ...player.state, loadId: 12 };
+    await settle();
+    await vi.advanceTimersByTimeAsync(2000);
+    expectCurrent(host, "Native Japanese");
+  });
+
+  it.each(["play", "load", "unmount"])("cancels a pending retry on %s", async (change) => {
+    backend.tracks.mockRejectedValueOnce(new Error("busy"));
+    const host = await mountPlayer(false, true);
+    if (change === "unmount") ui.route = "files";
+    else player.state = { ...player.state, ...(change === "play" ? { playId: 8 } : { loadId: 12 }) };
+    await settle();
+    if (change !== "unmount") expectCurrent(host, "Native English");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(backend.tracks).toHaveBeenCalledTimes(change === "unmount" ? 1 : 2);
+  });
+
+  it.each(["new file", "quality fallback"])("clears old menus until the %s publishes its own list, even with identical track numbers", async (change) => {
+    const next = deferred<TrackList>();
+    backend.tracks.mockResolvedValueOnce({ playId: 7, loadId: 11, tracks: [...nativeTracks(), ...audio] });
+    const host = await mountPlayer();
+    const entry = () => host.querySelector<HTMLButtonElement>('[data-fold="audio"] button.entry');
+    entry()!.click();
+    await settle();
+    const old = option(host.querySelector<HTMLElement>(".track-options")!, "Native Japanese");
+    player.state = change === "new file"
+      ? { ...player.state, loading: true, loadId: 0 }
+      : { ...player.state, loadId: 0, quality: { ...player.state.quality, switching: "720" } };
+    old.click(); // Before Vue unmounts the old rows.
+    await settle();
+    expect(backend.select).not.toHaveBeenCalled();
+    expect(entry()).toBeNull();
+    expect(host.querySelector('.settings [role="combobox"][aria-label="字幕"]')).toBeNull();
+    backend.tracks.mockReturnValueOnce(next.promise);
+    const playId = change === "new file" ? 8 : 7;
+    player.state = { ...player.state, playId, loadId: 12, loading: false, quality: { ...player.state.quality, switching: "" } };
+    await settle();
+    expect(entry()).toBeNull();
+    next.resolve({ playId, loadId: 12, tracks: [audio[0], { ...audio[1], title: "English", lang: "en" }] });
+    await settle();
+    entry()!.click();
+    await settle();
+    option(host.querySelector<HTMLElement>(".track-options")!, "English").click();
+    await settle();
+    expect(backend.select).toHaveBeenCalledExactlyOnceWith("audio", 2, playId, 12);
+  });
+
+  it.each(["audio", "subtitle"] as const)("shows the actual %s track when saving its language fails", async (kind) => {
+    let selected = 1;
+    backend.tracks.mockImplementation(async () => ({
+      playId: 7, loadId: 11,
+      tracks: nativeTracks(selected).map((track) => ({ ...track, type: kind === "audio" ? "audio" : "sub" })),
+    }));
+    backend.select.mockImplementationOnce(async (_, id) => {
+      selected = id;
+      throw new Error("保存语言偏好失败");
+    });
+    const host = await mountPlayer();
+    const entry = host.querySelector<HTMLButtonElement>(`[data-fold="${kind === "audio" ? "audio" : "subtitles"}"] button.entry`)!;
+    entry.click();
+    await settle();
+    option(host.querySelector<HTMLElement>(".track-options")!, "Native Japanese").click();
+    await settle();
+    expect(ui.message).toContain("保存语言偏好失败");
+    expect(entry.getAttribute("aria-label")).toContain("Native Japanese");
+    entry.click();
+    await settle();
+    expectSelected(host.querySelector<HTMLElement>(".track-options")!, "Native Japanese");
+  });
+
+  it("does not let a late audio failure supersede the new load's pending menu", async () => {
+    const saving = deferred<void>();
+    backend.tracks.mockResolvedValueOnce({ playId: 7, loadId: 11, tracks: audio });
+    backend.select.mockImplementationOnce(async () => {
+      await saving.promise;
+      throw new Error("保存语言偏好失败");
+    });
+    const host = await mountPlayer();
+    host.querySelector<HTMLButtonElement>('[data-fold="audio"] button.entry')!.click();
+    await settle();
+    option(host.querySelector<HTMLElement>(".track-options")!, "Native Japanese").click();
+    await settle();
+    const next = deferred<TrackList>();
+    backend.tracks.mockReturnValueOnce(next.promise);
+    player.state = { ...player.state, loadId: 12 };
+    await settle();
+    saving.resolve(undefined);
+    await settle();
+    next.resolve({ playId: 7, loadId: 12, tracks: nativeTracks(2) });
+    await settle();
+    expectCurrent(host, "Native Japanese");
+  });
+
+  it("rejects a list ahead of the state event and refreshes on a coalesced same-source reload", async () => {
+    backend.tracks.mockResolvedValueOnce({ playId: 7, loadId: 12, tracks: nativeTracks(2) });
+    const host = await mountPlayer(true);
+    expect(host.querySelector('[data-fold="subtitles"]')).toBeNull();
+    player.state = { ...player.state, loadId: 12 };
+    await settle();
+    option(await openSubtitles(host), "Native Japanese").click();
+    await settle();
+    expect(backend.ai).toHaveBeenCalledExactlyOnceWith(false, "", 7, 12);
+    expect(backend.select).toHaveBeenCalledExactlyOnceWith("subtitle", 2, 7, 12);
+  });
+});
+
 describe("player subtitle selection after AI changes", () => {
   it.each([
     { name: "main dock", windowed: false, menu: "dock" as Menu },
@@ -350,10 +505,10 @@ describe("player subtitle selection after AI changes", () => {
 
   it.each([false, true])("synchronizes externally toggled AI in a windowed=%s player", async (windowed) => {
     const host = await mountPlayer(windowed);
-    await backend.ai(true, "en");
+    await backend.ai(true, "en", 7, 11);
     await settle();
     expectCurrent(host, "AI English");
-    await backend.ai(false, "");
+    await backend.ai(false, "", 7, 11);
     await settle();
     expect(nativeSubtitle).toBe(0);
     expectCurrent(host, "关");
@@ -362,7 +517,7 @@ describe("player subtitle selection after AI changes", () => {
 
   it("does not let a late track query restore the pre-AI selection", async () => {
     const host = await mountPlayer();
-    const stale = deferred<Track[]>();
+    const stale = deferred<TrackList>();
     backend.tracks.mockReturnValueOnce(stale.promise);
     nativeSubtitle = 0;
     receiveAI({ on: true, language: "en", status: "connecting" });
@@ -371,7 +526,7 @@ describe("player subtitle selection after AI changes", () => {
     await settle();
     expectCurrent(host, "关");
 
-    stale.resolve(nativeTracks(1));
+    stale.resolve({ playId: 7, loadId: 11, tracks: nativeTracks(1) });
     await settle();
     expectCurrent(host, "关");
     const choices = await openSubtitles(host);
@@ -481,7 +636,7 @@ describe("player subtitle selection after AI changes", () => {
     expect(nativeSubtitle).toBe(2);
     expectCurrent(host, "Native Japanese");
     expectSelected(await openSubtitles(host), "Native Japanese");
-    expect(backend.select).toHaveBeenCalledExactlyOnceWith("subtitle", 2);
+    expect(backend.select).toHaveBeenCalledExactlyOnceWith("subtitle", 2, 7, 11);
   });
 
   it("finishes an in-flight native selection before applying the newer choice", async () => {
@@ -572,6 +727,7 @@ describe("player subtitle selection after AI changes", () => {
     option(await openSubtitles(host, menu), "English").click();
     await settle();
     expect(aiEnabled).toBe(true);
+    expect(backend.ai).toHaveBeenCalledExactlyOnceWith(true, "en", 7, 11);
     expect(player.state.aiSubtitles.on).toBe(false);
     expectCurrent(host, "关");
 
@@ -579,6 +735,7 @@ describe("player subtitle selection after AI changes", () => {
     expectSelected(choices, "关");
     option(choices, "关").click();
     await settle();
+    expect(backend.ai).toHaveBeenLastCalledWith(false, "", 7, 11);
     receiveAI({ on: aiEnabled, language: aiEnabled ? "en" : "", status: aiEnabled ? "live" : "" });
     await settle();
     expect(aiEnabled).toBe(false);
@@ -614,7 +771,7 @@ describe("player subtitle selection after AI changes", () => {
     expect(nativeSubtitle).toBe(0);
     expectCurrent(host, "关");
     expectSelected(await openSubtitles(host, menu), "关");
-    expect(backend.select).toHaveBeenCalledExactlyOnceWith("subtitle", 0);
+    expect(backend.select).toHaveBeenCalledExactlyOnceWith("subtitle", 0, 7, 11);
   });
 
   it("cancels a pending native choice when the player is collapsed and remounted", async () => {
@@ -669,6 +826,11 @@ describe("player subtitle selection after AI changes", () => {
     await settle();
     expect(backend.select).not.toHaveBeenCalled();
     expect(nativeSubtitle).toBe(0);
+    if (context === "rendition") {
+      expect(host.querySelector('[data-fold="subtitles"]')).toBeNull();
+      player.state = { ...player.state, loadId: 12, quality: { ...player.state.quality, current: "720", switching: "" } };
+      await settle();
+    }
     expectCurrent(host, "关");
     expectSelected(await openSubtitles(host), "关");
   });
@@ -780,7 +942,7 @@ describe("AI subtitle access and server quota", () => {
     expect(option(choices, "English").hasAttribute("aria-disabled")).toBe(false);
     option(choices, "English").click();
     await settle();
-    expect(backend.ai).toHaveBeenCalledWith(true, "en");
+    expect(backend.ai).toHaveBeenCalledWith(true, "en", 7, 11);
     player.state = { ...player.state, position: 20 };
     player.playlist = player.playlist.map((entry) => ({ ...entry }));
     accounts.list = accounts.list.map((entry) => ({ ...entry }));
@@ -833,8 +995,10 @@ describe("AI subtitle access and server quota", () => {
     player.ownerInfo = account("browsing");
     await settle();
     expect(backend.membership).toHaveBeenLastCalledWith("browsing");
-    expect(choices.textContent).not.toContain("AI 剩余");
-    expect(option(choices, "English").getAttribute("aria-disabled")).toBe("true");
+    expect(choices.isConnected).toBe(false);
+    const updated = await openSubtitles(host);
+    expect(updated.textContent).not.toContain("AI 剩余");
+    expect(option(updated, "English").getAttribute("aria-disabled")).toBe("true");
   });
 
   it("opens sidebar keyboard navigation on an enabled row while refreshing selected AI", async () => {
@@ -942,7 +1106,7 @@ describe("AI subtitle access and server quota", () => {
     expect(option(choices, "English").hasAttribute("aria-disabled")).toBe(false);
     option(choices, "English").click();
     await settle();
-    expect(backend.ai).toHaveBeenCalledWith(true, "en");
+    expect(backend.ai).toHaveBeenCalledWith(true, "en", 7, 11);
   });
 
   it("never shows another playing owner's quota and rejects that owner's late membership response", async () => {

@@ -1,9 +1,9 @@
 import { markRaw, reactive } from "vue";
 import { DriveService } from "../bindings/github.com/tonyflux/pkp/internal/services";
-import type { Entry, RecentPlay } from "../bindings/github.com/tonyflux/pkp/internal/services";
+import type { Entry, PlaybackSyncResult, RecentPlay } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import { splitName, titleKey, versionTag, type MediaGroup } from "./media";
 import { parseGroupsSteps } from "./parse";
-import { playFinished, playHasProgress } from "./plays";
+import { clearedPlay, comparePlayTime, compareProgress, playFinished, playHasProgress } from "./plays";
 import { t } from "./i18n";
 
 export interface LibraryAncestor { id: string; name: string }
@@ -67,7 +67,7 @@ function* groupLibrarySteps(files: readonly LibraryFile[], histories: readonly R
   const history = new Map<string, RecentPlay>();
   for (const record of histories) {
     const old = history.get(record.fileId);
-    if (!old || record.playedAt > old.playedAt) history.set(record.fileId, record);
+    if (!old || compareProgress(record, old) > 0) history.set(record.fileId, record);
   }
   const groups: MediaGroup[] = [];
   for (let i = 0; i < files.length; i++) {
@@ -184,13 +184,17 @@ export function filterLibrary(works: readonly LibraryWork[], query: string, scop
   return result;
 }
 
+function newestProgress(a: LibraryVersion, b: LibraryVersion) {
+  return comparePlayTime(b.history!.revision || b.history!.playedAt, a.history!.revision || a.history!.playedAt);
+}
+
 export function preferredVersion(episode: LibraryEpisode): LibraryVersion {
-  return episode.versions.filter((v) => v.progress).sort((a, b) => (b.history?.playedAt ?? "").localeCompare(a.history?.playedAt ?? ""))[0] ?? episode.versions[0];
+  return episode.versions.filter((v) => v.progress).sort(newestProgress)[0] ?? episode.versions[0];
 }
 
 export function continueLibrary(work: LibraryWork): LibraryVersion {
   const unfinished = work.episodes.filter((e) => !e.finished);
-  const active = unfinished.flatMap((e) => e.versions.filter((v) => v.progress)).sort((a, b) => (b.history?.playedAt ?? "").localeCompare(a.history?.playedAt ?? ""));
+  const active = unfinished.flatMap((e) => e.versions.filter((v) => v.progress)).sort(newestProgress);
   return active[0] ?? preferredVersion(unfinished[0] ?? work.episodes[0]);
 }
 
@@ -217,6 +221,7 @@ export function cancelMediaLibraryLoad(): void {
 
 export function dropAccountMediaLibrary(account: string) {
   if (mediaLibrary.account !== account) return;
+  livePosition = null;
   serial++;
   activeLoad = null;
   Object.assign(mediaLibrary, { account: "", files: [], history: [], overrides: {}, works: [], loading: false, ready: false, loaded: false, total: 0, read: 0, historyLoading: false, error: "", historyError: "", revision: "", sourceRevision: "" });
@@ -224,6 +229,15 @@ export function dropAccountMediaLibrary(account: string) {
 
 /** History enriches already displayed work objects without parsing every filename again. */
 function applyLibraryHistory(rows: RecentPlay[]): void {
+  if (livePosition) {
+    const live = livePosition;
+    const i = rows.findIndex(r => r.fileId === live.fileId);
+    if (i < 0) rows = [live, ...rows];
+    else if (compareProgress(live, rows[i]) >= 0) {
+      rows = rows.slice();
+      rows[i] = live;
+    }
+  }
   mediaLibrary.history = markRaw(rows);
   const history = new Map(rows.map((row) => [row.fileId, row]));
   for (const work of mediaLibrary.works) {
@@ -241,6 +255,50 @@ function applyLibraryHistory(rows: RecentPlay[]): void {
     work.progress = !work.finished && work.episodes.some((episode) => episode.finished || episode.progress);
   }
   mediaLibrary.works = markRaw(mediaLibrary.works.slice());
+}
+
+let historyRequest = 0;
+let positionRequest = 0;
+let livePosition: RecentPlay | null = null;
+
+// A pause or collapse can precede the next disk save. Ask only for this
+// file's live local position, never another drive scan or cloud history walk.
+export function refreshLibraryPosition(account: string, fileId?: string) {
+  if (!fileId || !account || account !== mediaLibrary.account) return;
+  const request = ++positionRequest, load = serial;
+  void DriveService.LocalPlaybackPosition(account, fileId).then(row => {
+    if (load !== serial || request !== positionRequest || account !== mediaLibrary.account || !row?.available) return;
+    livePosition = row;
+    applyLibraryHistory(mediaLibrary.history);
+  }, () => {
+    if (load === serial && request === positionRequest && account === mediaLibrary.account) refreshLibraryHistory(account);
+  });
+}
+
+export function refreshLibraryHistory(account: string, removal?: "clear" | Pick<PlaybackSyncResult, "clearedAt" | "forgotten">) {
+  if (!account || account !== mediaLibrary.account) return;
+  const request = ++historyRequest, load = serial;
+  positionRequest++;
+  livePosition = null;
+  mediaLibrary.historyError = "";
+  // Invalidate in-flight reads before exposing a cached view, even if the next read fails.
+  if (removal === "clear") {
+    mediaLibrary.historyLoading = false;
+    applyLibraryHistory([]);
+    return;
+  }
+  if (removal?.clearedAt || removal?.forgotten?.length) {
+    const ids = new Set(removal.forgotten);
+    applyLibraryHistory(mediaLibrary.history.filter(row => !ids.has(row.fileId) &&
+      (!removal.clearedAt || !clearedPlay(row, removal.clearedAt))));
+  }
+  const current = () => request === historyRequest && load === serial && account === mediaLibrary.account;
+  mediaLibrary.historyLoading = true;
+  void DriveService.MediaLibraryHistory(account).then((rows) => {
+    if (current()) applyLibraryHistory(rows ?? []);
+  }, (error: unknown) => {
+    if (current()) mediaLibrary.historyError = String(error);
+  }).finally(() => { if (current()) mediaLibrary.historyLoading = false; });
 }
 
 export function loadMediaLibrary(account: string, refresh = true, revision = mediaLibrary.sourceRevision): Promise<void> {
@@ -262,23 +320,17 @@ async function readMediaLibrary(account: string, request: number, sourceRevision
   const current = () => request === serial && mediaLibrary.account === account;
   mediaLibrary.loading = true;
   mediaLibrary.loaded = false;
-  mediaLibrary.historyLoading = true;
   mediaLibrary.error = "";
-  mediaLibrary.historyError = "";
   mediaLibrary.read = 0;
-  const historyPromise = DriveService.MediaLibraryHistory(account).then((rows) => {
-    if (current()) applyLibraryHistory(rows ?? []);
-  }, (error: unknown) => {
-    if (current()) mediaLibrary.historyError = String(error);
-  }).finally(() => { if (current()) mediaLibrary.historyLoading = false; });
   // Cloud history never gates local files, progress, or the first card.
-  void historyPromise;
+  refreshLibraryHistory(account);
+  const initialHistory = historyRequest;
   try {
     const [saved, local] = await Promise.all([DriveService.MediaLibraryOverrides(account), DriveService.LocalPlayHistory(account)]);
     if (!current()) return;
     const overrides = saved as Record<string, LibraryOverride>;
     mediaLibrary.overrides = overrides;
-    if (mediaLibrary.historyLoading || mediaLibrary.historyError) mediaLibrary.history = markRaw(local ?? []);
+    if (historyRequest === initialHistory && (mediaLibrary.historyLoading || mediaLibrary.historyError)) mediaLibrary.history = markRaw(local ?? []);
     let after = "";
     let revision: string | null = null;
     let total = 0;

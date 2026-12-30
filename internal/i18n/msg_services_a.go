@@ -4,11 +4,13 @@ package i18n
 
 func init() {
 	add(map[string]Msg{
+		// settings.go, applock.go
+		"本机同步记录损坏，已暂停同步。请修复 settings.json 中的 nativePending 后重试。": {Hant: "本機同步記錄損毀，已暫停同步。請修復 settings.json 中的 nativePending 後重試。", En: "Sync paused because the local sync log is damaged. Repair nativePending in settings.json and try again.", Ja: "ローカルの同期記録が破損したため、同期を一時停止しました。settings.json の nativePending を修復してから再試行してください。", Ko: "이 기기의 동기화 기록이 손상되어 동기화를 일시 중지했습니다. settings.json의 nativePending을 복구한 후 다시 시도하세요."},
+		"无法读取应用锁设置。请修复 settings.json 或恢复访问权限，然后重试。":              {Hant: "無法讀取應用鎖設定。請修復 settings.json 或恢復存取權限，然後重試。", En: "Can't read App Lock settings. Repair settings.json or restore access, then try again.", Ja: "アプリロック設定を読み取れません。settings.json を修復するかアクセス権を復元してから再試行してください。", Ko: "앱 잠금 설정을 읽을 수 없습니다. settings.json을 복구하거나 접근 권한을 복원한 후 다시 시도하세요."},
 		// accounts.go, signin.go
-		"无法读取本机账号，请恢复账号文件或检查权限后重启 PKP。":        {Hant: "無法讀取本機帳號，請還原帳號檔案或檢查權限後重新啟動 PKP。", En: "Can’t read local accounts. Restore the account file or check its permissions, then restart PKP.", Ja: "ローカルアカウントを読み取れません。アカウントファイルを復元するか権限を確認してから PKP を再起動してください。", Ko: "로컬 계정을 읽을 수 없습니다. 계정 파일을 복원하거나 권한을 확인한 후 PKP를 다시 시작하세요."},
-		"未能删除已保存的密码，请检查系统凭据存储后重试。":             {Hant: "未能刪除已儲存的密碼，請檢查系統憑證儲存空間後重試。", En: "Couldn’t remove the saved password. Check your system credential store and retry.", Ja: "保存したパスワードを削除できませんでした。システムの資格情報ストアを確認してから再試行してください。", Ko: "저장된 암호를 삭제할 수 없습니다. 시스템 자격 증명 저장소를 확인하고 다시 시도하세요."},
-		"已登录，但未能记住密码。请检查系统凭据存储。":               {Hant: "已登入，但未能記住密碼。請檢查系統憑證儲存空間。", En: "Signed in, but your password wasn’t saved. Check your system credential store.", Ja: "ログインしましたがパスワードを保存できませんでした。システムの資格情報ストアを確認してください。", Ko: "로그인했지만 암호를 저장할 수 없습니다. 시스템 자격 증명 저장소를 확인하세요."},
-		"无法读取设置，请恢复 settings.json 或检查文件权限后重试。": {Hant: "無法讀取設定，請還原 settings.json 或檢查檔案權限後重試。", En: "Can’t read settings. Restore settings.json or check file permissions, then retry.", Ja: "設定を読み取れません。settings.json を復元するかファイルの権限を確認してから再試行してください。", Ko: "설정을 읽을 수 없습니다. settings.json을 복원하거나 파일 권한을 확인한 후 다시 시도하세요."},
+		"无法读取本机账号，请恢复账号文件或检查权限后重启 PKP。": {Hant: "無法讀取本機帳號，請還原帳號檔案或檢查權限後重新啟動 PKP。", En: "Can’t read local accounts. Restore the account file or check its permissions, then restart PKP.", Ja: "ローカルアカウントを読み取れません。アカウントファイルを復元するか権限を確認してから PKP を再起動してください。", Ko: "로컬 계정을 읽을 수 없습니다. 계정 파일을 복원하거나 권한을 확인한 후 PKP를 다시 시작하세요."},
+		"未能删除已保存的密码，请检查系统凭据存储后重试。":      {Hant: "未能刪除已儲存的密碼，請檢查系統憑證儲存空間後重試。", En: "Couldn’t remove the saved password. Check your system credential store and retry.", Ja: "保存したパスワードを削除できませんでした。システムの資格情報ストアを確認してから再試行してください。", Ko: "저장된 암호를 삭제할 수 없습니다. 시스템 자격 증명 저장소를 확인하고 다시 시도하세요."},
+		"已登录，但未能记住密码。请检查系统凭据存储。":        {Hant: "已登入，但未能記住密碼。請檢查系統憑證儲存空間。", En: "Signed in, but your password wasn’t saved. Check your system credential store.", Ja: "ログインしましたがパスワードを保存できませんでした。システムの資格情報ストアを確認してください。", Ko: "로그인했지만 암호를 저장할 수 없습니다. 시스템 자격 증명 저장소를 확인하세요."},
 		"本机未保存此账号":                         {Hant: "本機未儲存此帳號", En: "This account isn't on this computer", Ja: "このコンピュータにこのアカウントはありません", Ko: "이 컴퓨터에 해당 계정이 없습니다"},
 		"请填写账号备注":                          {Hant: "請填寫帳號備註", En: "Enter a local nickname for the account", Ja: "アカウントのローカルメモを入力してください", Ko: "계정 로컬 메모를 입력하세요"},
 		"账号备注最多 %d 个字符":                    {Hant: "帳號備註最多 %d 個字元", En: "The local nickname can be at most %d characters", Ja: "ローカルメモは最大 %d 文字です", Ko: "로컬 메모는 최대 %d자입니다"},
@@ -68,6 +70,8 @@ func init() {
 		"无法保存播放记录：%w":       {Hant: "無法儲存播放記錄：%w", En: "Couldn't save the playback history: %w", Ja: "再生履歴を保存できません：%w", Ko: "재생 기록을 저장할 수 없습니다: %w"},
 
 		// drive.go
+		"无法读取本机设置，未更改设置或凭据。请检查 settings.json 及其访问权限。": {Hant: "無法讀取本機設定，未變更設定或憑證。請檢查 settings.json 及其存取權限。", En: "Can't read local settings. Settings and credentials are unchanged. Check settings.json and its permissions.", Ja: "ローカル設定を読み取れません。設定と認証情報は変更されていません。settings.json とアクセス権を確認してください。", Ko: "로컬 설정을 읽을 수 없어 설정과 인증 정보를 변경하지 않았습니다. settings.json 파일과 접근 권한을 확인하세요."},
+
 		"本地索引暂时不可用":                  {Hant: "本機索引暫時無法使用", En: "The local index is temporarily unavailable", Ja: "ローカルインデックスは一時的に利用できません", Ko: "로컬 인덱스를 일시적으로 사용할 수 없습니다"},
 		"不支持的视图「%s」":                 {Hant: "不支援的檢視「%s」", En: "Unsupported view \"%s\"", Ja: "未対応のビュー「%s」", Ko: "지원하지 않는 보기 ‘%s’"},
 		"找不到保存设置的文件夹，改动无法保存":         {Hant: "找不到儲存設定的資料夾，變更無法儲存", En: "The settings folder can't be found, so changes can't be saved", Ja: "設定を保存するフォルダが見つからないため、変更を保存できません", Ko: "설정을 저장할 폴더를 찾을 수 없어 변경 사항을 저장할 수 없습니다"},

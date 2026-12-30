@@ -27,9 +27,10 @@ type snapshot struct {
 	Local    map[string]Node  `json:"local"`
 	Cloud    map[string]Node  `json:"cloud"`
 	Skipped  []syncfs.Skipped `json:"skipped"`
-	Issues   []Issue          `json:"issues,omitempty"`
-	Complete bool             `json:"complete"`
-	At       string           `json:"at"`
+	private  privatePaths
+	Issues   []Issue `json:"issues,omitempty"`
+	Complete bool    `json:"complete"`
+	At       string  `json:"at"`
 }
 
 type operation struct {
@@ -51,18 +52,19 @@ type operation struct {
 }
 
 type pairRecord struct {
-	Pair         Pair                `json:"pair"`
-	Identity     syncfs.Identity     `json:"identity"`
-	Owner        string              `json:"owner"`
-	Root         Node                `json:"root"`
-	Version      string              `json:"version"`
-	BaselineHash string              `json:"baselineHash"`
-	Baseline     map[string]baseline `json:"-"`
-	Snapshot     *snapshot           `json:"snapshot,omitempty"`
-	Operations   []*operation        `json:"operations,omitempty"`
-	Approved     string              `json:"approved,omitempty"`
-	Removing     bool                `json:"removing,omitempty"`
-	Repair       bool                `json:"repair,omitempty"`
+	Pair           Pair                `json:"pair"`
+	Identity       syncfs.Identity     `json:"identity"`
+	Owner          string              `json:"owner"`
+	Root           Node                `json:"root"`
+	Version        string              `json:"version"`
+	BaselineHash   string              `json:"baselineHash"`
+	Baseline       map[string]baseline `json:"-"`
+	Snapshot       *snapshot           `json:"snapshot,omitempty"`
+	Operations     []*operation        `json:"operations,omitempty"`
+	Approved       string              `json:"approved,omitempty"`
+	Removing       bool                `json:"removing,omitempty"`
+	RemovalSettled bool                `json:"removalSettled,omitempty"`
+	Repair         bool                `json:"repair,omitempty"`
 }
 
 type manifest struct {

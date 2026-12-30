@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tonyflux/pkp/internal/mpv"
+	"github.com/tonyflux/pkp/internal/stream"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -98,15 +100,18 @@ func TestPlaybackThroughProxy(t *testing.T) {
 		t.Error("TogglePause left playback paused, want resumed")
 	}
 
-	tracks, err := svc.Tracks()
+	list, err := svc.Tracks()
 	if err != nil {
 		t.Fatalf("tracks: %v", err)
 	}
+	if state := svc.State(); list.PlayID != state.PlayID || list.LoadID != state.LoadID || list.LoadID == 0 {
+		t.Fatalf("menu %d/%d does not identify playback %d/%d", list.PlayID, list.LoadID, state.PlayID, state.LoadID)
+	}
 	var kinds []string
-	for _, tr := range tracks {
+	for _, tr := range list.Tracks {
 		kinds = append(kinds, tr.Type)
 	}
-	if len(tracks) < 2 {
+	if len(list.Tracks) < 2 {
 		t.Errorf("tracks = %v, want at least a video and an audio track", kinds)
 	}
 
@@ -275,6 +280,7 @@ func TestLoadingSpansRequestUntilFileLoaded(t *testing.T) {
 		t.Errorf("state after load = %+v, want the clip open without error", s)
 	}
 
+	firstID := svc.State().PlayID
 	// Switching to a file that cannot play: Loading rises on the request and
 	// falls with the error, while the first clip's duration is still in the
 	// state — which is exactly why Loading exists.
@@ -285,12 +291,82 @@ func TestLoadingSpansRequestUntilFileLoaded(t *testing.T) {
 		s := svc.State()
 		return !s.Loading && s.Error != ""
 	})
+	if _, err := svc.Tracks(); err != errNotPlaying {
+		t.Fatalf("failed replacement offered the previous file's tracks: %v", err)
+	}
+	failedID := svc.State().PlayID
+	if failedID <= firstID {
+		t.Fatalf("error belongs to play %d, previous was %d", failedID, firstID)
+	}
+	if _, err := svc.Open(origin.URL, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := svc.State(); s.PlayID <= failedID || s.Error != "" {
+		t.Fatalf("reopen retained failed play %d: %+v", failedID, s)
+	}
 
 	if err := svc.StopPlayback(); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	if svc.State().Loading {
 		t.Error("stop must lower Loading")
+	}
+}
+
+func TestRejectedReplacementKeepsTrackMenu(t *testing.T) {
+	media, _ := serveClip(t, mustRead(t, fixture))
+	_, p := playingDrive(t, func() string { return videoJSON(media.URL+"/origin", media.URL+"/t480") })
+	track := playTrack{account: "owner", fileID: "old"}
+	if _, err := p.openVideo(track, media.URL+"/t480", nil, QualityState{Current: "480"}, trackLanguages{subtitle: "ja"}, 0, nil, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForTrackLoad(t, p)
+	before, err := p.Tracks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.setLoading(true)
+	p.loadMu.Lock()
+	_, _, err = p.replaceFile(stream.Handle{}, media.URL+"/next", QualityState{}, trackLanguages{subtitle: "en"}, 5, func() error {
+		return mpv.ErrNotRunning
+	})
+	p.loadMu.Unlock()
+	if err != mpv.ErrNotRunning {
+		t.Fatalf("replacement returned %v", err)
+	}
+	// The original lookup may finish after the rejection. It must still
+	// attach its tracks and select the old play's language, not the new one.
+	p.setExtracted(before.PlayID, []extSub{
+		{lang: "en", data: "1\n00:00:00,000 --> 00:00:02,000\nEnglish\n"},
+		{lang: "ja", data: "1\n00:00:00,000 --> 00:00:02,000\nJapanese\n"},
+	})
+	after, err := p.Tracks()
+	if err != nil || after.PlayID != before.PlayID || after.LoadID != before.LoadID || selectedID(after.Tracks, "sub") != 2 {
+		t.Fatalf("previous menu lost on rejection: %+v, %v", after, err)
+	}
+	if account, file, _ := p.qualityNow(); account != track.account || file != track.fileID || p.lastPlayed().fileID != file {
+		t.Fatal("rejection detached the playing file from its owner or history")
+	}
+	if err := p.SelectTrack("subtitle", 1, before.PlayID, before.LoadID); err != nil {
+		t.Fatalf("cannot use original track menu: %v", err)
+	}
+}
+
+func TestAcceptedLoadKeepsEarlyDecodeFailure(t *testing.T) {
+	p := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
+	p.state = PlayerState{PlayID: 3, Running: true, Loading: true}
+	p.firstLoad, p.loads, p.gen = 1, 2, 3
+	p.loadMu.Lock()
+	_, _, err := p.replaceFile(stream.Handle{ID: "new"}, "next", QualityState{}, trackLanguages{}, 0, func() error {
+		p.onMpvEvent(mpv.Event{Name: mpv.EventEndFile, Reason: mpv.ReasonError})
+		return nil
+	})
+	p.loadMu.Unlock()
+	if s := p.State(); err != nil || s.PlayID <= 3 || s.Source != "next" || s.Loading || s.Error == "" || s.LoadID != 0 {
+		t.Fatalf("decode failure was mistaken for command rejection: %+v, %v", s, err)
+	}
+	if err := p.SelectTrack("subtitle", 0, 3, 2); err != errNotPlaying {
+		t.Fatalf("reused a replaced track menu: %v", err)
 	}
 }
 
@@ -390,6 +466,75 @@ func TestSeekReportsTargetUntilPlaybackRestarts(t *testing.T) {
 	}
 	if pos := svc.State().Position; pos < 0 || pos > 0.7 {
 		t.Errorf("position right after Seek(-1) = %v, want about 0.5", pos)
+	}
+}
+
+func TestPausedSeekPersistsFinalPosition(t *testing.T) {
+	media, _ := serveClip(t, mustRead(t, fixture))
+	d, p := playingDrive(t, func() string { return videoJSON(media.URL+"/origin", media.URL+"/480") })
+	owner, err := d.active()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ResumeFileAtSpeed(owner.key, "f1", 1, 0.25, true); err != nil {
+		t.Fatal(err)
+	}
+	waitForTrackLoad(t, p)
+	if err := p.SetPaused(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "pause", func() bool { return p.State().Paused && !p.State().Seeking })
+	// A paused mpv need not send another time-pos after restart. Keep the
+	// cached pre-seek position so the sampler must use the accepted target.
+	p.mpv.SetEventHandler(nil)
+	log := owner.playLog()
+	if err := p.SeekTo(0.25); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Seek(0.25); err != nil {
+		t.Fatal(err)
+	}
+	p.onMpvEvent(mpv.Event{Name: mpv.EventPlaybackRestart})
+	waitFor(t, 3*time.Second, "paused seek saved without a resume or stop", func() bool {
+		plays := log.list()
+		return len(plays) == 1 && plays[0].Position == 0.5
+	})
+	if disk := openPlayLog(log.path, quiet()).list(); len(disk) != 1 || disk[0].Position != 0.5 {
+		t.Fatalf("provisional seek was not durable: %+v", disk)
+	}
+}
+
+func TestPausedSeekDebouncesAndCancels(t *testing.T) {
+	p := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
+	p.fileID = "first"
+	p.track = playTrack{fileID: "first", record: &playRecord{}, position: 80, valid: true, saved: 30}
+	p.state = PlayerState{Paused: true, Duration: 120, Position: 80}
+	var saved []float64
+	p.onPlayback = func(track playTrack) { saved = append(saved, track.position) }
+	p.seekSaveAt = time.Now().Add(time.Hour)
+	p.samplePlayback() // Even a jump over playSaveStep is intermediate.
+	p.track.position, p.state.Position = 25, 25.25
+	p.seekSaveAt = time.Now()
+	p.loadMu.Lock()
+	p.samplePlayback() // A native command is still using this play.
+	p.loadMu.Unlock()
+	if len(saved) != 0 {
+		t.Fatalf("saved before the final seek settled: %v", saved)
+	}
+	p.samplePlayback()
+	p.samplePlayback()
+	if !slices.Equal(saved, []float64{25.25}) {
+		t.Fatalf("expected exactly the final paused landing: %v", saved)
+	}
+	p.track.position = 22
+	p.seekSaveAt = time.Now()
+	_ = p.StopPlayback() // No running engine, but stop still owns the last save.
+	p.fileID = "next"
+	p.track = playTrack{fileID: "next", record: &playRecord{}, valid: true}
+	p.state = PlayerState{Paused: true, Duration: 120, Position: 4}
+	p.samplePlayback()
+	if !slices.Equal(saved, []float64{25.25, 22}) {
+		t.Fatalf("a deferred seek leaked into another play: %v", saved)
 	}
 }
 

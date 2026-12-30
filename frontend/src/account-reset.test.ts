@@ -35,6 +35,7 @@ afterEach(() => {
   bridge.listeners.clear();
   sessionStorage.removeItem("pkp.cleanupFailed");
   localStorage.removeItem("pkp.savedSearches.a");
+  localStorage.removeItem("pkp.roamingEdits.a");
   localStorage.removeItem("pkp.savedSearches.b");
   localStorage.removeItem("pkp.offlineLinkTasks");
   localStorage.removeItem("pkp.ai.extensionConsent");
@@ -57,6 +58,7 @@ it.each(["player", "viewer"])("keeps the main window covered across a reset from
   main.drive.status = { accountId: "a", configured: true } as DriveStatus;
   main.drive.entries = [{ name: "private" } as Entry];
   localStorage.setItem("pkp.savedSearches.a", "private");
+  localStorage.setItem("pkp.roamingEdits.a", "private");
   const child = await renderer(role);
   bridge.forget.mockImplementation(async () => {
     for (const fn of bridge.listeners) fn({ data: { ...locked, locked: false, enabled: false, reset: 1 } });
@@ -67,6 +69,7 @@ it.each(["player", "viewer"])("keeps the main window covered across a reset from
   expect(child.appLocked.value).toBe(true);
   expect(document.documentElement.hasAttribute("data-locked")).toBe(true);
   expect(localStorage.getItem("pkp.savedSearches.a")).toBeNull();
+  expect(localStorage.getItem("pkp.roamingEdits.a")).toBeNull();
   expect(reload).toHaveBeenCalledOnce();
   expect(bridge.close).toHaveBeenCalledOnce();
 });

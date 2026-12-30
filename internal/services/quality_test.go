@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/tonyflux/pkp/internal/drive"
 )
@@ -118,6 +119,58 @@ func TestPick(t *testing.T) {
 		if got := pick(c.options, c.choice); got != c.want {
 			t.Errorf("%s: pick(%q) = %q, want %q", c.name, c.choice, got, c.want)
 		}
+	}
+}
+
+func TestQualityAdmissionDuringSettingsCommit(t *testing.T) {
+	p := &PlayerService{fileID: "f1", account: "owner", gen: 7, state: PlayerState{Quality: QualityState{
+		Current: OriginKey, Choice: AutoQuality,
+		Options: []Quality{{Key: OriginKey, Origin: true, Tier: 1080}, {Key: "480", Tier: 480}},
+	}}}
+	d := &DriveService{configDir: t.TempDir(), player: p, log: quiet()}
+	// A failed write must neither change the current choice nor strand the slot.
+	d.configErr = errConfigDir
+	if err := d.SetPlaybackQuality("480"); err == nil || p.state.Quality.Choice != AutoQuality || p.gen != 7 {
+		t.Fatalf("failed commit affected playback: %+v (%v)", p.state.Quality, err)
+	}
+	d.configErr = nil
+	// Hold the real settings commit and interleave a same-rendition choice
+	// and auto step-down. No account is installed: the link lookup must fail.
+	d.native.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			d.native.mu.Unlock()
+		}
+	}()
+	done := make(chan error, 1)
+	go func() { done <- d.SetPlaybackQuality("480") }()
+	waitFor(t, time.Second, "quality admission", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.savingQuality
+	})
+	second := make(chan error, 1)
+	go func() { second <- d.SetPlaybackQuality(OriginKey) }()
+	select {
+	case err := <-second:
+		if err != errSwitchBusy {
+			t.Fatalf("concurrent choice: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("busy choice tried to commit a preference")
+	}
+	d.autoStepDown()
+	if d.LocalSettings().PlaybackQuality != AutoQuality || p.gen != 7 {
+		t.Fatal("a competing request changed settings or started a switch")
+	}
+	d.native.mu.Unlock()
+	locked = false
+	if err := <-done; err != errNoSuchAccount || p.state.Quality.Failed != "480" {
+		t.Fatalf("admitted choice did not reach the link lookup: %+v (%v)", p.state.Quality, err)
+	}
+	if s := d.LocalSettings(); s.PlaybackQuality != "480" || p.state.Quality.Choice != "480" {
+		t.Fatal("a link failure discarded the accepted choice")
 	}
 }
 

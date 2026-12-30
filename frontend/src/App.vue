@@ -38,13 +38,14 @@ import AccountDialogs from "./components/AccountDialogs.vue";
 import AccountScreen from "./components/AccountScreen.vue";
 import AppLockPasswordSheet from "./components/AppLockPasswordSheet.vue";
 import TelemetryNoticeSheet from "./components/TelemetryNoticeSheet.vue";
+import PersonalSheet from "./components/PersonalSheet.vue";
 import CrashFeedbackSheet from "./components/CrashFeedbackSheet.vue";
 import ConnectivityNotice from "./components/ConnectivityNotice.vue";
 import UpdateSettings from "./components/UpdateSettings.vue";
 import PrivacySettings from "./components/PrivacySettings.vue";
 import UpdateNotice from "./components/UpdateNotice.vue";
 import PlaybackResumePrompt from "./components/PlaybackResumePrompt.vue";
-import { watchUpdates } from "./updatestore";
+import { updates, watchUpdates } from "./updatestore";
 import { watchConnectivity } from "./connectivity";
 import { WORKSPACE_QUERY, onMac, onWindows, useMedia } from "./dom";
 import { t } from "./i18n";
@@ -73,9 +74,19 @@ const bar = computed(() => !immersive.value && !!nowPlaying.value && (player.pre
 // Nothing is known until the first Status() answers: no account, no theme
 // of content. The scene alone would be a blank window on a slow link.
 const booting = computed(() => drive.status === null);
+const bootSplashShown = ref(true);
+const bootHandoff = ref(false);
+const bootContentReady = computed(() => !signedIn.value || !drive.status?.configured || ui.route !== "files" || (!drive.listLoading && (drive.total >= 0 || drive.live || drive.listError)));
 const showTelemetryNotice = computed(() => !!telemetry.state?.needsNotice && !booting.value && !appLocked.value);
+watch(
+  () => appLocked.value || (!booting.value && (showTelemetryNotice.value || ui.route === "player" || !!shortcutReview.value || !!accounts.dialog)),
+  (urgent) => { if (urgent) { bootSplashShown.value = false; bootHandoff.value = false; } },
+  { immediate: true, flush: "sync" },
+);
 const crashSheetOpen = ref(false);
-const crashSheetActive = computed(() => !accounts.switching && !booting.value && !appLocked.value && !!telemetry.state && !showTelemetryNotice.value && ui.route !== "player");
+const updateNoticeOpen = ref(false);
+const noticesReady = computed(() => !booting.value && !bootSplashShown.value && !appLocked.value && !showTelemetryNotice.value && !accounts.switching && !immersive.value);
+const crashSheetActive = computed(() => noticesReady.value && !!telemetry.state);
 
 // File browsing — the list, or the viewer on top of it — has the context
 // column on its right. Under 960px the files and the column take
@@ -153,9 +164,10 @@ onMounted(() => {
        itself wherever the native video surface is showing through. -->
   <SceneBackdrop />
 
-  <BootSplash v-if="booting" />
+  <!-- Unlock can skip the animation, never the first Status request or its retry. -->
+  <BootSplash v-if="!appLocked && (booting || bootSplashShown)" :skip-animation="!bootSplashShown" :ready="!booting" :content-ready="bootContentReady" @handoff="bootHandoff = $event" @done="bootSplashShown = false; bootHandoff = false" />
 
-  <div v-else-if="!signedIn && ui.route === 'settings'" class="signedout-settings glass glass-sheet">
+  <div v-if="!booting && !signedIn && ui.route === 'settings'" class="signedout-settings glass glass-sheet" :inert="bootSplashShown">
     <div ref="signedOutSettings" class="signedout-settings-body">
       <div class="signedout-settings-head">
         <button class="pill" @click="ui.route = 'files'">{{ t("返回登录") }}</button>
@@ -168,17 +180,17 @@ onMounted(() => {
       <UpdateSettings v-else />
     </div>
   </div>
-  <div v-else-if="!signedIn && ui.route === 'lan'" class="signedout-lan">
+  <div v-else-if="!booting && !signedIn && ui.route === 'lan'" class="signedout-lan" :inert="bootSplashShown">
     <button class="pill" @click="ui.route = 'files'">{{ t("返回登录") }}</button>
     <LANView />
     <Teleport to="body"><StatusPill style="position: fixed" /></Teleport>
   </div>
-  <template v-else-if="!signedIn">
-    <LoginView />
-    <StatusPill v-if="ui.message && !appLocked" />
+  <template v-else-if="!booting && !signedIn">
+    <LoginView :inert="bootSplashShown" />
+    <StatusPill v-if="ui.message && !appLocked && !bootSplashShown" />
   </template>
 
-  <div v-else class="shell" :class="{ immersive, fullscreen: immersive && ui.fullscreen, unified: !immersive && ui.route !== 'viewer', mac: onMac, windows: onWindows }">
+  <div v-else-if="!booting" class="shell" :inert="bootSplashShown" :class="{ 'boot-handoff': bootHandoff, immersive, fullscreen: immersive && ui.fullscreen, unified: !immersive && ui.route !== 'viewer', mac: onMac, windows: onWindows }">
     <FloatingNav v-if="!immersive" />
 
     <main ref="stack" class="stack">
@@ -186,7 +198,7 @@ onMounted(() => {
       <aside v-if="shortcutReview && !appLocked" class="shortcut-review" role="region" aria-labelledby="shortcut-review-title" @keydown.stop @keydown.esc="shortcutReview.resolve(false)">
         <AccountIdentity :account="accountById(shortcutReview.account)" dense :size="28" />
         <div aria-live="polite">
-          <strong id="shortcut-review-title">{{ shortcutReview.canRemember ? t('快捷方式已改名或移动，请核对目标') : t('打开来自其他位置的快捷方式？') }} <bdi>{{ shortcutReview.name }}</bdi></strong>
+          <strong id="shortcut-review-title">{{ shortcutReview.canRemember ? t('请核对旧快捷方式的账号、路径和目标：') : t('打开来自其他位置的快捷方式？') }} <bdi>{{ shortcutReview.name }}</bdi></strong>
           <small dir="ltr" :title="shortcutReview.path">{{ shortcutReview.path }}</small>
         </div>
         <button @click="shortcutReview.resolve(false)">{{ t('取消') }}</button>
@@ -262,7 +274,8 @@ onMounted(() => {
   <AppLockPasswordSheet v-if="!signedIn" />
   <TelemetryNoticeSheet v-if="showTelemetryNotice" />
   <CrashFeedbackSheet :active="crashSheetActive" @open-change="crashSheetOpen = $event" @sent="notify(t('崩溃报告已发送'), 'success')" />
-  <UpdateNotice v-if="!booting && !appLocked && !showTelemetryNotice && !crashSheetOpen && ui.route !== 'player' && ui.route !== 'settings'" />
+  <UpdateNotice :active="noticesReady && !crashSheetOpen && !shortcutReview && !nowPlaying" @open-change="updateNoticeOpen = $event" />
+  <PersonalSheet :blocked="bootSplashShown || showTelemetryNotice || crashSheetOpen || updateNoticeOpen || (ui.route !== 'settings' && (!crashSheetActive || updates.pending))" />
 
 </template>
 
@@ -292,6 +305,21 @@ onMounted(() => {
 .shortcut-review .account-identity { max-width: 22%; }
 .shortcut-review > div { flex: 1; min-width: 0; overflow-wrap: anywhere; max-height: 18vh; overflow: auto; }
 .shortcut-review small { display: block; color: var(--fg-dim); user-select: text; -webkit-user-select: text; }
+
+/* The real workspace follows the same camera as the departing startup drawing. */
+.shell.boot-handoff {
+  transform-origin: center;
+  animation: boot-handoff 820ms cubic-bezier(.22,.61,.36,1) both;
+}
+
+@keyframes boot-handoff {
+  from { transform: perspective(1600px) scale(.76) rotateX(12deg) rotateY(-12deg) rotateZ(1deg); }
+  to { transform: perspective(1600px) scale(1) rotateX(0deg) rotateY(0deg) rotateZ(0deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell.boot-handoff { animation: none; }
+}
 
 .shell.immersive {
   padding: 36px 14px 14px;

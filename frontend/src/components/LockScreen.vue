@@ -12,7 +12,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import Logo from "./Logo.vue";
-import { appLock, forgetAppLock, unlockApp, unlockWithPassword, watchAppLock } from "../store";
+import { appLock, forgetAppLock, unlockApp, unlockWithPassword } from "../store";
 import { t } from "../i18n";
 
 const state = computed(() => appLock.state);
@@ -50,12 +50,12 @@ const passwordError = computed(() => {
   return answer.value;
 });
 
-const readError = computed(() => state.value?.method === "unavailable" ? state.value.unavailable : "");
 const lead = computed(() =>
-  passwordShown.value ? t("输入 PKP 独立密码以解锁并恢复原界面。") : t("完成身份验证以解锁并恢复原界面。"),
+  state.value?.settingsUnreadable ? state.value.unavailable :
+    passwordShown.value ? t("输入 PKP 独立密码以解锁并恢复原界面。") : t("完成身份验证以解锁并恢复原界面。"),
 );
 const hint = computed(() => {
-  if (passwordShown.value) return "";
+  if (passwordShown.value || state.value?.settingsUnreadable) return "";
   if (asking.value) return t("请在系统弹出的窗口中完成验证");
   if (appLock.note) return appLock.note;
   if (!systemReady.value) return state.value?.hasPassword
@@ -131,6 +131,9 @@ const forgetting = ref(false);
 const forgetWorking = ref(false);
 const forgetError = ref("");
 const forgetCancel = ref<HTMLButtonElement | null>(null);
+watch(() => state.value?.settingsUnreadable, unreadable => {
+  if (unreadable) forgetting.value = false;
+});
 
 async function openForget() {
   forgetError.value = "";
@@ -178,10 +181,9 @@ onBeforeUnmount(() => clearInterval(tick));
       </div>
       <p class="kicker"><i aria-hidden="true"></i>{{ t("已锁定") }}</p>
       <h1 id="lock-title">{{ t("请先解锁 PKP") }}</h1>
-      <p class="lead" :role="readError ? 'alert' : undefined">{{ readError || lead }}</p>
+      <p class="lead" :role="state?.settingsUnreadable ? 'alert' : undefined">{{ lead }}</p>
 
-      <button v-if="readError" ref="button" type="button" class="unlock" @click="watchAppLock()">{{ t("重试") }}</button>
-      <form v-else-if="passwordShown" class="password" :class="{ shaking }" @submit.prevent="submit" @animationend="shaking = false">
+      <form v-if="passwordShown" class="password" :class="{ shaking }" @submit.prevent="submit" @animationend="shaking = false">
         <div class="field" :class="{ off: cooling }">
           <input
             ref="field"
@@ -218,17 +220,17 @@ onBeforeUnmount(() => clearInterval(tick));
       </form>
       <button v-else ref="button" type="button" class="unlock" :disabled="asking || !systemSelected" @click="unlock">
         <Icon name="shield" :size="19" />
-        {{ t("解锁 PKP") }}
+        {{ state?.settingsUnreadable ? t("重试") : t("解锁 PKP") }}
         <Icon class="arrow" name="arrowRight" :size="17" />
       </button>
 
-      <div v-if="!readError" class="ways">
+      <div v-if="!state?.settingsUnreadable" class="ways">
         <button v-if="!passwordShown && state?.hasPassword" type="button" class="link" @click="switchWay(true)">{{ t("改用独立密码") }}</button>
         <button v-if="passwordShown && systemReady" type="button" class="link" @click="switchWay(false)">{{ t("改用系统验证") }}</button>
         <button v-if="passwordShown" type="button" class="link" @click="openForget">{{ t("忘记密码？") }}</button>
         <button v-else-if="state && !state.hasPassword && systemSelected" type="button" class="link" @click="openForget">{{ t("无法使用系统验证？") }}</button>
       </div>
-      <p v-if="!readError && hint" class="hint" role="status">{{ hint }}</p>
+      <p v-if="hint" class="hint" role="status">{{ hint }}</p>
     </div>
 
     <footer class="bottom">
@@ -239,7 +241,7 @@ onBeforeUnmount(() => clearInterval(tick));
 
     <!-- Inside the lock screen, not teleported: under the lock everything
          else in the window is hidden. -->
-    <div v-if="forgetting" class="forget-scrim" @click.self="closeForget" @keydown.esc.prevent="closeForget">
+    <div v-if="forgetting && !state?.settingsUnreadable" class="forget-scrim" @click.self="closeForget" @keydown.esc.prevent="closeForget">
       <div class="forget" role="alertdialog" aria-modal="true" aria-labelledby="forget-title" aria-describedby="forget-text">
         <span class="forget-symbol" aria-hidden="true"><Icon name="key" :size="22" /></span>
         <h2 id="forget-title">{{ passwordShown ? t("独立密码无法找回") : t("无法使用系统验证？") }}</h2>

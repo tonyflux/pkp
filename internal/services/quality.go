@@ -243,42 +243,58 @@ func (d *DriveService) SetPlaybackQuality(choice string) error {
 	if !validChoice(choice) {
 		return i18n.Errorf("不支持的清晰度「%s」", choice)
 	}
-	if err := d.updateSettings(func(s *LocalSettings) { s.PlaybackQuality = choice }); err != nil {
-		return err
+	save := func() error {
+		return d.updateSettings(func(s *LocalSettings) { s.PlaybackQuality = choice })
 	}
 	if d.player == nil {
-		return nil
+		return save()
 	}
-	account, fileID, q := d.player.qualityNow()
-	if fileID == "" {
-		return nil
-	}
-	if q.Switching != "" {
+	// Reserve even a same-rendition choice before writing the preference.
+	// Don't hold a player lock across filesystem work or roaming notifications.
+	p := d.player
+	p.mu.Lock()
+	if p.qualityBusyLocked() || p.state.Loading {
+		p.mu.Unlock()
 		return errSwitchBusy
 	}
-	target := pick(q.Options, choice)
-	if target == q.Current {
-		// Nothing to reload: auto while the original plays, or the tier a
-		// lowered auto already landed on.
-		d.player.setQualityChoice(fileID, choice)
+	gen := p.gen
+	p.savingQuality = true
+	p.mu.Unlock()
+	err := save()
+	p.mu.Lock()
+	p.savingQuality = false
+	if err != nil || p.gen != gen || p.fileID == "" {
+		// A new play or stop while saving voids the reload, not the preference.
+		p.mu.Unlock()
+		return err
+	}
+	s := p.beginSwitchLocked(choice, pick(p.state.Quality.Options, choice), false)
+	p.mu.Unlock()
+	if s.ticket == 0 {
 		return nil
 	}
-	return d.switchQuality(account, fileID, choice, target, false)
+	return d.switchQuality(s)
 }
 
 // autoStepDown is the player's stall handler: auto moves to the next lighter
 // rendition, keeping the position. A fixed choice is left alone — the user
 // asked for that rendition.
 func (d *DriveService) autoStepDown() {
-	account, fileID, q := d.player.qualityNow()
-	if fileID == "" || q.Choice != AutoQuality || q.Switching != "" {
+	p := d.player
+	p.mu.Lock()
+	q := p.state.Quality
+	if p.fileID == "" || q.Choice != AutoQuality || p.qualityBusyLocked() {
+		p.mu.Unlock()
 		return
 	}
 	next := lower(q.Options, q.Current)
 	if next == "" {
+		p.mu.Unlock()
 		return
 	}
-	if err := d.switchQuality(account, fileID, AutoQuality, next, true); err != nil {
+	s := p.beginSwitchLocked(AutoQuality, next, true)
+	p.mu.Unlock()
+	if err := d.switchQuality(s); err != nil {
 		d.log.Warn("player: auto step down failed", "to", next, "error", err)
 	}
 }
@@ -286,12 +302,9 @@ func (d *DriveService) autoStepDown() {
 // switchQuality reads fresh links — the ones from the start of playback may
 // have expired — through the account the video belongs to, which need not
 // be the one on screen, and hands the target rendition to the player.
-func (d *DriveService) switchQuality(account, fileID, choice, key string, lowered bool) error {
-	ticket, err := d.player.beginSwitch(fileID, choice, key, lowered)
-	if err != nil {
-		return err
-	}
-	file, err := d.ownerFile(account, fileID)
+func (d *DriveService) switchQuality(s qualitySwitch) error {
+	ticket, key := s.ticket, s.key
+	file, err := d.ownerFile(s.account, s.fileID)
 	if err != nil {
 		d.player.failSwitch(ticket, key, err)
 		return err
@@ -303,7 +316,7 @@ func (d *DriveService) switchQuality(account, fileID, choice, key string, lowere
 		d.player.failSwitch(ticket, key, err)
 		return err
 	}
-	return d.player.switchTo(ticket, target.url, d.mediaHeaders(), key, qualitiesOf(options), lowered)
+	return d.player.switchTo(ticket, target.url, d.mediaHeaders(), key, qualitiesOf(options), s.lowered)
 }
 
 // ownerFile reads the playing video's links through its account.

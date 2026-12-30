@@ -112,7 +112,14 @@ func (m *Manager) collect(ctx context.Context, c Config, id syncfs.Identity, own
 	if err != nil {
 		return nil, nil, err
 	}
-	entries, skipped, err := syncfs.Scan(ctx, id, localCache(previous))
+	var mirrors privatePaths
+	if previous != nil {
+		mirrors = previous.private
+		if mirrors == nil {
+			mirrors = privateRoots(previous.Skipped, id)
+		}
+	}
+	entries, skipped, err := syncfs.Scan(ctx, id, localCache(previous), c.CloudID == "", mirrors)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -124,6 +131,16 @@ func (m *Manager) collect(ctx context.Context, c Config, id syncfs.Identity, own
 		return nil, nil, err
 	}
 	s := &snapshot{ID: uid(), Root: root, Local: localNodes(entries), Cloud: map[string]Node{}, Skipped: skipped, At: stamp()}
+	s.private = privateRoots(skipped, id)
+	// Retain a known mirror even while absent on both sides. Ordinary skips
+	// and staging directories are rediscovered from the current trees only.
+	if len(mirrors) != 0 {
+		for _, sk := range previous.Skipped {
+			if sk.Private && credentialName(path.Base(sk.Path), id) {
+				s.skipPrivate(sk.Path, ErrPrivate.Error(), id)
+			}
+		}
+	}
 	listings := map[string][]Node{}
 	seen := map[string]bool{}
 	var walk func(string, string) error
@@ -140,11 +157,41 @@ func (m *Manager) collect(ctx context.Context, c Config, id syncfs.Identity, own
 			return err
 		}
 		listings[parent] = children
+		if credentialName(path.Base(rel), id) || rel == "" && credentialName(filepath.Base(id.Path), id) {
+			for _, n := range children {
+				if !n.Directory && syncfs.IsCredentialFile(syncfs.CollisionKey(n.Name, id)) {
+					if rel == "" {
+						return ErrPrivate
+					}
+					delete(s.Cloud, rel)
+					s.skipPrivate(rel, ErrPrivate.Error(), id)
+					return nil
+				}
+			}
+		}
 		for _, n := range children {
 			if n.ParentID != parent || n.Name == "" || strings.ContainsAny(n.Name, "/\\") || n.Name == "." || n.Name == ".." || n.ID == "" {
 				return ErrRepair
 			}
 			n.Path = path.Join(rel, n.Name)
+			// Reserve the name without ever listing the credentials. A regular
+			// local file is not private, but cannot replace the folder either.
+			if n.Directory && parent == "" && credentialName(n.Name, id) {
+				for p, local := range s.Local {
+					if !local.Directory && !strings.Contains(p, "/") && credentialName(p, id) {
+						s.Issues = append(s.Issues, Issue{ID: digest([]string{p, local.ID, n.ID})[:24], Path: p, Kind: "name", Reason: i18n.T("同一路径同时存在文件和文件夹"), Local: new(local), Cloud: new(n)})
+					}
+				}
+				s.skipPrivate(n.Path, ErrPrivate.Error(), id)
+				continue
+			}
+			if len(s.private) != 0 && strings.HasPrefix(n.Name, ".") && s.private[syncfs.CollisionKey(n.Path, id)] {
+				continue
+			}
+			if n.Directory && strings.HasPrefix(n.Name, ".") && syncfs.IsStageDir(syncfs.CollisionKey(n.Name, id)) {
+				s.skipPrivate(n.Path, i18n.T("临时文件或系统文件"), id)
+				continue
+			}
 			if old, exists := s.Cloud[n.Path]; exists && old.ID != n.ID {
 				s.Issues = append(s.Issues, Issue{ID: digest([]string{n.Path, old.ID, n.ID})[:24], Path: n.Path, Kind: "name", Reason: i18n.F("云端存在重名项目，无法一一对应：%s", n.Path), Cloud: new(n)})
 				continue
@@ -191,7 +238,7 @@ func (m *Manager) collect(ctx context.Context, c Config, id syncfs.Identity, own
 			return nil, nil, ErrChanged
 		}
 	}
-	after, afterSkipped, err := syncfs.Scan(ctx, id, localCache(s))
+	after, afterSkipped, err := syncfs.Scan(ctx, id, localCache(s), c.CloudID == "", mirrors)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -205,6 +252,7 @@ func (m *Manager) collect(ctx context.Context, c Config, id syncfs.Identity, own
 	if root.ParentID != fresh.ParentID || !equalStrings(root.Ancestors, fresh.Ancestors) {
 		return nil, nil, ErrRepair
 	}
+	s.prunePrivate(id)
 	s.Root = fresh
 	s.Complete = true
 	return s, b, nil
@@ -241,7 +289,7 @@ func classify(err error) string {
 		return "auth"
 	case errors.Is(err, ErrOffline):
 		return "offline"
-	case errors.Is(err, ErrPermission), errors.Is(err, syncfs.ErrPermission):
+	case errors.Is(err, ErrPermission), errors.Is(err, syncfs.ErrPermission), errors.Is(err, ErrPrivate):
 		return "permission"
 	case errors.Is(err, ErrUnknown):
 		return "unknown"
