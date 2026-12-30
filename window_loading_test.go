@@ -45,9 +45,67 @@ func TestWindowLoadingDiagnostics(t *testing.T) {
 	}
 }
 
+type testDocument struct {
+	page   uint
+	status int
+	marked bool
+	probe  string
+}
+
+func (d *testDocument) PageLoading(tag string) uint {
+	if tag != "" {
+		return 0
+	}
+	d.page++
+	return d.page
+}
+func (d *testDocument) DocumentServed(id uint, status int, marked bool) {
+	if id == d.page {
+		d.status, d.marked = status, marked
+	}
+}
+func (d *testDocument) StartupProbe(signal string) bool {
+	d.probe = signal
+	return signal == "10:probe:visible"
+}
+
+func TestWindowStartupIsolation(t *testing.T) {
+	main := &testDocument{page: 9}
+	loads := 0
+	h := pageAssets(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(502)
+		_, _ = w.Write([]byte("invalid response"))
+	}), func() mainDocument { return main }, func(string, uint) { loads++ })
+	for _, tc := range []struct {
+		method, path, owner, signal string
+		code                        int
+	}{
+		{"GET", "/?pkp-retry=stale", "main", "", 409},
+		{"GET", "/", "main", "", 502},
+		{"POST", "/pkp/startup", "player", "10:probe:visible", 404},
+		{"POST", "/pkp/startup", "", "10:probe:visible", 404},
+		{"GET", "/pkp/startup", "main", "10:probe:visible", 404},
+		{"POST", "/pkp/startup", "main", "9:probe:visible", 202},
+		{"POST", "/pkp/startup", "main", "10:probe:visible", 204},
+	} {
+		main.probe = ""
+		r := httptest.NewRequest(tc.method, tc.path, nil)
+		r.Header.Set("X-Wails-Window-Name", tc.owner)
+		r.Header.Set("X-PKP-Startup", tc.signal)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.code || (tc.code == 404 && main.probe != "") {
+			t.Fatalf("%+v: %d, forwarded %q", tc, w.Code, main.probe)
+		}
+	}
+	if main.status != 502 || main.marked || loads != 1 {
+		t.Fatalf("stale navigation or invalid HTML misclassified: %d %+v", loads, main)
+	}
+}
+
 func TestWindowPageReloadPrecedesScriptExecution(t *testing.T) {
 	var sequence []string
-	var page uint = 9
+	main := &testDocument{page: 9}
 	playerPage := 0
 	const html = `<html data-pkp-page="0"><script></script></html>`
 	h := pageAssets(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -61,13 +119,8 @@ func TestWindowPageReloadPrecedesScriptExecution(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(html[:18])) // marker split across writes
 		_, _ = w.Write([]byte(html[18:]))
-	}), func(name string) uint {
+	}), func() mainDocument { return main }, func(name string, _ uint) {
 		sequence = append(sequence, name)
-		if name != "main" {
-			return 0
-		}
-		page++
-		return page
 	})
 	for _, tc := range []struct {
 		name, path, dest string
@@ -86,7 +139,7 @@ func TestWindowPageReloadPrecedesScriptExecution(t *testing.T) {
 		wantHTML := html
 		if tc.reset && (tc.name == "main" || tc.name == "player") {
 			r.Header.Set("If-None-Match", `"static"`)
-			generation := int(page + 1)
+			generation := int(main.page + 1)
 			if tc.name == "player" {
 				playerPage++
 				generation = playerPage
@@ -97,6 +150,9 @@ func TestWindowPageReloadPrecedesScriptExecution(t *testing.T) {
 		h.ServeHTTP(response, r)
 		if response.Code != 200 || response.Body.String() != wantHTML || response.Result().ContentLength != int64(len(wantHTML)) {
 			t.Fatalf("%+v: status=%d body=%q size=%d", tc, response.Code, response.Body.String(), response.Result().ContentLength)
+		}
+		if tc.reset && tc.name == "main" && (!main.marked || main.status != 200) {
+			t.Fatalf("did not record accepted HTML response: %+v", main)
 		}
 		want := []string{"serve"}
 		if tc.reset {

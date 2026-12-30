@@ -23,13 +23,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"github.com/tonyflux/pkp/internal/crashlog"
 	"github.com/tonyflux/pkp/internal/foldersync"
-	"github.com/tonyflux/pkp/internal/i18n"
 	"github.com/tonyflux/pkp/internal/services"
 	"github.com/tonyflux/pkp/internal/update"
 	"github.com/tonyflux/pkp/internal/winframe"
@@ -271,7 +271,7 @@ func main() {
 		Description: "High-performance PikPak desktop client",
 		RawMessageHandler: func(window application.Window, message string, _ *application.OriginInfo) {
 			if window.Name() == "main" {
-				frame.Mounted(message)
+				frame.StartupMessage(message)
 			}
 		},
 		ErrorHandler: func(err error) {
@@ -294,19 +294,14 @@ func main() {
 			application.NewService(edgeDock),
 		},
 		Assets: application.AssetOptions{
-			Handler: pageAssets(application.AssetFileServerFS(assets), func(name string) uint {
+			Handler: pageAssets(application.AssetFileServerFS(assets), func() mainDocument { return frame }, func(name string, page uint) {
 				crashes.Window(name, "loading", false)
 				switch name {
-				case "main":
-					page := frame.PageLoading()
-					menu.MainPageLoading(page)
-					return page
 				case "menubar":
 					menu.PanelLoading()
 				case "edgedock":
 					edgeDock.PageLoading()
 				}
-				return 0
 			}),
 			Middleware: services.LockGate(lock),
 		},
@@ -383,18 +378,33 @@ func main() {
 	} else {
 		slog.Warn("window: frame will not be remembered", "error", configErr)
 	}
-	frame = winframe.Attach(app, window, framePath, slog.Default(), menu.MainWindowReady, func() {
-		crashes.Record("startup", errors.New("main window did not become ready after reloading"))
-		dialog := app.Dialog.Error().SetTitle(i18n.T("PKP 主窗口加载失败")).SetMessage(i18n.T("重新加载后主窗口仍未就绪。请退出 PKP 后重新打开。"))
-		if runtime.GOOS == "windows" {
-			// The native error box has only a system OK button on Windows.
-			dialog.Show()
-			go app.Quit()
-			return
-		}
-		dialog.AddButton(i18n.T("退出 PKP")).SetAsDefault().SetAsCancel().OnClick(func() { go app.Quit() })
-		dialog.Show()
+	var usable atomic.Uint64
+	frame = winframe.Attach(app, window, framePath, slog.Default(), winframe.PageHooks{
+		Loading: func(page uint) {
+			usable.Store(0)
+			menu.MainPageLoading(page)
+			external.PageLoading(page)
+		},
+		Placed: menu.MainWindowReady, Hidden: menu.MainHidden, Locked: lock.Locked,
+		Suspended: external.PageSuspended,
+		Usable: func(page uint, surface string) {
+			crashes.Window("main", "ready", false)
+			if surface != "locked" {
+				external.PageReady(page)
+			}
+			if surface == "visible" {
+				usable.Store(uint64(page))
+				go menu.ResumeMainOpens(page)
+			}
+		},
+		Failed: func(diagnostic string) {
+			crashes.StartupFailure(diagnostic)
+			recoverMainWindow(app, menu, frame, diagnostic)
+		},
 	})
+	menu.SetPageUsable(func(page uint) bool { return page != 0 && usable.Load() == uint64(page) })
+	menu.SetMainWake(frame.Wake)
+	app.Event.On(services.EventAppLockState, func(*application.CustomEvent) { frame.Wake(0) })
 
 	// A drop on the file list uploads into the folder the list shows, of the
 	// account it shows. The target element names them in data-upload-parent

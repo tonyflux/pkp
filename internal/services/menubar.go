@@ -578,7 +578,6 @@ func (m *MenuBarService) MainWindowReady(page uint) {
 		m.mainIntent++
 	}
 	m.mu.Unlock()
-	m.crashes.Window("main", "ready", false)
 	// Every new document subscribes before reporting its mount. A hidden
 	// shortcut launch stays dormant until the first explicit Open.
 	if wake {

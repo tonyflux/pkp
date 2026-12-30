@@ -17,14 +17,20 @@ func TestWindowPageDeadline(t *testing.T) {
 				var shown, reloads, failures int
 				posted := make(chan func(), 2)
 				var page uint
+				var navigation string
 				k := Keeper{page: pageWatch{
 					ctx: ctx, invoke: func(fn func()) { posted <- fn },
+					hooks: PageHooks{Usable: func(_ uint, phase string) {
+						if phase != "visible" {
+							t.Fatalf("accepted non-visible page: %s", phase)
+						}
+					}},
 					ready: func(id uint) {
 						if id != page {
 							t.Fatalf("page %d published over %d", id, page)
 						}
 						shown++
-					}, reload: func() { reloads++ }, failed: func() { failures++ },
+					}, reload: func(tag string) { navigation = tag; reloads++ }, failed: func(string) { failures++ },
 				}}
 				defer k.page.stop()
 				advance := func() {
@@ -36,8 +42,8 @@ func TestWindowPageDeadline(t *testing.T) {
 						(<-posted)()
 					}
 				}
-				mount := func(id uint) { k.Mounted("pkp:mounted:" + strconv.Itoa(int(id))) }
-				page = k.PageLoading()
+				mount := func(id uint) { k.StartupMessage("pkp:startup:" + strconv.Itoa(int(id)) + ":visible") }
+				page = k.PageLoading(navigation)
 				if scenario == "native pump" {
 					mount(page)
 					advance()
@@ -48,13 +54,13 @@ func TestWindowPageDeadline(t *testing.T) {
 				k.page.started()
 				switch scenario {
 				case "untagged":
-					k.Mounted("wails:runtime:ready")
-					k.Mounted("pkp:mounted:")
+					k.StartupMessage("wails:runtime:ready")
+					k.StartupMessage("pkp:startup::visible")
 					mount(0)
 				case "recovery":
 					mount(page)
 					old := page
-					page = k.PageLoading()
+					page = k.PageLoading(navigation)
 					mount(old)
 				}
 				advance()
@@ -76,7 +82,7 @@ func TestWindowPageDeadline(t *testing.T) {
 					}
 					old := page
 					mount(old) // after SetURL, before the new GET
-					page = k.PageLoading()
+					page = k.PageLoading(navigation)
 					mount(old) // stale message after the retry started
 					if scenario != "permanent failure" {
 						mount(page)

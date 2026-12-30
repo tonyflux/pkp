@@ -1,5 +1,6 @@
+import { invoke } from "./startup-runtime";
 import { createApp } from "vue";
-import { System } from "@wailsio/runtime";
+import { mountMain } from "./startup";
 import { DriveService } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import * as store from "./store";
 import "./style.css";
@@ -13,6 +14,9 @@ declare global {
 }
 
 if (import.meta.env.DEV) window.pkp = store;
+
+const startup = window.pkpStartup;
+startup?.progress("entry");
 
 // UI language, in every window; the last choice draws the first frame.
 void store.watchLanguage();
@@ -28,12 +32,15 @@ const roots = {
 };
 const role = store.inViewerWindow ? "viewer" : store.inEdgeDockWindow ? "edgedock"
   : store.inMenuBarWindow ? "menubar" : store.inPlayerWindow ? "player" : "main";
-void roots[role]().then(({ default: component }) => {
-  createApp(component).mount("#app");
-  if (store.mainPage) System.invoke(`pkp:mounted:${store.mainPage}`);
-}).catch(error => {
-  if (role !== "viewer" && role !== "player") throw error;
-  // A missing entry chunk fails before the component can report its mount.
-  console.error(error);
-  return DriveService.ContentReady(false);
-});
+if (role === "main" && store.mainPage) {
+  void mountMain(roots.main, store.mainPage, invoke, startup);
+} else {
+  void roots[role]().then(({ default: component }) => {
+    createApp(component).mount("#app");
+  }).catch(error => {
+    if (role !== "viewer" && role !== "player") throw error;
+    // A missing entry chunk fails before the component can report its mount.
+    console.error(error);
+    return DriveService.ContentReady(false);
+  });
+}
