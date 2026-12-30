@@ -1,0 +1,7 @@
+{
+  "device_code": "private-device",
+  "user_code": "public-code",
+  "verification_uri_complete": "https://mypikpak.com/drive/qr-login?client_id=YUMx5nI8ZU8Ap8pm&scope=pan+user+offline+files%3Aread&user_code=public-code",
+  "expires_in": 300,
+  "interval": 2
+}
