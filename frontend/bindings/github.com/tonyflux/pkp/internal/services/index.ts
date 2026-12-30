@@ -100,6 +100,7 @@ export type {
     EmptyFolderPage,
     Entry,
     ExternalOpen,
+    ExternalPlayback,
     ExtractRequest,
     ExtractStart,
     ExtractState,

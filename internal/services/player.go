@@ -286,12 +286,13 @@ type PlayerService struct {
 	// picture, the display size last seen; shaped, the proportions the
 	// window was last shaped for (0 for none yet); and buttons, whether its
 	// page wants the traffic lights shown.
-	popoutMu    sync.Mutex
-	popout      *application.WebviewWindow
-	picture     [2]int
-	shaped      float64
-	buttons     bool
-	popoutAudio bool
+	popoutMu       sync.Mutex
+	popout         *application.WebviewWindow
+	picture        [2]int
+	shaped         float64
+	buttons        bool
+	popoutAudio    bool
+	shortcutClosed func(uint)
 
 	stopOnce sync.Once
 	stop     chan struct{}
@@ -576,12 +577,12 @@ func (p *PlayerService) Open(rawURL string, headers map[string]string) (string, 
 	if p.trackSettings != nil {
 		languages = p.trackSettings().trackLanguages()
 	}
-	return p.openVideo(playTrack{}, rawURL, headers, QualityState{}, languages, 0, nil, 0, nil)
+	return p.openVideo(playTrack{}, rawURL, headers, QualityState{}, languages, 0, nil, 0, nil, nil)
 }
 
 // openVideo is Open for a drive file: the account and file ID on track
 // carry across quality switches. start > 0 opens it that many seconds in.
-func (p *PlayerService) openVideo(track playTrack, rawURL string, headers map[string]string, quality QualityState, languages trackLanguages, start float64, speed *float64, speedGen uint64, opened func(int64)) (string, error) {
+func (p *PlayerService) openVideo(track playTrack, rawURL string, headers map[string]string, quality QualityState, languages trackLanguages, start float64, speed *float64, speedGen uint64, delivery *shortcutDelivery, opened func(int64)) (string, error) {
 	if strings.TrimSpace(rawURL) == "" {
 		return "", i18n.New("没有可播放的地址")
 	}
@@ -629,6 +630,9 @@ func (p *PlayerService) openVideo(track playTrack, rawURL string, headers map[st
 		}
 	}
 	playID, outgoing, err := p.replaceFile(handle, rawURL, quality, languages, start, func() error {
+		if !delivery.current() {
+			return context.Canceled
+		}
 		return p.mpv.LoadFile(ctx, handle.URL, start)
 	})
 	if err != nil {
@@ -639,7 +643,12 @@ func (p *PlayerService) openVideo(track playTrack, rawURL string, headers map[st
 		return "", err
 	}
 	p.resetShifts(ctx)
-	p.setLoadPause(ctx, false)
+	paused := delivery != nil && !delivery.unlocked()
+	p.setLoadPause(ctx, paused)
+	if !paused && delivery != nil && !delivery.unlocked() {
+		// Lock may have paused the outgoing file while loadfile was running.
+		p.setLoadPause(ctx, true)
+	}
 
 	// Register history in load order before exposing the new track to saves.
 	p.reportPlayback(outgoing)
@@ -916,9 +925,17 @@ func (p *PlayerService) SetSpeed(speed float64) error {
 
 // StopPlayback unloads the current file and revokes its proxy handle.
 func (p *PlayerService) StopPlayback() error {
+	return p.stopPlayback(0)
+}
+
+func (p *PlayerService) stopPlayback(expected int64) error {
 	p.loadMu.Lock()
 	defer p.loadMu.Unlock()
 	p.mu.Lock()
+	if expected != 0 && p.state.PlayID != expected {
+		p.mu.Unlock()
+		return nil
+	}
 	p.gen++
 	p.fileID, p.account = "", ""
 	p.firstLoad, p.restoring = 0, 0

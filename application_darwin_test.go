@@ -21,7 +21,7 @@ func TestFinderLaunchDocuments(t *testing.T) {
 	docs.add("file://remote-host/share/ignored.pkp")
 	s := services.NewExternalOpenService()
 	s.OpenArgs(docs.appendTo([]string{"pkp", "relative.pkp"}), dir)
-	got := s.Pending()
+	got := s.Pending(t.Context(), 0)
 	if len(got) != 3 || got[0].Value != filepath.Join(dir, "relative.pkp") ||
 		got[1].Kind != "shortcut" || got[1].Value != shortcut || got[2].Kind != "torrent" || got[2].Value != torrent {
 		t.Fatalf("unexpected launch order, duplicates or non-local documents: %+v", got)

@@ -1064,13 +1064,6 @@ export function RelevantRecentIDs(account: string, ids: string[] | null, categor
 }
 
 /**
- * RememberShortcut revalidates a legacy shortcut the user explicitly chose as the original.
- */
-export function RememberShortcut(path: string, approval: string): $CancellablePromise<$models.ShortcutTarget> {
-    return $Call.ByID(2389716252, path, approval);
-}
-
-/**
  * RemoveAccount signs an account out of this computer and forgets it: its
  * stored session, remembered password, upload and download records, play
  * record and index. Its transfers stop and unfinished downloads are deleted;
@@ -1178,14 +1171,6 @@ export function RenewWebDAVPassword(username: string, password: string): $Cancel
  */
 export function RequestSync(account: string): $CancellablePromise<void> {
     return $Call.ByID(3903350585, account);
-}
-
-/**
- * ResolveShortcut rechecks the live cloud object on every open. An empty entry
- * with an account asks the UI to restore just that account, then resolve again.
- */
-export function ResolveShortcut(path: string): $CancellablePromise<$models.ShortcutTarget> {
-    return $Call.ByID(3297232545, path);
 }
 
 /**
@@ -1599,13 +1584,6 @@ export function SetWebDAVEnabled(enabled: boolean): $CancellablePromise<void> {
  */
 export function ShareRestoreStatus(account: string, taskID: string): $CancellablePromise<$models.ShareRestoreResult> {
     return $Call.ByID(3943985972, account, taskID);
-}
-
-/**
- * ShortcutChild checks ancestry and parent again when opening a file.
- */
-export function ShortcutChild(windowID: number, parent: string, id: string): $CancellablePromise<$models.ShortcutTarget> {
-    return $Call.ByID(3798547387, windowID, parent, id);
 }
 
 /**

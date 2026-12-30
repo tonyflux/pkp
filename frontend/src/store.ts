@@ -1818,6 +1818,10 @@ export const externalOpen = reactive({ pending: [] as ExternalOpen[], paused: fa
 let externalListening = false;
 let externalRead = 0;
 let externalStaging = false;
+let externalRetired = false;
+let externalLock = 0;
+// A hidden coordinator can see a mixed queue, not stage its workspace drafts.
+let externalWorkspace = false;
 // Includes the discard confirmation, before accounts.switching is set.
 let externalAccountChanges = 0;
 let clipboardShareRead = 0;
@@ -1825,7 +1829,7 @@ let clipboardShareSeen = "";
 let clipboardShareOpened = "";
 
 function canCheckClipboardShare(): boolean {
-  return document.visibilityState === "visible" && document.hasFocus() &&
+  return !externalRetired && workspaceRendered.value && document.visibilityState === "visible" && document.hasFocus() &&
     canOpenExternal() && !!currentAccount.value && !externalStaging && !externalOpen.pending.length &&
     !cloudAdd.reading && !cloudAdd.submitting && !ui.cloudAddOpen &&
     !shareImport.open && !shareImportBusy() && !document.querySelector(".scrim");
@@ -1879,18 +1883,38 @@ function raiseMain() {
   void MenuBarService.Open("app", "", "").catch(() => undefined);
 }
 
-async function openShortcutEntry(account: string, entry: Entry): Promise<OpenOutcome> {
+function shortcutTrack(account: string, entry: Entry) {
+  const path = `${accountName(account)} · ${t("快捷方式")}`;
+  return { ...entry, account, path, shortcut: true };
+}
+
+async function openShortcutEntry(id: number, account: string, entry: Entry): Promise<OpenOutcome> {
   if (menuBlocked.value) return "cancelled";
   const owner = accountById(account);
   if (!owner || owner.needsPassword) throw new Error(t("需要重新登录"));
-  const source = entry.folder ? accountName(account) : `${accountName(account)} · ${t("快捷方式")}`;
   if (entry.playable) {
-    const item: OwnedEntry = { ...entry, account, path: source, shortcut: true };
-    return play(item);
+    const item = shortcutTrack(account, entry);
+    return requestPlay(account, entry.id, request => openTrack(item, request, undefined, undefined, id));
   }
-  await DriveService.OpenViewerWindow(account, {
-    windowId: 0, entry, siblings: null, sort: "name", asc: true, source, comic: false,
-  });
+  const source = entry.folder ? accountName(account) : `${accountName(account)} · ${t("快捷方式")}`;
+  return await ExternalOpenService.OpenViewer(mainPage, id, source) ? "opened" : "cancelled";
+}
+
+// Restore the coordinator, never the file or a closed window.
+function adoptShortcut(item: ExternalOpen): OpenOutcome {
+  const playback = item.playback;
+  if (!playback) return "opened";
+  const { account, entry, windowId, playId } = playback;
+  const owner = accountById(account);
+  if (windowId <= lastClosedWindow || player.state.playId > playId || !owner || owner.needsPassword) return "cancelled";
+  if (playerWindowID === windowId && player.owner === account && nowPlaying.value?.id === entry.id) return "opened";
+  const track = shortcutTrack(account, entry);
+  const playlist = markRaw([track]);
+  cancelShortcutRead();
+  temporaryWindow = undefined;
+  playerWindowID = windowId;
+  Object.assign(player, { presentation: "window", playlist, owner: account, index: 0, source: track.path, stopOnClose: true });
+  void loadShortcutPlaylist(account, entry, playlist);
   return "opened";
 }
 
@@ -1901,10 +1925,12 @@ function shortcutError(message: string) {
 }
 
 async function deliverShortcut(item: ExternalOpen): Promise<OpenOutcome | "retry"> {
+  if (item.delivered) return adoptShortcut(item);
+  const lock = externalLock;
+  const interrupted = () => externalRetired || lock !== externalLock || appLocked.value;
   try {
-    let target = item.windowId
-      ? await DriveService.ShortcutChild(item.windowId, item.parentId ?? "", item.value)
-      : await DriveService.ResolveShortcut(item.value);
+    let target = await ExternalOpenService.ResolveOpen(mainPage, item.id, "");
+    if (!target || interrupted()) return "retry";
     const account = target.account;
     let restored = false;
     let reviewed: Entry | undefined;
@@ -1914,49 +1940,57 @@ async function deliverShortcut(item: ExternalOpen): Promise<OpenOutcome | "retry
       let decision: ShortcutDecision = "signin";
       if (target.entry.id) {
         reviewed = target.entry;
+        const { name } = reviewed, canRemember = !!target.remember;
         decision = await new Promise<ShortcutDecision>((resolve) => {
           const path = item.value.startsWith("--pkp-shortcut=") ? t("未知来源") : item.value;
-          shortcutReview.value = { account, name: target.entry.name, path, canRemember: !!target.remember, resolve };
+          shortcutReview.value = { account, name, path, canRemember, resolve };
         });
         shortcutReview.value = null;
+        if (interrupted()) return "retry";
         if (!decision) return "cancelled";
         if (menuBlocked.value || externalAccountChanges) return "retry";
       }
       if (decision === "signin") {
         if (restored || !accountById(account)) throw new Error(t("需要重新登录"));
         const signedIn = await new Promise<boolean>((shortcut) => { accounts.dialog = { kind: "signin", account, shortcut }; });
+        if (interrupted()) return "retry";
         if (!signedIn) return "cancelled";
         restored = true;
       }
       // A login restores the owner, never the previous approval. Resolve again before opening.
-      target = decision === "remember" && target.remember
-        ? await DriveService.RememberShortcut(item.value, target.remember)
-        : await DriveService.ResolveShortcut(item.value);
+      target = await ExternalOpenService.ResolveOpen(mainPage, item.id, decision === "remember" ? target.remember ?? "" : "");
+      if (!target || interrupted()) return "retry";
       if (target.account !== account || (reviewed && target.entry.id && (target.entry.id !== reviewed.id || target.entry.name !== reviewed.name))) {
         throw new Error(t("快捷方式目标已变化，请重新打开"));
       }
       if (decision !== "signin" && target.entry.id) break;
     }
     if (menuBlocked.value || externalAccountChanges) return "retry";
-    const result = await openShortcutEntry(account, target.entry);
+    const result = await openShortcutEntry(item.id, account, target.entry);
+    if (interrupted()) return "retry";
     if (result === "failed") shortcutError(ui.message || t("无法播放"));
-    return result !== "opened" && appLocked.value ? "retry" : result;
+    return result;
   } catch (err) {
-    if (appLocked.value) return "retry";
+    if (interrupted()) return "retry";
     shortcutError(t("无法读取外部打开请求：{error}", { error: errorText(err) }));
     return "failed";
   }
 }
 
 async function refreshExternalOpen(resume = true): Promise<void> {
+  if (externalRetired) return;
   if (resume) externalOpen.paused = false;
   const serial = ++externalRead;
   try {
-    const pending = await ExternalOpenService.Pending();
+    const rendered = workspaceRendered.value;
+    const pending = await ExternalOpenService.Pending(mainPage);
     if (serial !== externalRead) return;
+    externalWorkspace = rendered && !!pending;
     externalOpen.pending = pending ?? [];
-    if (externalOpen.pending.length && ui.bootError) raiseMain();
-    if (!externalOpen.paused && canOpenExternal() && externalOpen.pending.some((p) => p.kind !== "shortcut")) {
+    if (!pending || appLocked.value) return;
+    const needsMain = shortcutReview.value || accounts.dialog || savedHistory.dialog || (resumePrompt.value && !resumePromptInPlayer.value);
+    if (pending.length && (ui.bootError || (resume && needsMain))) raiseMain();
+    if (externalWorkspace && !externalOpen.paused && canOpenExternal() && pending.some((p) => p.kind !== "shortcut")) {
       if (ui.route === "player") collapsePlayer();
       if (externalOpen.pending.some((p) => p.kind === "magnet" || p.kind === "torrent") && !shareImport.open) ui.cloudAddOpen = true;
       else if (shareImport.url) shareImport.open = true;
@@ -1964,7 +1998,7 @@ async function refreshExternalOpen(resume = true): Promise<void> {
     await stageExternalOpen();
     void checkClipboardShare();
   } catch (err) {
-    notify(t("无法读取外部打开请求：{error}", { error: errorText(err) }), "error");
+    if (serial === externalRead) notify(t("无法读取外部打开请求：{error}", { error: errorText(err) }), "error");
   }
 }
 
@@ -1976,13 +2010,13 @@ function externalAlreadyStaged(item: ExternalOpen): boolean {
 }
 
 async function stageExternalOpen(): Promise<void> {
-  if (externalStaging || menuBlocked.value || externalAccountChanges || resumePrompt.value) return;
+  if (externalRetired || externalStaging || menuBlocked.value || externalAccountChanges || resumePrompt.value) return;
   // A shortcut uses its own account, even if the browser account has expired.
-  const canStage = !externalOpen.paused && canOpenExternal() && !cloudAdd.submitting && !cloudAdd.reading && !shareImportBusy();
+  const canStage = externalWorkspace && workspaceRendered.value && !externalOpen.paused && canOpenExternal() && !cloudAdd.submitting && !cloudAdd.reading && !shareImportBusy();
   const item = externalOpen.pending.find((p) => {
     if (p.kind === "shortcut") return !!currentAccount.value;
     if (!canStage) return false;
-    if (p.kind === "activate") return true;
+    if (p.kind === "activate") return !drive.status?.licenseConfigured || (!!currentId.value && (!pendingLicenseCode.value || externalAlreadyStaged(p)));
     if (p.kind === "share") return externalAlreadyStaged(p) || !shareImport.url;
     if (shareImport.open) return false;
     if (externalAlreadyStaged(p)) return true;
@@ -1990,6 +2024,7 @@ async function stageExternalOpen(): Promise<void> {
   });
   if (!item) return;
   externalStaging = true;
+  const account = accountKey(), lock = externalLock;
   let handled = false;
   let interrupted = false;
   try {
@@ -2008,7 +2043,7 @@ async function stageExternalOpen(): Promise<void> {
         if (currentId.value) void checkLicense(currentId.value);
       }
     } else if (item.kind === "share") {
-      if (!openPikPakShare(item.value)) return;
+      if (!openPikPakShare(item.value) || !externalAlreadyStaged(item)) return;
     } else {
       if (!cloudAdd.draft.trim() && !cloudAdd.torrent) {
         cloudAdd.dest = currentFolderId.value ? drive.trail.map((c) => ({ ...c })) : [];
@@ -2035,7 +2070,16 @@ async function stageExternalOpen(): Promise<void> {
     }
     // An unreadable torrent was reported by run(); it must not block the
     // remaining opens. A changed account, by contrast, keeps the request.
-    await ExternalOpenService.Ack(item.id, contentOpened);
+    await nextTick();
+    if (externalRetired || appLocked.value) return;
+    if (lock !== externalLock || (item.kind !== "shortcut" && (!externalWorkspace || !workspaceRendered.value || account !== accountKey() || !canOpenExternal()))) {
+      interrupted = true;
+      return;
+    }
+    if (!(await ExternalOpenService.Ack(mainPage, item.id, contentOpened))) {
+      interrupted = true;
+      return;
+    }
     ++externalRead;
     externalOpen.pending = externalOpen.pending.filter((p) => p.id !== item.id);
     handled = true;
@@ -2044,7 +2088,7 @@ async function stageExternalOpen(): Promise<void> {
   } finally {
     externalStaging = false;
     // The reading watcher may already have run while staging was locked.
-    if (interrupted) void stageExternalOpen();
+    if (interrupted && !appLocked.value && !menuBlocked.value && !externalAccountChanges) void refreshExternalOpen(false);
   }
   if (handled) await refreshExternalOpen(false);
 }
@@ -2054,9 +2098,24 @@ export async function watchExternalOpen(): Promise<void> {
   if (inPlayerWindow || inMenuBarWindow || inEdgeDockWindow || inViewerWindow) return;
   if (!externalListening) {
     externalListening = true;
+    window.addEventListener("pagehide", () => {
+      externalRetired = true;
+      ++externalRead;
+      ++clipboardShareRead;
+    });
+    watch(workspaceRendered, rendered => {
+      externalWorkspace = false;
+      if (rendered) void refreshExternalOpen(false);
+    }, { flush: "sync" });
+    watch(appLocked, locked => {
+      if (!locked) return;
+      ++externalLock;
+      ++externalRead;
+      externalWorkspace = false;
+      externalOpen.pending = [];
+    }, { flush: "sync" });
     Events.On("external:open", () => {
       ++clipboardShareRead;
-      if (shortcutReview.value || accounts.dialog || savedHistory.dialog || (resumePrompt.value && !resumePromptInPlayer.value)) raiseMain();
       void refreshExternalOpen();
     });
     const foreground = () => {
@@ -2097,7 +2156,7 @@ export async function watchExternalOpen(): Promise<void> {
       },
     );
     watch(
-      [() => cloudAdd.draft, () => cloudAdd.torrent, () => cloudAdd.reading, () => cloudAdd.submitting, () => shareImport.url, () => shareImport.open, shareImportBusy],
+      [() => cloudAdd.draft, () => cloudAdd.torrent, () => cloudAdd.reading, () => cloudAdd.submitting, () => shareImport.url, () => shareImport.open, shareImportBusy, pendingLicenseCode],
       () => void stageExternalOpen(),
     );
   }
@@ -11723,7 +11782,7 @@ type PendingHistory = { record?: RecentPlay | null; cutoff?: string; changed?: b
 let playbackTarget: { account: string; id: string; queue: boolean; history?: PendingHistory } | undefined;
 let nativePlayback: Promise<void> | null = null;
 // Until PLAY commits, a newer request inherits both the popout and its rollback.
-let temporaryWindow: "bar" | "off" | undefined;
+let temporaryWindow: { before: "bar" | "off" | "immersive"; external?: number } | undefined;
 
 // Serialize native opens and stops; a dispatched load can still change mpv when superseded.
 function trackNativePlayback<T>(operation: Promise<T>): Promise<T> {
@@ -11956,13 +12015,13 @@ async function requestPlay<T>(account: string, id: string, open: (request: numbe
   }
 }
 
-async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], intent?: PlayIntent): Promise<OpenOutcome> {
+async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], intent?: PlayIntent, external?: number): Promise<OpenOutcome> {
   const account = entryAccount(entry);
   const { shortcut } = entry;
   const screen = currentId.value;
   function unavailable() {
     const owner = accountById(account);
-    return request !== playRequest || currentId.value !== screen || accounts.switching || appLocked.value || !owner || owner.needsPassword;
+    return request !== playRequest || currentId.value !== screen || accounts.switching || appLocked.value || !owner || owner.needsPassword || (external && externalRetired);
   }
   while (nativePlayback) {
     await nativePlayback;
@@ -11977,16 +12036,16 @@ async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], in
   }
   if (unavailable()) return "cancelled";
   const audio = entry.category === "audio";
-  const detached = player.presentation === "window" || (shortcut && player.presentation !== "immersive");
+  const detached = !!external || player.presentation === "window" || (shortcut && player.presentation !== "immersive");
   const windowAudio = nowPlaying.value ? nowPlaying.value.category === "audio" : audio;
   if (detached) {
     if (player.presentation !== "window") {
       if (player.presentation === "off") player.returnRoute = ui.route;
-      temporaryWindow = player.presentation === "bar" ? "bar" : "off";
+      temporaryWindow = { before: player.presentation, external };
       player.presentation = "window";
     }
     // Restore a minimised player before looking up progress.
-    const opened = await trackNativePlayback(showPlayerWindow(windowAudio));
+    const opened = await trackNativePlayback(showPlayerWindow(windowAudio, external));
     if (request !== playRequest) return "cancelled";
     if (!opened) return opened === false ? "cancelled" : "failed";
     if (unavailable() || player.presentation !== "window") return "cancelled";
@@ -12027,26 +12086,32 @@ async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], in
   return request === playRequest ? "opened" : "cancelled";
 
   async function commit(at: PlaybackStart): Promise<OpenOutcome> {
-    const notice = await startTrack(account, entry, at);
+    const notice = await startTrack(account, entry, at, external);
+    if (notice === false || (external && externalRetired)) return "cancelled";
     if (notice === undefined) {
       rollback?.();
       return "failed";
     }
     if (currentId.value !== screen || accounts.switching || appLocked.value || (detached && player.presentation === "off")) {
       rollback?.();
-      await run(t("停止"), () => PlayerService.StopPlayback());
+      if (external && appLocked.value) return "cancelled";
+      await run(t("停止"), () => external ? ExternalOpenService.CancelPlayer(mainPage, external, playerWindowID, true) : PlayerService.StopPlayback());
       return "cancelled";
     }
-    // The old bar survived a close during PLAY, but mpv has now replaced its track.
+    // Native delivery handles its own close, guarded by the accepted play ID.
     if (detached && shortcut && player.presentation === "bar") {
-      await stopSession();
+      if (!external) await stopSession();
       return "cancelled";
+    }
+    if (temporaryWindow?.before === "immersive" && ui.route === "player") {
+      ui.route = player.returnRoute;
+      if (ui.fullscreen) void setFullscreen(false);
     }
     temporaryWindow = undefined;
     cancelShortcutRead();
     Object.assign(player, { owner: account, playlist, index, source });
     player.stopOnClose = !!shortcut && (player.presentation === "window" || (!detached && request === playRequest));
-    if (player.presentation === "window" && playerWindowID && audio !== windowAudio) {
+    if (!external && player.presentation === "window" && playerWindowID && audio !== windowAudio) {
       const opened = await showPlayerWindow(audio);
       if (!opened) return opened === false ? "cancelled" : "failed";
     } else if (shortcut && !detached && request === playRequest) {
@@ -12059,13 +12124,15 @@ async function openTrack(entry: OwnedEntry, request: number, queue?: Entry[], in
 }
 
 async function rollbackWindow() {
-  const before = temporaryWindow;
+  const rollback = temporaryWindow;
   temporaryWindow = undefined;
-  if (!before || player.presentation !== "window") return;
-  player.presentation = before;
-  if (!playerWindowID) return;
+  if (!rollback || player.presentation !== "window") return;
+  player.presentation = rollback.before;
+  const window = playerWindowID;
+  if (!window) return;
   playerWindowID = 0;
-  await trackNativePlayback(run(t("回到主窗口"), () => PlayerService.CloseWindow()));
+  await trackNativePlayback(run(t("回到主窗口"), () => rollback.external
+    ? ExternalOpenService.CancelPlayer(mainPage, rollback.external, window, false) : PlayerService.CloseWindow()));
 }
 
 let shortcutRead: ReturnType<typeof DriveService.ShortcutPlaylist> | undefined;
@@ -12103,12 +12170,14 @@ async function loadShortcutPlaylist(account: string, entry: Entry, initial: Trac
   }
 }
 
-function startTrack(account: string, entry: Track, { position, fallback = false }: PlaybackStart) {
+function startTrack(account: string, entry: Track, { position, fallback = false }: PlaybackStart, external?: number) {
   if (playbackTarget) playbackTarget.history = undefined;
-  return run(t("播放"), async () => {
+  return run<PlayerSession["resumeNotice"] | false>(t("播放"), async () => {
     const speed = rememberSpeed.value ? savedSpeed.value : 1;
     if (entry.shortcut) {
-      const id = await DriveService.PlayShortcut(account, entry.id, entry.parentId, entry.category, position, speed, fallback);
+      const id = external ? await ExternalOpenService.PlayOpen(mainPage, external, position, speed, fallback)
+        : await DriveService.PlayShortcut(account, entry.id, entry.parentId, entry.category, position, speed, fallback);
+      if (external && !id) return false;
       return position > 0 ? { id, position, expiresAt: 0 } : null;
     }
     if (position > 0 || fallback) await DriveService.ResumeFileAtSpeed(account, entry.id, position, speed, fallback);
@@ -12195,9 +12264,9 @@ async function stopSession() {
 // Wails delivers close events asynchronously, sometimes after the next open.
 let playerWindowID = 0;
 let lastClosedWindow = 0;
-function showPlayerWindow(audio: boolean) {
+function showPlayerWindow(audio: boolean, external?: number) {
   return run(t("独立窗口播放"), async () => {
-    const id = await PlayerService.OpenWindow(audio);
+    const id = external ? await ExternalOpenService.OpenPlayer(mainPage, external, audio) : await PlayerService.OpenWindow(audio);
     if (id <= lastClosedWindow) return false;
     playerWindowID = id;
     return true;
@@ -12253,14 +12322,18 @@ export async function returnToMain() {
 }
 
 function playerWindowClosed(id: number) {
+  if (externalRetired) return;
   lastClosedWindow = Math.max(id, lastClosedWindow);
   if (id !== playerWindowID) return;
   playerWindowID = 0;
   if (!restoreOnClose) player.resumeNotice = null;
   if (player.presentation !== "window") return;
+  const immersive = temporaryWindow?.before === "immersive";
   temporaryWindow = undefined;
-  if (restoreOnClose) showImmersive();
-  else if (player.stopOnClose) void stopPlayback();
+  if (restoreOnClose || immersive) {
+    if (immersive) beginPlaybackRequest();
+    showImmersive();
+  } else if (player.stopOnClose) void stopPlayback();
   else {
     // Don't start a pending shortcut after its window was closed.
     if (!playbackTarget?.queue || !nowPlaying.value) beginPlaybackRequest();
@@ -12275,7 +12348,7 @@ function playerWindowClosed(id: number) {
 // Every newly mounted player explicitly requests one full snapshot.
 let sentPlaylist: Track[] | undefined;
 function publishSession(sync = false) {
-  if (player.presentation !== "window") {
+  if (externalRetired || player.presentation !== "window") {
     sentPlaylist = undefined;
     return;
   }
@@ -12411,7 +12484,7 @@ export async function playAt(index: number, automatic = false, fromPlayerWindow 
   const startAt = await resolvePlaybackStart(owner, entry, request, automatic && index === player.index ? "repeat" : undefined, automatic);
   if (startAt === null || request !== playRequest || player.playlist[index] !== entry || (accounts.switching && !accounts.keepPlaying) || !accountById(owner) || accountById(owner)?.needsPassword) return;
   const notice = await trackNativePlayback(startTrack(owner, entry, startAt));
-  if (notice === undefined || player.playlist[index] !== entry) return;
+  if (notice === undefined || notice === false || player.playlist[index] !== entry) return;
   temporaryWindow = undefined;
   player.index = index;
   player.owner = owner;

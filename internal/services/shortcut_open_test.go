@@ -46,7 +46,7 @@ func TestShortcutBrowserBindsRequestsToWindowAndRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pending := queue.Pending()
+	pending := queue.Pending(t.Context(), 0)
 	if len(pending) != 1 || pending[0].WindowID != browser.ID() || pending[0].ParentID != "outside" || pending[0].Value != "file" {
 		t.Fatalf("duplicate or unbound delivery: %+v", pending)
 	}

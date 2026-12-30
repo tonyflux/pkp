@@ -4,7 +4,8 @@ import type { AppLockState, DriveStatus, Entry, ExternalOpen, SignInResult, Torr
 
 const backend = vi.hoisted(() => ({
   pending: [] as ExternalOpen[],
-  pendingRead: null as null | (() => Promise<ExternalOpen[]>),
+  pendingRead: null as null | (() => Promise<ExternalOpen[] | null>),
+  accept: true,
   tucked: [] as number[],
   account: "a",
   finish: vi.fn<() => Promise<SignInResult>>(),
@@ -35,16 +36,20 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
   const service = new Proxy({}, { get: (_target, name: string) => name === "ShortcutPlaylist" ? backend.queue : name === "ShortcutChildren" ? backend.children : async (...args: unknown[]) => {
     backend.calls.push(name);
     if (name === "Pending") return backend.pendingRead ? backend.pendingRead() : backend.pending.map((p) => ({ ...p }));
-    if (name === "ResolveShortcut") return backend.resolve(...args);
-    if (name === "RememberShortcut") return backend.remember(...args);
-    if (name === "PlayShortcut") return backend.track(...args);
-    if (name === "OpenViewerWindow") return backend.viewer(...args);
-    if (name === "OpenWindow") return 42;
-    if (name === "ShortcutChild") return backend.child(...args);
+    if (name === "ResolveOpen") {
+      const item = backend.pending.find(p => p.id === args[1])!;
+      if (item.windowId) return backend.child(item.windowId, item.parentId, item.value);
+      return args[2] ? backend.remember(item.value, args[2]) : backend.resolve(item.value);
+    }
+    if (name === "PlayOpen" || name === "PlayShortcut") return backend.track(...args);
+    if (name === "OpenViewer") { await backend.viewer(...args); return true; }
+    if (name === "OpenPlayer") return 42;
     if (name === "OpenFolderFile") return backend.send(...args);
     if (name === "Ack") {
-      if (args[1]) backend.tucked.push(args[0] as number);
-      backend.pending = backend.pending.filter((p) => p.id !== args[0]);
+      if (!backend.accept) return false;
+      if (args[2]) backend.tucked.push(args[1] as number);
+      backend.pending = backend.pending.filter((p) => p.id !== args[1]);
+      return true;
     }
     if (name === "ReadTorrent") return backend.read!(args[0] as string);
     if (name === "ClipboardShare") return backend.clipboard();
@@ -61,7 +66,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
 });
 
 import { accounts, appLock, assistant, clearTorrent, closeRelocate, cloudAdd, finishDeviceSignIn, confirmRelocate, createRelocateFolder, drive, externalOpen, loadAccounts, openAssistantFolderPicker, openPikPakShare, openShareFolderPicker, openSignIn, pickTorrent, relocate, searchRelocateFolders, switchAccount, ui, watchExternalOpen } from "./store";
-import { closeAccountDialog, playAt, player, shortcutReview } from "./store";
+import { closeAccountDialog, pendingLicenseCode, playAt, player, shortcutReview, workspaceRendered } from "./store";
 import ShortcutFolder from "./components/ShortcutFolder.vue";
 import { closeShareImport, shareImport } from "./shareimport";
 import CloudAddSheet from "./components/CloudAddSheet.vue";
@@ -112,6 +117,9 @@ afterEach(() => {
 beforeEach(async () => {
   backend.pending = [];
   backend.pendingRead = null;
+  backend.accept = true;
+  workspaceRendered.value = true;
+  pendingLicenseCode.value = "";
   backend.tucked = [];
   backend.folders = [];
   backend.folderCalls = [];
@@ -151,6 +159,81 @@ beforeEach(async () => {
   backend.calls = [];
 });
 
+it("waits for a confirmed snapshot and a rendered workspace before staging a mixed launch", async () => {
+  workspaceRendered.value = false;
+  drive.status = { ...status(), licenseConfigured: true };
+  backend.pendingRead = async () => null;
+  backend.pending = [
+    { id: 1, kind: "magnet", value: magnet },
+    { id: 2, kind: "torrent", value: "/private/one.torrent" },
+    { id: 3, kind: "activate", value: "PKP-EXAMPLE-1234" },
+    { id: 4, kind: "share", value: "https://mypikpak.com/s/Share_123" },
+    { id: 5, kind: "shortcut", value: "/private/sample.pkp" },
+  ];
+  backend.resolve.mockResolvedValue({ account: "b", entry: { id: "book", name: "Book.pdf" } });
+  await watchExternalOpen();
+  expect(backend.resolve).not.toHaveBeenCalled();
+  expect(backend.calls).not.toContain("Ack");
+  backend.pendingRead = null;
+  emit();
+  await vi.waitFor(() => expect(backend.pending.map(p => p.id)).toEqual([1, 2, 3, 4]));
+  expect(backend.viewer).toHaveBeenCalledOnce();
+  expect(backend.calls).not.toContain("ReadTorrent");
+  expect(ui.cloudAddOpen || shareImport.open).toBe(false);
+  expect(pendingLicenseCode.value).toBe("");
+  expect(ui.route).toBe("files");
+  workspaceRendered.value = true;
+  await vi.waitFor(() => expect(backend.pending).toEqual([]));
+  expect(cloudAdd.draft).toBe(magnet);
+  expect(cloudAdd.torrent?.path).toBe("/private/one.torrent");
+  expect(pendingLicenseCode.value).toBe("PKP-EXAMPLE-1234");
+  expect(shareImport.url).toBe("https://mypikpak.com/s/Share_123");
+});
+
+it("keeps a rejected late torrent acknowledgement available to the replacement workspace", async () => {
+  const read = deferred<TorrentMeta>();
+  const item = { id: 92, kind: "torrent", value: "/private/retained.torrent" };
+  drive.status = status();
+  backend.read = () => read.promise;
+  add(item);
+  await vi.waitFor(() => expect(cloudAdd.reading).toBe(true));
+  backend.accept = false;
+  backend.pendingRead = async () => null;
+  read.resolve(meta(item.value));
+  await idle();
+  expect(backend.pending).toEqual([item]);
+  expect(backend.calls.filter(name => name === "Ack")).toHaveLength(1);
+  clearTorrent();
+  backend.accept = true;
+  backend.pendingRead = null;
+  emit();
+  await vi.waitFor(() => expect(backend.pending).toEqual([]));
+  expect(cloudAdd.torrent?.path).toBe(item.value);
+});
+ 
+it.each(["magnet", "activate", "share"])("restages a %s when the host rejects the old page's acknowledgement", async kind => {
+  drive.status = { ...status(), licenseConfigured: true };
+  const value = kind === "magnet" ? magnet : kind === "share" ? "https://mypikpak.com/s/Share_123" : "PKP-EXAMPLE-1234";
+  const item = { id: 104, kind, value };
+  backend.accept = false;
+  backend.pendingRead = async () => backend.calls.includes("Ack") ? null : [item];
+  add(item);
+  await vi.waitFor(() => expect(backend.calls).toContain("Ack"));
+  expect(backend.pending).toEqual([item]);
+  workspaceRendered.value = false;
+  closeShareImport();
+  ui.cloudAddOpen = false;
+  pendingLicenseCode.value = cloudAdd.draft = "";
+  backend.pendingRead = null;
+  backend.accept = true;
+  emit();
+  await idle();
+  expect(backend.pending).toEqual([item]);
+  workspaceRendered.value = true;
+  await vi.waitFor(() => expect(backend.pending).toEqual([]));
+  expect(kind === "magnet" ? cloudAdd.draft : kind === "share" ? shareImport.url : pendingLicenseCode.value).toBe(value);
+});
+
 it("consumes activation links without opening settings or querying licenses when unavailable", async () => {
   drive.status = status();
   add({ id: 101, kind: "activate", value: "PKP-EXAMPLE-1234" });
@@ -182,7 +265,7 @@ describe("local PKP shortcuts", () => {
     expect(backend.resolve).not.toHaveBeenCalled();
     accounts.list = owners;
     await vi.waitFor(() => expect(backend.pending).toEqual([]));
-    expect(backend.track).toHaveBeenCalledWith("b", "two", "folder", "video", 0, 1, false);
+    expect(backend.track).toHaveBeenCalledWith(0, item.id, 0, 1, false);
     expect(backend.queue).toHaveBeenCalledWith("b", "folder", "video");
     expect(player.presentation).toBe("window");
     expect(ui.route).toBe("files");
@@ -201,6 +284,38 @@ describe("local PKP shortcuts", () => {
     expect(backend.calls).not.toContain("Open");
   });
 
+  it("adopts the live play and leaves a delivered viewer alone when their coordinator reloads", async () => {
+    drive.status = status();
+    backend.queue.mockResolvedValue([]);
+    backend.pending = [
+      { ...item, delivered: true },
+      { ...item, id: 72, delivered: true, playback: { windowId: 45, playId: player.state.playId + 1, account: "b", entry: entry as Entry } },
+    ];
+    await watchExternalOpen();
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(backend.resolve).not.toHaveBeenCalled();
+    expect(backend.viewer).not.toHaveBeenCalled();
+    expect(backend.track).not.toHaveBeenCalled();
+    expect(backend.calls).not.toContain("OpenPlayer");
+    expect(player).toMatchObject({ presentation: "window", stopOnClose: true, owner: "b", index: 0 });
+    expect(player.playlist[0]).toMatchObject({ id: "two", shortcut: true });
+  });
+
+  it("does not interpret a lock dismissing the review as a user refusal", async () => {
+    drive.status = status();
+    backend.resolve.mockResolvedValue({ ...document, confirm: true });
+    add(item);
+    await vi.waitFor(() => expect(shortcutReview.value).not.toBeNull());
+    appLock.state = { locked: true } as AppLockState;
+    await idle();
+    expect(backend.pending).toEqual([item]);
+    appLock.state = null;
+    await vi.waitFor(() => expect(shortcutReview.value).not.toBeNull());
+    shortcutReview.value!.resolve(false);
+    await vi.waitFor(() => expect(backend.pending).toEqual([]));
+    expect(backend.viewer).not.toHaveBeenCalled();
+  });
+ 
   it("discards a late queue when another owner-bound shortcut starts and doesn't reuse its media kind", async () => {
     drive.status = status();
     const old = deferred<unknown[]>();
@@ -245,7 +360,7 @@ describe("local PKP shortcuts", () => {
     backend.viewer.mockReturnValue(opened.promise);
     backend.resolve.mockResolvedValue(document);
     add(item);
-    await vi.waitFor(() => expect(backend.viewer).toHaveBeenCalledWith("b", expect.objectContaining({ entry: document.entry, siblings: null })));
+    await vi.waitFor(() => expect(backend.viewer).toHaveBeenCalledWith(0, item.id, expect.stringContaining("Account B")));
     emit(); await idle();
     expect(backend.pending).toEqual([item]);
     opened.resolve();
@@ -283,7 +398,7 @@ describe("local PKP shortcuts", () => {
     await vi.waitFor(() => expect(backend.pending).toEqual([]));
     if (remember) expect(backend.remember).toHaveBeenCalledWith(item.value, "approval");
     else expect(backend.remember).not.toHaveBeenCalled();
-    expect(backend.viewer).toHaveBeenCalledWith("b", expect.objectContaining({ entry: document.entry }));
+    expect(backend.viewer).toHaveBeenCalledWith(0, item.id, expect.stringContaining("Account B"));
   });
 
   it.each([true, false])("rechecks the original account and asks again after expiry during approval (remember=%s)", async remember => {
@@ -306,7 +421,7 @@ describe("local PKP shortcuts", () => {
     shortcutReview.value!.resolve(remember ? "remember" : true);
     await vi.waitFor(() => expect(backend.pending).toEqual([]));
     if (remember) expect(backend.remember).toHaveBeenLastCalledWith(item.value, "fresh");
-    expect(backend.viewer).toHaveBeenCalledWith("b", expect.objectContaining({ entry: document.entry }));
+    expect(backend.viewer).toHaveBeenCalledWith(0, item.id, expect.stringContaining("Account B"));
     expect(backend.account).toBe("a");
   });
 
@@ -406,7 +521,7 @@ describe("local PKP shortcuts", () => {
     backend.child.mockResolvedValue(document);
     add(item);
     await vi.waitFor(() => expect(backend.pending).toEqual([]));
-    expect(backend.viewer).toHaveBeenCalledWith("b", expect.objectContaining({ entry: root, source: "Account B" }));
+    expect(backend.viewer).toHaveBeenCalledWith(0, item.id, "Account B");
     const host = await mountBrowser();
     expect(backend.children).toHaveBeenCalledOnce();
     host.querySelector<HTMLButtonElement>('button[title="下一页"]')!.click(); await idle();
@@ -421,7 +536,7 @@ describe("local PKP shortcuts", () => {
     await vi.waitFor(() => expect(backend.pending).toEqual([]));
     expect(backend.child).toHaveBeenCalledWith(42, "folder", "book");
     expect(backend.tucked).toEqual([item.id]);
-    expect(backend.viewer).toHaveBeenLastCalledWith("b", expect.objectContaining({ entry: document.entry }));
+    expect(backend.viewer).toHaveBeenLastCalledWith(0, 72, expect.stringContaining("Account B"));
     expect(host.contains(row)).toBe(true);
     expect(backend.calls).not.toContain("Open");
     expect(drive.trail[0].id).toBe("dest");

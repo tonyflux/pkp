@@ -317,7 +317,7 @@ func TestRejectedReplacementKeepsTrackMenu(t *testing.T) {
 	media, _ := serveClip(t, mustRead(t, fixture))
 	_, p := playingDrive(t, func() string { return videoJSON(media.URL+"/origin", media.URL+"/t480") })
 	track := playTrack{account: "owner", fileID: "old"}
-	if _, err := p.openVideo(track, media.URL+"/t480", nil, QualityState{Current: "480"}, trackLanguages{subtitle: "ja"}, 0, nil, 0, nil); err != nil {
+	if _, err := p.openVideo(track, media.URL+"/t480", nil, QualityState{Current: "480"}, trackLanguages{subtitle: "ja"}, 0, nil, 0, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitForTrackLoad(t, p)

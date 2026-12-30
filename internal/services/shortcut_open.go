@@ -30,6 +30,8 @@ func (d *DriveService) shortcutBrowser(ctx context.Context, id uint) (viewerWind
 }
 
 // ShortcutChild checks ancestry and parent again when opening a file.
+//
+//wails:ignore
 func (d *DriveService) ShortcutChild(ctx context.Context, windowID uint, parent, id string) (ShortcutTarget, error) {
 	view, err := d.shortcutBrowser(ctx, windowID)
 	if err != nil || !drive.ValidShareID(parent) {

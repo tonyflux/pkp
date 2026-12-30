@@ -1398,6 +1398,19 @@ export interface ExternalOpen {
     "value": string;
     "windowId"?: number;
     "parentId"?: string;
+    "delivered"?: boolean;
+    "playback"?: ExternalPlayback | null;
+}
+
+/**
+ * ExternalPlayback lets a replacement coordinator adopt the native session
+ * without starting mpv again. The playlist can be fetched from the live folder.
+ */
+export interface ExternalPlayback {
+    "windowId": number;
+    "playId": number;
+    "account": string;
+    "entry": Entry;
 }
 
 /**

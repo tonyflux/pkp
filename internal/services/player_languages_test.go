@@ -61,7 +61,7 @@ func TestTrackMenuRejectsReusedIDs(t *testing.T) {
 	d, p := playingDrive(t, func() string { return videoJSON(media.URL+"/origin", media.URL+"/t480") })
 	open := func(file, language string) TrackList {
 		t.Helper()
-		if _, err := p.openVideo(playTrack{fileID: file}, media.URL+"/"+file, nil, QualityState{Current: "480"}, trackLanguages{}, 0, nil, 0, nil); err != nil {
+		if _, err := p.openVideo(playTrack{fileID: file}, media.URL+"/"+file, nil, QualityState{Current: "480"}, trackLanguages{}, 0, nil, 0, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		waitForTrackLoad(t, p)

@@ -297,7 +297,7 @@ func TestShortcutRename(t *testing.T) {
 				t.Helper()
 				q := NewExternalOpenService()
 				q.OpenArgs([]string{"pkp", file}, dir)
-				pending := q.Pending()
+				pending := q.Pending(t.Context(), 0)
 				if len(pending) != 1 || pending[0].Kind != "shortcut" {
 					t.Fatalf("lost shortcut launch: %+v", pending)
 				}

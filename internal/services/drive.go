@@ -1253,6 +1253,7 @@ func (d *DriveService) ResumeFileAtSpeed(account, fileID string, position, speed
 type shortcutPlay struct {
 	parent, category string
 	playID           int64
+	delivery         *shortcutDelivery
 }
 
 func (d *DriveService) play(account, fileID string, start float64, speed *float64, fallback bool, shortcut *shortcutPlay) (string, error) {
@@ -1288,6 +1289,14 @@ func (d *DriveService) play(account, fileID string, start float64, speed *float6
 		d.player.setLoading(false)
 		return "", err
 	}
+	var delivery *shortcutDelivery
+	if shortcut != nil {
+		delivery = shortcut.delivery
+		if !delivery.current() {
+			d.player.setLoading(false)
+			return "", context.Canceled
+		}
+	}
 	options := renditionsOf(*file)
 	if len(options) == 0 {
 		d.player.setLoading(false)
@@ -1309,7 +1318,7 @@ func (d *DriveService) play(account, fileID string, start float64, speed *float6
 		Options: qualities,
 		Current: chosen.Key,
 		Choice:  choice,
-	}, settings.trackLanguages(), start, speed, speedGen, func(playID int64) {
+	}, settings.trackLanguages(), start, speed, speedGen, delivery, func(playID int64) {
 		openedID = playID
 		if shortcut != nil {
 			shortcut.playID = playID

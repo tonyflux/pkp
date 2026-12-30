@@ -95,7 +95,9 @@ func TestMenuBarShortcutLaunch(t *testing.T) {
 				s.OpenArgs([]string{"pkp", "doc.pkp"}, dir)
 			}
 			s.start(m, m.openExternal)
-			if len(s.Pending()) == 0 {
+			s.PageLoading(1)
+			ctx := previewTestContext(main)
+			if scenario != "argv" && scenario != "mixed" {
 				s.OpenFile("doc.pkp", dir)
 			}
 			if scenario == "visible" || scenario == "background" {
@@ -103,10 +105,15 @@ func TestMenuBarShortcutLaunch(t *testing.T) {
 					t.Fatal("initial workspace was not requested on a normal launch")
 				}
 			}
-			// Even a fast viewer acknowledgement must not re-enable the initial show.
 			main.expect(t)
-			s.Ack(s.Pending()[0].ID, true)
+			if s.Pending(ctx, 1) != nil {
+				t.Fatal("shortcut escaped before coordinator readiness")
+			}
 			m.MainWindowReady(1)
+			s.PageReady(1)
+			if scenario != "locked" {
+				s.Ack(ctx, 1, s.Pending(ctx, 1)[0].ID, true)
+			}
 			switch scenario {
 			case "locked", "signed-out", "mixed", "explicit":
 				main.expect(t, "show", "focus")
@@ -141,7 +148,10 @@ func TestMenuBarShortcutClosedBeforeAck(t *testing.T) {
 	s.OpenArgs([]string{"pkp", "movie.pkp"}, t.TempDir())
 	s.start(m, m.openExternal)
 	m.MainWindowReady(1)
-	s.Ack(s.Pending()[0].ID, false)
+	s.PageLoading(1)
+	s.PageReady(1)
+	ctx := previewTestContext(main)
+	s.Ack(ctx, 1, s.Pending(ctx, 1)[0].ID, false)
 	main.expect(t)
 	if m.quitting.Load() || !m.hidden.Load() {
 		t.Fatal("closing a shortcut should leave PKP running in the background")
@@ -165,7 +175,10 @@ func TestMenuBarShortcutWithoutTray(t *testing.T) {
 	main.expect(t)
 	w := application.NewWindow(application.WebviewWindowOptions{Name: "viewer-test"})
 	d.registerViewer(viewerWindow{window: w, account: d.current})
-	s.Ack(s.Pending()[0].ID, true)
+	s.PageLoading(1)
+	s.PageReady(1)
+	ctx := previewTestContext(main)
+	s.Ack(ctx, 1, s.Pending(ctx, 1)[0].ID, true)
 	m.restoreWithoutTray()
 	main.expect(t)
 	p.popout = application.NewWindow(application.WebviewWindowOptions{Name: "player"})
@@ -189,6 +202,9 @@ func TestMenuBarShortcutKeepsLaterWindowIntent(t *testing.T) {
 	main.expect(t, "show")
 	s := NewExternalOpenService()
 	s.start(m, m.openExternal)
+	s.PageLoading(1)
+	s.PageReady(1)
+	ctx := previewTestContext(main)
 	dir := t.TempDir()
 	for _, action := range []string{"failed", "child", "minimised", "fullscreen", "refocused", "reopened", "success"} {
 		main.minimised, main.fullscreen, main.focused = action == "minimised", action == "fullscreen", action == "refocused"
@@ -200,14 +216,13 @@ func TestMenuBarShortcutKeepsLaterWindowIntent(t *testing.T) {
 		if action == "reopened" {
 			m.Open("app", "", "")
 			main.expect(t, "show", "focus")
-			ctx := previewTestContext(main)
 			if err := m.FinishOpen(ctx, m.NextOpen(ctx, 1).ID, true); err != nil {
 				t.Fatal(err)
 			}
 		}
-		id := s.Pending()[0].ID
-		s.Ack(id, action != "failed")
-		s.Ack(id, true)
+		id := s.Pending(ctx, 1)[0].ID
+		s.Ack(ctx, 1, id, action != "failed")
+		s.Ack(ctx, 1, id, true)
 		if action == "success" {
 			main.expect(t, "hide")
 		} else {

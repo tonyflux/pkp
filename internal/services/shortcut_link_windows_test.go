@@ -154,12 +154,12 @@ func TestWindowsShortcutLaunch(t *testing.T) {
 	for _, invalid := range []string{shortcutArg, arg + " --other", shortcutArg + "../file", `\\host\share\test.lnk`} {
 		q.OpenArgs([]string{"pkp.exe", invalid}, dir)
 	}
-	if q.OpenURL(arg) || len(q.Pending()) != 0 {
+	if q.OpenURL(arg) || len(q.Pending(t.Context(), 0)) != 0 {
 		t.Fatal("accepted unsafe launch")
 	}
 	for _, value := range []string{path, arg} {
 		q.OpenArgs([]string{"pkp.exe", value}, dir)
-		pending := q.Pending()
+		pending := q.Pending(t.Context(), 0)
 		if len(pending) != 1 || pending[0].Kind != "shortcut" {
 			t.Fatalf("lost launch: %+v", pending)
 		}
@@ -167,6 +167,6 @@ func TestWindowsShortcutLaunch(t *testing.T) {
 		if err != nil || target.Entry.ID != "movie" || target.Confirm != (value == arg) {
 			t.Fatalf("wrong target or missing confirmation: %+v %v", target, err)
 		}
-		q.Ack(pending[0].ID, true)
+		q.Ack(t.Context(), 0, pending[0].ID, true)
 	}
 }

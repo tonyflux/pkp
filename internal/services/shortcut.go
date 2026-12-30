@@ -380,19 +380,23 @@ func (d *DriveService) localShortcut(path string) (*accountSession, shortcutReco
 
 // ResolveShortcut rechecks the live cloud object on every open. An empty entry
 // with an account asks the UI to restore just that account, then resolve again.
+//
+//wails:ignore
 func (d *DriveService) ResolveShortcut(ctx context.Context, path string) (ShortcutTarget, error) {
-	return d.resolveShortcut(ctx, path, "")
+	return d.resolveShortcut(ctx, path, "", nil)
 }
 
 // RememberShortcut revalidates a legacy shortcut the user explicitly chose as the original.
+//
+//wails:ignore
 func (d *DriveService) RememberShortcut(ctx context.Context, path, approval string) (ShortcutTarget, error) {
 	if approval == "" {
 		return ShortcutTarget{}, errShortcutInvalid
 	}
-	return d.resolveShortcut(ctx, path, approval)
+	return d.resolveShortcut(ctx, path, approval, nil)
 }
 
-func (d *DriveService) resolveShortcut(ctx context.Context, path, approval string) (ShortcutTarget, error) {
+func (d *DriveService) resolveShortcut(ctx context.Context, path, approval string, delivery *shortcutDelivery) (ShortcutTarget, error) {
 	if d.shortcutLocked() {
 		return ShortcutTarget{}, errAppLocked
 	}
@@ -418,6 +422,9 @@ func (d *DriveService) resolveShortcut(ctx context.Context, path, approval strin
 	if err != nil {
 		return ShortcutTarget{}, err
 	}
+	if !delivery.current() {
+		return ShortcutTarget{}, context.Canceled
+	}
 	if entry.Kind != record.Kind {
 		return ShortcutTarget{}, errShortcutInvalid
 	}
@@ -440,7 +447,7 @@ func (d *DriveService) resolveShortcut(ctx context.Context, path, approval strin
 		return target, nil
 	}
 	if origin != "" && origin != record.Origin {
-		err := d.upgradeShortcut(ctx, a, record, path, origin, generation)
+		err := d.upgradeShortcut(ctx, a, record, path, origin, generation, delivery)
 		if err == errShortcutLogin {
 			return ShortcutTarget{Account: s.key}, nil
 		}
@@ -454,7 +461,7 @@ func (d *DriveService) resolveShortcut(ctx context.Context, path, approval strin
 	return target, nil
 }
 
-func (d *DriveService) upgradeShortcut(ctx context.Context, a lanAccount, record shortcutRecord, path, origin string, generation uint64) (err error) {
+func (d *DriveService) upgradeShortcut(ctx context.Context, a lanAccount, record shortcutRecord, path, origin string, generation uint64, delivery *shortcutDelivery) (err error) {
 	s := a.session
 	s.shortcutMu.Lock()
 	defer s.shortcutMu.Unlock()
@@ -488,6 +495,9 @@ func (d *DriveService) upgradeShortcut(ctx context.Context, a lanAccount, record
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if !delivery.current() {
+		return context.Canceled
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
