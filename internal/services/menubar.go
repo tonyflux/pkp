@@ -172,8 +172,10 @@ type MenuBarService struct {
 	shown atomic.Bool
 	// reading: a cloud read is under way.
 	reading atomic.Bool
-	// quitting: the quit is decided; asking: its question is on screen.
+	// Once approved, reject new work and defer repeated quit requests until
+	// the final playback write has finished or used its network budget.
 	quitting atomic.Bool
+	flushing atomic.Bool
 	asking   atomic.Bool
 
 	mu sync.Mutex
@@ -974,9 +976,30 @@ func (m *MenuBarService) approveQuit() bool {
 		if err := pending.start(); err != nil {
 			return false
 		}
+	} else if m.app != nil && m.player != nil {
+		m.flushBeforeQuit(m.app.Context(), m.app.Quit)
+		return false
 	}
 	m.quitting.Store(true)
 	return true
+}
+
+// Wails cancels the app context before OnShutdown and runs shutdown hooks
+// on the UI thread. Decline this request and reissue it there when ready.
+func (m *MenuBarService) flushBeforeQuit(app context.Context, quit func()) {
+	m.flushing.Store(true)
+	m.quitting.Store(true)
+	go func() {
+		m.drive.flushPlayback(app)
+		if app.Err() == nil {
+			m.dispatch(func() {
+				m.flushing.Store(false)
+				if app.Err() == nil {
+					quit()
+				}
+			})
+		}
+	}()
 }
 
 // SetUnsaved is told by the main window's page what it has typed and not
@@ -1046,15 +1069,14 @@ func (m *MenuBarService) quiet() {
 }
 
 // ShouldQuit decides a quit: ⌘Q, the Dock's Quit, the panel's Quit PKP or the
-// system. It goes ahead at once when nothing would be lost or the system
-// asks (logging out, restarting, shutting down: the journals keep what
-// can resume); otherwise it asks, defaulting to Keep Running, and quits again
-// only once Quit PKP is chosen. AppKit calls it on the main thread.
+// system. System quits never wait for the network. Ordinary quits save
+// playback only after any warning has been accepted. AppKit calls this
+// on the main thread; the final request must not repeat the warning.
 //
 //wails:ignore
 func (m *MenuBarService) ShouldQuit() bool {
 	if m.quitting.Load() {
-		return true
+		return !m.flushing.Load() || menubar.QuitBySystem()
 	}
 	if menubar.QuitBySystem() {
 		m.cancelUpdateInstall()

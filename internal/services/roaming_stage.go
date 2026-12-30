@@ -41,7 +41,9 @@ func (op *cloudOp) forgetStage() {
 }
 
 func (op *cloudOp) finishStage(ctx context.Context) {
-	if op.stage.Name == "" {
+	// An interrupted quit-time upload is journaled. Never add a detached
+	// cleanup deadline when the app has already decided to quit.
+	if op.stage.Name == "" || op.d.shuttingDown() || op.d.menu != nil && op.d.menu.quitting.Load() {
 		return
 	}
 	// An expired upload deadline must not prevent cleanup. Account changes

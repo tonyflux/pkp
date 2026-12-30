@@ -577,6 +577,84 @@ func (d *DriveService) shuttingDown() bool {
 	}
 }
 
+// Persist first, even offline or locked. Only the active record's owner may
+// use the remaining quit budget, not the account currently on screen.
+func (d *DriveService) flushPlayback(ctx context.Context) {
+	p := d.player
+	if p == nil || p.lastPlayed().account == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	// Don't queue a pause behind a load or seek. samplePlayback also uses
+	// TryLock and leaves the last accepted position intact in that case.
+	if p.mpv != nil && p.loadMu.TryLock() {
+		_ = p.SetPaused(true)
+		p.loadMu.Unlock()
+	}
+	p.samplePlayback()
+	t := p.lastPlayed()
+	if !t.valid {
+		return
+	}
+	s := d.byKey(t.account)
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	if s.plays == nil {
+		s.mu.RUnlock()
+		return
+	}
+	saved, err := s.plays.progress(t, t.sampledAt)
+	eligible := s.rec.Roaming && d.loginChoice(s.rec) == "on" && s.client != nil && !s.needsPassword
+	generation, epoch := s.cloudGeneration, s.rec.RoamingEpoch
+	s.mu.RUnlock()
+	if err != nil {
+		d.log.Warn("drive: could not save where playback was left", "error", err)
+	} else if !saved {
+		return // forgotten or superseded
+	}
+	if !eligible || ctx.Err() != nil || d.shuttingDown() || d.appLock != nil && d.appLock.Locked() {
+		return
+	}
+	d.connectivityMu.Lock()
+	for _, target := range d.connectivity.Targets {
+		if target.Service == "files" && !target.Reachable {
+			d.connectivityMu.Unlock()
+			return
+		}
+	}
+	d.connectivityMu.Unlock()
+
+	// The previous exchange may already have sent an older snapshot. Let
+	// it release the account's cancellation hook before taking a fresh one.
+	s.mu.Lock()
+	if s.personalCancel != nil {
+		if s.personalDone == nil {
+			s.personalDone = make(chan struct{})
+		}
+		s.personalCancel()
+	}
+	done := s.personalDone
+	s.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return
+		}
+		// A re-login, revocation or remote deletion may have won the race.
+		s.mu.RLock()
+		current := s.cloudGeneration == generation && s.rec.RoamingEpoch == epoch && s.plays != nil && s.plays.isActive(t.record)
+		s.mu.RUnlock()
+		if !current {
+			return
+		}
+	}
+	_, _ = d.syncPlaybackHistory(drive.WithCachedTokenOnly(ctx), t.account, personalExit)
+}
+
 // ServiceShutdown writes where playback was left and stops every account's
 // transfers and index loop. It runs before PlayerService's shutdown, whose
 // position it records.
