@@ -77,6 +77,62 @@ func TestDarwinSurface(t *testing.T) {
 	}
 	awaitDarwinSurfaceCall(t, darwinSurfaceTestInvoke(func() { c.SetSurfaceRect(rect) }))
 	waitDarwinFrame(t, c, first.Frames, darwinSurfaceTestWindowNumber(1))
+	if err := c.SetProperty(context.Background(), "pause", true); err != nil {
+		t.Fatal(err)
+	}
+	// A diagnostic request still samples the paused picture, independently
+	// of screenshots.
+	waitDarwinFrame(t, c, c.SurfaceStats().Frames, darwinSurfaceTestWindowNumber(1))
+	ctx := context.Background()
+	picture, err := c.Capture(ctx)
+	if err != nil {
+		t.Fatalf("capture after probing a paused picture: %v", err)
+	}
+
+	// Wait for real draws, without waking the layer via probe or capture.
+	after := darwinSurfaceFrames()
+	rect.Width, rect.Height = 160, 120
+	c.SetSurfaceRect(rect)
+	waitDarwinDraws(t, after+1)
+	resized, err := c.Capture(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := resized.Bounds().Dx(), picture.Bounds().Dx()/2; got != want {
+		t.Fatalf("paused capture width = %d, want %d", got, want)
+	}
+
+	rect.Visible = false
+	c.SetSurfaceRect(rect)
+	after = darwinSurfaceFrames()
+	events := make(chan Event, 16)
+	c.SetEventHandler(func(e Event) {
+		select {
+		case events <- e:
+		default:
+		}
+	})
+	if err := c.Command(ctx, "seek", 1, "absolute+exact"); err != nil {
+		t.Fatal(err)
+	}
+	waitEvent(t, events, func(e Event) bool { return e.Name == EventPlaybackRestart }, 3*time.Second)
+	c.SetEventHandler(nil)
+	if got := darwinSurfaceFrames(); got != after {
+		t.Fatalf("hidden seek painted %d frames", got-after)
+	}
+	rect.Visible = true
+	c.SetSurfaceRect(rect)
+	waitDarwinDraws(t, after+1)
+	after = darwinSurfaceFrames()
+	if err := c.Command(ctx, "seek", 0, "absolute+exact"); err != nil {
+		t.Fatal(err)
+	}
+	waitDarwinDraws(t, after+1)
+	after = darwinSurfaceFrames()
+	if err := c.SetProperty(ctx, "pause", false); err != nil {
+		t.Fatal(err)
+	}
+	waitDarwinDraws(t, after+3)
 
 	var closeErr error
 	awaitDarwinSurfaceCall(t, darwinSurfaceTestInvoke(func() { closeErr = c.Close() }))
@@ -88,6 +144,17 @@ func TestDarwinSurface(t *testing.T) {
 	}
 	if err := c.WaitSurfaceReady(); err != ErrNotRunning {
 		t.Fatalf("surface readiness after close: %v", err)
+	}
+}
+
+func waitDarwinDraws(t *testing.T, target uint64) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for darwinSurfaceFrames() < target {
+		if time.Now().After(deadline) {
+			t.Fatalf("expected %d rendered frames, got %d", target, darwinSurfaceFrames())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -106,7 +173,11 @@ func waitDarwinFrame(t *testing.T, c *Client, after uint64, window int64) Surfac
 	windowText := fmt.Sprintf("window=%d ", window)
 	for time.Now().Before(deadline) {
 		stats := c.SurfaceStats()
-		if stats.Attached && stats.Frames > after && strings.Contains(stats.Diagnostic, windowText) {
+		// Both probes land on the clip's bright colour bars. Don't count
+		// the layer's blank bootstrap draw as the first decoded frame.
+		top, bottom := stats.TopPixel, stats.BottomPixel
+		if stats.Attached && stats.Frames > after && strings.Contains(stats.Diagnostic, windowText) &&
+			max(top[0], top[1], top[2]) > 100 && max(bottom[0], bottom[1], bottom[2]) > 100 {
 			return stats
 		}
 		time.Sleep(20 * time.Millisecond)

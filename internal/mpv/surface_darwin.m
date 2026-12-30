@@ -34,10 +34,10 @@ static _Atomic int gSurfacePresent = 0;
 static mpv_handle *gMpv = NULL;
 static mpv_render_context *gRender = NULL;
 static CGLContextObj gContext = NULL;
+static dispatch_source_t gUpdates = NULL;
 
-// gRender is created and used inside Core Animation's draws of the layer —
-// on the main thread, measured — and freed by whoever shuts the player
-// down, so every touch of it is serialised.
+// Serialize the layer's GL draws with main-queue updates and teardown.
+// Capture and probe callers wait on the same lock, never on the UI queue.
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
 
 // 0 = the render context has not been built yet, 1 = ready, -1 = failed.
@@ -47,26 +47,22 @@ static char gCreateError[256];
 static _Atomic unsigned long long gFrames = 0;
 static _Atomic unsigned long long gSkipped = 0;
 static _Atomic int gLastStatus = 0;
+// Only diagnostics need a GPU readback. Coalesce concurrent requests under
+// gLock; a visible paused picture can answer with a single redraw.
+static pthread_cond_t gProbeCond = PTHREAD_COND_INITIALIZER;
+static int gProbeWanted = 0;
 static unsigned char gTopPixel[4] = {0, 0, 0, 0};
 static unsigned char gBottomPixel[4] = {0, 0, 0, 0};
 
-// Whether a page shows the picture. Core Animation keeps asking a hidden
-// layer to draw every frame; while nobody sees it (the bar, any other page)
-// those draws tell mpv the frame was shown without rendering it, so
-// playback timing carries on and the main thread does no GL work for it.
-// gRedraw makes the first draw once it is shown again paint the current
-// frame: a paused video sends no new one, and the layer would otherwise
-// keep the frame it had when it was hidden.
-static _Atomic int gVisible = 1;
-static _Atomic int gRedraw = 0;
+// The page can hide the stage independently of the window's visibility.
+static _Atomic int gVisible = 0;
 
 // Capture: one request at a time. The drawing thread answers it from the
 // framebuffer it just rendered, so the picture is exactly what is on screen,
 // whatever the decoder hands mpv. (mpv's own screenshot command fails on
 // direct videotoolbox frames: they never reach system memory.)
-static pthread_mutex_t gCaptureLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gCaptureCond = PTHREAD_COND_INITIALIZER;
-static _Atomic int gCaptureWanted = 0;
+static int gCaptureWanted = 0;
 static unsigned char *gCaptureBuf = NULL;
 static int gCaptureW = 0;
 static int gCaptureH = 0;
@@ -90,7 +86,49 @@ static NSView *pkp_find_webview(NSView *content) {
 	return nil;
 }
 
+// mpv may call back from any thread, including while gLock is held. Never
+// call mpv or touch AppKit here. A burst of callbacks needs only one update.
+static void pkp_request_update(void *source) {
+	dispatch_source_merge_data(source, 1);
+}
+
+static void pkp_update_main(void) {
+	pthread_mutex_lock(&gLock);
+	CGLContextObj previous = CGLGetCurrentContext();
+	CGLSetCurrentContext(gContext);
+	BOOL frame = mpv_render_context_update(gRender) & MPV_RENDER_UPDATE_FRAME;
+	BOOL visible = atomic_load(&gVisible);
+	BOOL draw = gCaptureWanted || (visible && (frame || gProbeWanted));
+	if (frame && !visible) {
+		// Even an ordered-out window must consume frames on time. Don't
+		// wait for Core Animation, even when a capture is pending: it
+		// can redraw mpv's current frame if a drawable is available.
+		int skip = 1;
+		mpv_render_param params[] = {{MPV_RENDER_PARAM_SKIP_RENDERING, &skip}, {0, NULL}};
+		mpv_render_context_render(gRender, params);
+	}
+	CGLSetCurrentContext(previous);
+	pthread_mutex_unlock(&gLock);
+	if (draw) [gLayer setNeedsDisplay];
+}
+
+static void pkp_update_visibility(void) {
+	BOOL visible = !gHost.hidden && (gHost.window.occlusionState & NSWindowOcclusionStateVisible);
+	if (atomic_exchange(&gVisible, visible) == visible) return;
+	if (visible) {
+		// A seek while hidden may have replaced the paused picture.
+		[gLayer setNeedsDisplay];
+	} else if (atomic_load(&gCreateState) == 1) {
+		// A queued CA draw might no longer run. Drain its frame instead.
+		pkp_request_update(gUpdates);
+	}
+}
+
 @implementation PkpVideoLayer
+
+- (void)windowVisibilityChanged:(NSNotification *)notification {
+	if (self == gLayer && notification.object == gHost.window) pkp_update_visibility();
+}
 
 - (CGLPixelFormatObj)copyCGLPixelFormatForDisplayMask:(uint32_t)mask {
 	CGLPixelFormatAttribute attributes[] = {
@@ -109,49 +147,25 @@ static NSView *pkp_find_webview(NSView *content) {
 	return [super copyCGLPixelFormatForDisplayMask:mask];
 }
 
-// Remembered so shutdown can make the same context current: freeing the
-// render context requires it, and the layer never hands it out again.
+// mpv needs the original context even if CA asks again after reparenting.
 - (CGLContextObj)copyCGLContextForPixelFormat:(CGLPixelFormatObj)pixelFormat {
-	CGLContextObj context = [super copyCGLContextForPixelFormat:pixelFormat];
 	pthread_mutex_lock(&gLock);
-	if (self == gLayer && gMpv != NULL) gContext = context;
+	CGLContextObj context = self == gLayer && gContext ? CGLRetainContext(gContext) : NULL;
 	pthread_mutex_unlock(&gLock);
-	return context;
+	return context ?: [super copyCGLContextForPixelFormat:pixelFormat];
 }
 
 - (BOOL)canDrawInCGLContext:(CGLContextObj)ctx
                 pixelFormat:(CGLPixelFormatObj)pixelFormat
                forLayerTime:(CFTimeInterval)timeInterval
                 displayTime:(const CVTimeStamp *)timeStamp {
-	// The render context can only be built where a GL context is current,
-	// which is inside a draw, so the first draw always has to happen.
+	// The bootstrap draw creates the render context even before the page
+	// has positioned the stage. All subsequent draws are on demand.
 	pthread_mutex_lock(&gLock);
-	if (self != gLayer || gMpv == NULL) {
-		pthread_mutex_unlock(&gLock);
-		return NO;
-	}
-	if (atomic_load(&gCreateState) == 0) {
-		pthread_mutex_unlock(&gLock);
-		return YES;
-	}
-	if (gRender == NULL) {
-		pthread_mutex_unlock(&gLock);
-		return NO;
-	}
-	// A pending capture draws even without a new frame: mpv redraws the
-	// current one, which is what a paused picture needs.
-	int flags = mpv_render_context_update(gRender);
-	if ((flags & MPV_RENDER_UPDATE_FRAME) != 0 && atomic_load(&gVisible) == 0 && atomic_load(&gCaptureWanted) == 0) {
-		int skip = 1;
-		mpv_render_param params[] = {{MPV_RENDER_PARAM_SKIP_RENDERING, &skip}, {0, NULL}};
-		CGLSetCurrentContext(ctx);
-		mpv_render_context_render(gRender, params);
-		pthread_mutex_unlock(&gLock);
-		return NO;
-	}
+	BOOL draw = self == gLayer && gMpv != NULL &&
+	            (atomic_load(&gCreateState) == 0 || (gRender && (atomic_load(&gVisible) || gCaptureWanted)));
 	pthread_mutex_unlock(&gLock);
-	return (flags & MPV_RENDER_UPDATE_FRAME) != 0 || atomic_load(&gCaptureWanted) != 0 ||
-	       (atomic_load(&gRedraw) != 0 && atomic_load(&gVisible) != 0);
+	return draw;
 }
 
 - (void)drawInCGLContext:(CGLContextObj)ctx
@@ -181,6 +195,11 @@ static NSView *pkp_find_webview(NSView *content) {
 			snprintf(gCreateError, sizeof(gCreateError), "%s", mpv_error_string(status));
 			atomic_store(&gCreateState, -1);
 		} else {
+			gContext = CGLRetainContext(ctx);
+			gUpdates = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_OR, 0, 0, dispatch_get_main_queue());
+			dispatch_source_set_event_handler(gUpdates, ^{ pkp_update_main(); });
+			dispatch_resume(gUpdates);
+			mpv_render_context_set_update_callback(gRender, pkp_request_update, gUpdates);
 			atomic_store(&gCreateState, 1);
 		}
 	}
@@ -212,17 +231,19 @@ static NSView *pkp_find_webview(NSView *content) {
 		    {0, NULL}};
 		mpv_render_context_render(gRender, params);
 		atomic_fetch_add(&gFrames, 1);
-		atomic_store(&gRedraw, 0);
 
 		// mpv does not promise to leave its internal framebuffer unbound.
 		// Restoring the layer's target matters for the flush below, and
 		// sampling the wrong one reports a black picture that is fine.
 		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)target);
-		glReadPixels(width / 2, (int)(height * 0.75), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, gTopPixel);
-		glReadPixels(width / 2, (int)(height * 0.25), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, gBottomPixel);
+		if (gProbeWanted) {
+			glReadPixels(width / 2, (int)(height * 0.75), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, gTopPixel);
+			glReadPixels(width / 2, (int)(height * 0.25), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, gBottomPixel);
+			gProbeWanted = 0;
+			pthread_cond_broadcast(&gProbeCond);
+		}
 
-		if (atomic_load(&gCaptureWanted) != 0) {
-			pthread_mutex_lock(&gCaptureLock);
+		if (gCaptureWanted) {
 			free(gCaptureBuf);
 			gCaptureBuf = malloc((size_t)width * (size_t)height * 4);
 			if (gCaptureBuf != NULL) {
@@ -231,9 +252,8 @@ static NSView *pkp_find_webview(NSView *content) {
 			}
 			gCaptureW = width;
 			gCaptureH = height;
-			atomic_store(&gCaptureWanted, 0);
+			gCaptureWanted = 0;
 			pthread_cond_broadcast(&gCaptureCond);
-			pthread_mutex_unlock(&gCaptureLock);
 		}
 	} else if (drawable) {
 		glViewport(0, 0, width, height);
@@ -299,8 +319,7 @@ int pkp_surface_attach(void *nsWindow, mpv_handle *mpv, pkp_surface_lifetime *li
 	  pthread_mutex_lock(&gLock);
 	  gMpv = mpv;
 	  gLayer = [[PkpVideoLayer alloc] init];
-	  atomic_store(&gVisible, 1);
-	  atomic_store(&gRedraw, 0);
+	  atomic_store(&gVisible, 0);
 	  atomic_store(&gCreateState, 0);
 	  gCreateError[0] = '\0';
 	  pthread_mutex_unlock(&gLock);
@@ -311,9 +330,9 @@ int pkp_surface_attach(void *nsWindow, mpv_handle *mpv, pkp_surface_lifetime *li
 	  // No zPosition override: sibling layers already composite in view
 	  // order, and pushing this one back would also put it behind the
 	  // backdrop effect view Wails inserts for translucent windows.
-	  // Core Animation drives the draws off the display refresh; canDraw
-	  // keeps that cheap when mpv has nothing new.
-	  gLayer.asynchronous = YES;
+	  // Leave asynchronous off: it polls canDraw on every display refresh.
+	  [[NSNotificationCenter defaultCenter] addObserver:gLayer selector:@selector(windowVisibilityChanged:)
+	                                              name:NSWindowDidChangeOcclusionStateNotification object:nil];
 
 	  // Layer-hosting, not layer-backed: assigning the layer before asking
 	  // for wantsLayer is what makes AppKit leave it alone.
@@ -326,6 +345,8 @@ int pkp_surface_attach(void *nsWindow, mpv_handle *mpv, pkp_surface_lifetime *li
 	  } else {
 		  [content addSubview:gHost];
 	  }
+	  pkp_update_visibility();
+	  [gLayer setNeedsDisplay];
       } @finally {
           pkp_surface_lifetime_leave(lifetime);
       }
@@ -404,7 +425,7 @@ int pkp_surface_move(void *nsWindow, pkp_surface_lifetime *lifetime, char **err)
 	  }
 
 	  [gHost setHidden:YES];
-	  atomic_store(&gVisible, 0);
+	  pkp_update_visibility();
 	  if ([gHost superview] != content) {
 		  // removeFromSuperview drops the old window's reference; the one
 		  // taken at attach keeps the view, its layer and the GL context alive.
@@ -451,13 +472,12 @@ void pkp_surface_set_rect(pkp_surface_lifetime *lifetime, double x, double y, do
 	  CGFloat contentHeight = content.bounds.size.height;
 	  [gHost setFrame:NSMakeRect(x, contentHeight - (y + h), w, h)];
 	  [gHost setHidden:visible ? NO : YES];
-	  if (atomic_exchange(&gVisible, visible ? 1 : 0) == 0 && visible) {
-		  atomic_store(&gRedraw, 1);
-	  }
+	  pkp_update_visibility();
 
 	  NSWindow *window = [gHost window];
-	  if (window != nil && gLayer != nil) {
+	  if (window != nil && gLayer.contentsScale != window.backingScaleFactor) {
 		  gLayer.contentsScale = window.backingScaleFactor;
+		  [gLayer setNeedsDisplay];
 	  }
       } @finally {
           pkp_surface_lifetime_leave(lifetime);
@@ -467,20 +487,31 @@ void pkp_surface_set_rect(pkp_surface_lifetime *lifetime, double x, double y, do
 
 static void pkp_surface_detach_main(pkp_surface_lifetime *lifetime) {
       if (gOwner != lifetime) return;
-      if (gLayer != nil) gLayer.asynchronous = NO;
+      [[NSNotificationCenter defaultCenter] removeObserver:gLayer];
       pthread_mutex_lock(&gLock);
       if (gRender != NULL) {
-          if (gContext != NULL) CGLSetCurrentContext(gContext);
+          CGLContextObj previous = CGLGetCurrentContext();
+          CGLSetCurrentContext(gContext);
+          mpv_render_context_set_update_callback(gRender, NULL, NULL);
           mpv_render_context_free(gRender);
           gRender = NULL;
+          CGLSetCurrentContext(previous == gContext ? NULL : previous);
+          CGLReleaseContext(gContext);
+          gContext = NULL;
+          // Cancel on the source's serial queue after unregistering mpv:
+          // no pending wake can touch a later surface.
+          dispatch_source_cancel(gUpdates);
+          dispatch_release(gUpdates);
+          gUpdates = NULL;
       }
       atomic_store(&gCreateState, 0);
       gMpv = NULL;
-      gContext = NULL;
-      pthread_mutex_lock(&gCaptureLock);
-      atomic_store(&gCaptureWanted, 0);
+      gProbeWanted = 0;
+      memset(gTopPixel, 0, sizeof(gTopPixel));
+      memset(gBottomPixel, 0, sizeof(gBottomPixel));
+      pthread_cond_broadcast(&gProbeCond);
+      gCaptureWanted = 0;
       pthread_cond_broadcast(&gCaptureCond);
-      pthread_mutex_unlock(&gCaptureLock);
       pthread_mutex_unlock(&gLock);
       if (gHost != nil) {
           [gHost removeFromSuperview];
@@ -503,14 +534,7 @@ void pkp_surface_detach(pkp_surface_lifetime *lifetime) {
     });
 }
 
-int pkp_surface_capture(int timeout_ms, unsigned char **rgba, int *width, int *height) {
-	*rgba = NULL;
-	*width = 0;
-	*height = 0;
-	if (atomic_load(&gCreateState) != 1) {
-		return -1;
-	}
-
+static struct timespec pkp_deadline(int timeout_ms) {
 	struct timespec deadline;
 	clock_gettime(CLOCK_REALTIME, &deadline);
 	deadline.tv_sec += timeout_ms / 1000;
@@ -519,32 +543,40 @@ int pkp_surface_capture(int timeout_ms, unsigned char **rgba, int *width, int *h
 		deadline.tv_sec += 1;
 		deadline.tv_nsec -= 1000000000L;
 	}
+	return deadline;
+}
 
-	pthread_mutex_lock(&gCaptureLock);
-	if (atomic_load(&gCreateState) != 1) {
-		pthread_mutex_unlock(&gCaptureLock);
+int pkp_surface_capture(int timeout_ms, unsigned char **rgba, int *width, int *height) {
+	*rgba = NULL;
+	*width = 0;
+	*height = 0;
+	struct timespec deadline = pkp_deadline(timeout_ms);
+	pthread_mutex_lock(&gLock);
+	if (gRender == NULL) {
+		pthread_mutex_unlock(&gLock);
 		return -1;
 	}
 	free(gCaptureBuf);
 	gCaptureBuf = NULL;
-	atomic_store(&gCaptureWanted, 1);
+	gCaptureWanted = 1;
+	pkp_request_update(gUpdates);
 	int rc = 0;
-	while (atomic_load(&gCaptureWanted) != 0 && rc == 0) {
-		rc = pthread_cond_timedwait(&gCaptureCond, &gCaptureLock, &deadline);
+	while (gCaptureWanted && rc == 0) {
+		rc = pthread_cond_timedwait(&gCaptureCond, &gLock, &deadline);
 	}
-	if (atomic_load(&gCaptureWanted) != 0 || gCaptureBuf == NULL) {
+	if (gCaptureWanted || gCaptureBuf == NULL) {
 		// Timed out: the layer is not drawing (hidden, or no window on
 		// screen). Withdraw the request so a later draw does not spend
 		// time on it.
-		atomic_store(&gCaptureWanted, 0);
-		pthread_mutex_unlock(&gCaptureLock);
+		gCaptureWanted = 0;
+		pthread_mutex_unlock(&gLock);
 		return -2;
 	}
 	*rgba = gCaptureBuf;
 	*width = gCaptureW;
 	*height = gCaptureH;
 	gCaptureBuf = NULL;
-	pthread_mutex_unlock(&gCaptureLock);
+	pthread_mutex_unlock(&gLock);
 	return 0;
 }
 
@@ -600,6 +632,21 @@ unsigned long long pkp_surface_frames(void) { return atomic_load(&gFrames); }
 
 void pkp_surface_probe(unsigned char *top_rgba, unsigned char *bottom_rgba) {
 	pthread_mutex_lock(&gLock);
+	// The attach log runs on the drawing thread itself; never make it
+	// wait for a draw or request a readback. Hidden layers keep skipping.
+	if (gRender != NULL && atomic_load(&gVisible) && ![NSThread isMainThread]) {
+		struct timespec deadline = pkp_deadline(250);
+		unsigned long long after = atomic_load(&gFrames);
+		gProbeWanted = 1;
+		pkp_request_update(gUpdates);
+		while (gProbeWanted && atomic_load(&gFrames) == after) {
+			if (pthread_cond_timedwait(&gProbeCond, &gLock, &deadline) != 0 && atomic_load(&gFrames) == after) {
+				gProbeWanted = 0;
+				pthread_cond_broadcast(&gProbeCond);
+				break;
+			}
+		}
+	}
 	if (top_rgba != NULL) {
 		memcpy(top_rgba, gTopPixel, 4);
 	}

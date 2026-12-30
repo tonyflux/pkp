@@ -1,6 +1,6 @@
 // Native video surface for macOS.
 //
-// The surface is an NSOpenGLView inserted into the window's content view
+// The surface is a CAOpenGLLayer hosted in the window's content view
 // *below* the WKWebView. Wails makes the webview non-opaque, so wherever the
 // page paints nothing the view below shows through: that is the hole the
 // player page leaves for the video.
@@ -48,7 +48,8 @@ int pkp_surface_attached(void);
 // pkp_surface_frames counts frames rendered into the view.
 unsigned long long pkp_surface_frames(void);
 
-// pkp_surface_probe copies the last sampled pixels out: two RGBA quadruples,
+// pkp_surface_probe samples the next visible draw (last sample when hidden
+// or called on the UI thread). It returns two RGBA quadruples,
 // taken from the centre of the upper and lower thirds of the view as the user
 // sees them. They exist so a test can prove that real frames reached the
 // surface, and in which orientation.
