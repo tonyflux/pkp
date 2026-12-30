@@ -1388,12 +1388,11 @@ export function SetAISkillsPath(path: string): $CancellablePromise<$models.AISki
 }
 
 /**
- * SetAISubtitles turns AI subtitles on in language ("" for the language
- * spoken), or off. On, they replace the file's own subtitles, and every
- * video after this one gets them too until they are turned off.
+ * SetAISubtitles changes AI captions from the current track menu only. The
+ * chosen language ("" for the original speech) carries over to later videos.
  */
-export function SetAISubtitles(on: boolean, language: string): $CancellablePromise<void> {
-    return $Call.ByID(3573352598, on, language);
+export function SetAISubtitles(on: boolean, language: string, playID: number, loadID: number): $CancellablePromise<void> {
+    return $Call.ByID(3573352598, on, language, playID, loadID);
 }
 
 /**

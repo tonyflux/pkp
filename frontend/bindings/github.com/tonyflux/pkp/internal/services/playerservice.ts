@@ -147,11 +147,11 @@ export function SeekTo(position: number): $CancellablePromise<void> {
 }
 
 /**
- * SelectTrack switches the active track. kind is "video", "audio" or
- * "subtitle"; an id below 1 disables that stream.
+ * SelectTrack switches a track only on the play and load listed by Tracks.
+ * kind is "video", "audio" or "subtitle"; an id below 1 disables that stream.
  */
-export function SelectTrack(kind: string, id: number): $CancellablePromise<void> {
-    return $Call.ByID(974779531, kind, id);
+export function SelectTrack(kind: string, id: number, playID: number, loadID: number): $CancellablePromise<void> {
+    return $Call.ByID(974779531, kind, id, playID, loadID);
 }
 
 /**
@@ -259,8 +259,8 @@ export function TogglePause(): $CancellablePromise<boolean> {
 }
 
 /**
- * Tracks lists the video, audio and subtitle tracks of the loaded file.
+ * Tracks reads the identity and the menu in one transaction with loadfile.
  */
-export function Tracks(): $CancellablePromise<$models.Track[] | null> {
+export function Tracks(): $CancellablePromise<$models.TrackList> {
     return $Call.ByID(2428510576);
 }

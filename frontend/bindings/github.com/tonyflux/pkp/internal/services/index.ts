@@ -198,6 +198,7 @@ export type {
     TorrentFile,
     TorrentMeta,
     Track,
+    TrackList,
     TransferPreferences,
     TransferQuota,
     TrashSummary,

@@ -104,18 +104,18 @@ func TestExtractedSubtitlesFollowTheTranscode(t *testing.T) {
 	waitFor(t, 10*time.Second, "the extracted subtitles to arrive", func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		return len(p.subs.items) == 2
+		return len(p.subs.items) == 2 && p.trackLoadLocked() != 0
 	})
-	tracks, err := p.Tracks()
+	list, err := p.Tracks()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tr := range tracks {
+	for _, tr := range list.Tracks {
 		if tr.External {
 			t.Fatalf("the original got an extracted track: %+v", tr)
 		}
 	}
-	if own := selectedTrack(tracks, "sub"); own.title != "简体中字" {
+	if own := selectedTrack(list.Tracks, "sub"); own.title != "简体中字" {
 		t.Fatalf("the original's own subtitle is not on (%+v); the carry-over proves nothing", own)
 	}
 	mu.Lock()
@@ -131,17 +131,17 @@ func TestExtractedSubtitlesFollowTheTranscode(t *testing.T) {
 		if p.State().Quality.Current != "480" {
 			return false
 		}
-		tracks, err := p.Tracks()
+		list, err := p.Tracks()
 		if err != nil {
 			return false
 		}
 		var langs []string
-		for _, tr := range tracks {
+		for _, tr := range list.Tracks {
 			if tr.Type == "sub" && tr.External {
 				langs = append(langs, tr.Lang)
 			}
 		}
-		return strings.Join(langs, ",") == "eng,简体中字" && selectedTrack(tracks, "sub").lang == "简体中字"
+		return strings.Join(langs, ",") == "eng,简体中字" && selectedTrack(list.Tracks, "sub").lang == "简体中字"
 	})
 	waitFor(t, 5*time.Second, "the UTF-16 file's text on screen", func() bool {
 		var text string
@@ -182,17 +182,17 @@ func TestExtractedSubtitlesOnAFirstTranscode(t *testing.T) {
 		if p.State().Quality.Current != "480" {
 			return false
 		}
-		tracks, err := p.Tracks()
+		list, err := p.Tracks()
 		if err != nil {
 			return false
 		}
 		n := 0
-		for _, tr := range tracks {
+		for _, tr := range list.Tracks {
 			if tr.External {
 				n++
 			}
 		}
-		return n == 2 && selectedTrack(tracks, "sub").lang == "chiSimplified"
+		return n == 2 && selectedTrack(list.Tracks, "sub").lang == "chiSimplified"
 	})
 }
 

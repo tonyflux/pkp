@@ -15,7 +15,8 @@ const id = useId();
 const options = ref<InstanceType<typeof OptionList>>();
 
 const q = computed(() => player.state.quality);
-const busy = computed(() => !!q.value.switching);
+// A terminal decoder error has no track menu, but another rendition may open.
+const busy = computed(() => !!q.value.switching || player.state.loading || (!player.state.loadId && !player.state.error));
 const items = computed(() =>
   qualityItems(q.value).map((r) => ({
     key: r.choice,
@@ -32,7 +33,7 @@ function labelOf(key: string): string {
 }
 
 const heading = computed(() => {
-  if (busy.value) return t("切换到 {name}…", { name: labelOf(q.value.switching) });
+  if (q.value.switching) return t("切换到 {name}…", { name: labelOf(q.value.switching) });
   const playing = playingLabel(q.value);
   return q.value.lowered ? t("网络较慢 · 已降至 {name}", { name: playing }) : t("当前 {name}", { name: playing });
 });
@@ -43,6 +44,7 @@ const failure = computed(() => {
 });
 
 function choose(key: string) {
+  if (busy.value) return;
   emit("done");
   const item = items.value.find((r) => r.key === key);
   if (item?.selected && !q.value.failed) return;
@@ -50,6 +52,7 @@ function choose(key: string) {
 }
 
 function retry() {
+  if (busy.value || !q.value.failed) return;
   emit("done");
   void playerCommands.quality(q.value.choice);
 }

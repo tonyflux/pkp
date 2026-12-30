@@ -46,6 +46,9 @@ type LocalSettings struct {
 	// PlaybackQuality is the rendition preference the player menu saves:
 	// "auto", "origin" or a tier such as "720". Every video starts in it.
 	PlaybackQuality string `json:"playbackQuality"`
+	// Only explicit native track choices roam, never a file's track IDs or names.
+	AudioLanguage    string `json:"audioLanguage,omitempty"`
+	SubtitleLanguage string `json:"subtitleLanguage,omitempty"`
 	// SubtitleStyle is how subtitles are drawn: size, height and colour.
 	// Every video uses it.
 	SubtitleStyle SubtitleStyle `json:"subtitleStyle"`
@@ -338,6 +341,12 @@ func settled(s LocalSettings) LocalSettings {
 	s.ParallelUploads = min(max(s.ParallelUploads, minParallelUploads), maxParallelUploads)
 	if !validChoice(s.PlaybackQuality) {
 		s.PlaybackQuality = AutoQuality
+	}
+	if !validTrackLanguage(s.AudioLanguage, false) {
+		s.AudioLanguage = ""
+	}
+	if !validTrackLanguage(s.SubtitleLanguage, true) {
+		s.SubtitleLanguage = ""
 	}
 	s.SubtitleStyle = s.SubtitleStyle.settled()
 	s.ParallelDownloads = min(max(s.ParallelDownloads, minParallelDownloads), maxParallelDownloads)

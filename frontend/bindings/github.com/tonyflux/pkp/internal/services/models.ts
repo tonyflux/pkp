@@ -1889,6 +1889,12 @@ export interface LocalSettings {
     "playbackQuality": string;
 
     /**
+     * Only explicit native track choices roam, never a file's track IDs or names.
+     */
+    "audioLanguage"?: string;
+    "subtitleLanguage"?: string;
+
+    /**
      * SubtitleStyle is how subtitles are drawn: size, height and colour.
      * Every video uses it.
      */
@@ -2591,6 +2597,11 @@ export interface PlayerState {
      * PlayID changes on each open or stop, never on a rendition switch.
      */
     "playId": number;
+
+    /**
+     * LoadID identifies the current rendition, zero while tracks are unavailable.
+     */
+    "loadId": number;
     "running": boolean;
     "idle": boolean;
     "source": string;
@@ -3536,6 +3547,15 @@ export interface Track {
      * subtitles on a transcode (extsubs.go).
      */
     "external": boolean;
+}
+
+/**
+ * TrackList binds mpv's reusable track numbers to the load that supplied them.
+ */
+export interface TrackList {
+    "playId": number;
+    "loadId": number;
+    "tracks": Track[] | null;
 }
 
 /**

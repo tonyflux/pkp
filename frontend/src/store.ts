@@ -279,6 +279,7 @@ export interface Crumb {
 
 const emptyPlayerState: PlayerState = {
   playId: 0,
+  loadId: 0,
   running: false,
   idle: true,
   source: "",
@@ -12311,9 +12312,9 @@ export const playerCommands = {
   /** quality saves the rendition preference and applies it from the same position. */
   quality: (choice: string) => run(t("切换清晰度"), () => DriveService.SetPlaybackQuality(choice)),
   /** AI subtitles use an empty language for the original speech. Return success for track switching. */
-  aiSubtitles: (on: boolean, language: string) =>
+  aiSubtitles: (on: boolean, language: string, playId: number, loadId: number) =>
     run(t("AI 字幕"), async () => {
-      await DriveService.SetAISubtitles(on, language);
+      await DriveService.SetAISubtitles(on, language, playId, loadId);
       return true;
     }),
   /** subtitleStyle saves Subtitle Style (size, height, colour) and applies it to every video. */

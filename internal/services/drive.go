@@ -422,6 +422,8 @@ func NewDriveService(opts DriveOptions, player *PlayerService) *DriveService {
 		// Before ServiceStartup, so before anything plays.
 		player.onStall = d.autoStepDown
 		player.onPlayback = d.notePlayback
+		player.onTrackChoice = d.saveTrackLanguage
+		player.trackSettings = d.LocalSettings
 		_ = player.setSubtitleStyle(d.LocalSettings().SubtitleStyle)
 		if opts.SubsrelayURL != "" && pcm.Supported {
 			if client, err := subsrelay.New(opts.SubsrelayURL); err != nil {
@@ -1203,7 +1205,8 @@ func (d *DriveService) play(account, fileID string, start float64, speed *float6
 		d.log.Warn("drive: no playable link", "file", fileID, "phase", file.Phase)
 		return "", i18n.New("暂无可播放地址，视频可能仍在处理中")
 	}
-	choice := d.LocalSettings().PlaybackQuality
+	settings := d.LocalSettings()
+	choice := settings.PlaybackQuality
 	qualities := qualitiesOf(options)
 	chosen, _ := find(options, pick(qualities, choice))
 	if track.fallback {
@@ -1212,11 +1215,13 @@ func (d *DriveService) play(account, fileID string, start float64, speed *float6
 	if track.record != nil {
 		d.preparePlay(s, track, file, start)
 	}
+	var openedID int64
 	local, err := d.player.openVideo(track, chosen.url, d.mediaHeaders(), QualityState{
 		Options: qualities,
 		Current: chosen.Key,
 		Choice:  choice,
-	}, start, speed, speedGen, func(playID int64) {
+	}, settings.trackLanguages(), start, speed, speedGen, func(playID int64) {
+		openedID = playID
 		if shortcut != nil {
 			shortcut.playID = playID
 		}
@@ -1235,7 +1240,7 @@ func (d *DriveService) play(account, fileID string, start float64, speed *float6
 	// Fetched now, whichever rendition plays first, so a switch to a
 	// transcode finds them ready.
 	if hasTranscode(options) {
-		go d.loadExtracted(s, fileID, *file)
+		go d.loadExtracted(s, fileID, openedID, *file)
 	}
 	return local, nil
 }

@@ -65,7 +65,6 @@ func init() {
 		"这不是 PKP 保存的截图":                     {Hant: "這不是 PKP 儲存的截圖", En: "This isn't a screenshot saved by PKP", Ja: "これは PKP が保存したスクリーンショットではありません", Ko: "PKP가 저장한 스크린샷이 아닙니다"},
 		"截图":                                {Hant: "截圖", En: "Screenshot", Ja: "スクリーンショット", Ko: "스크린샷"},
 		"不支持的轨道类型「%s」":                      {Hant: "不支援的軌道類型「%s」", En: "Unsupported track type \"%s\"", Ja: "未対応のトラック種類「%s」", Ko: "지원하지 않는 트랙 유형 ‘%s’"},
-		"这个视频已经不在播放了":                       {Hant: "這部影片已不在播放", En: "This video is no longer playing", Ja: "この動画はもう再生されていません", Ko: "이 동영상은 더 이상 재생 중이 아닙니다"},
 		"切换时视频已经换了":                         {Hant: "切換時影片已經換了", En: "The video changed during the switch", Ja: "切り替え中に動画が変わりました", Ko: "전환하는 동안 동영상이 바뀌었습니다"},
 		"无法打开":                              {Hant: "無法開啟", En: "Couldn't open", Ja: "開けません", Ko: "열 수 없음"},
 		"无法打开播放窗口":                          {Hant: "無法開啟播放視窗", En: "Couldn't open the player window", Ja: "プレーヤーウインドウを開けません", Ko: "플레이어 창을 열 수 없습니다"},
