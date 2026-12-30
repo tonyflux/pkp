@@ -2,7 +2,9 @@ package stream
 
 import (
 	"bytes"
+	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -149,6 +151,105 @@ func TestUnpublishRevokesHandle(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestPreviewRevocationAndCloseCancelPendingReads(t *testing.T) {
+	for _, preview := range []bool{true, false} {
+		started, stopped := make(chan struct{}, 3), make(chan struct{}, 3)
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			started <- struct{}{}
+			<-r.Context().Done()
+			stopped <- struct{}{}
+		}))
+		t.Cleanup(origin.Close)
+		s := proxy(t)
+		publish := s.Publish
+		if preview {
+			publish = s.PublishPreview
+		}
+		h, err := publish(Source{URL: origin.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		for _, spec := range []string{"bytes=7-19", "bytes=0-", ""} {
+			method := http.MethodGet
+			if spec == "" {
+				method = http.MethodHead
+			}
+			req, _ := http.NewRequestWithContext(ctx, method, h.URL, nil)
+			req.Header.Set("Range", spec)
+			go func() {
+				if resp, err := http.DefaultClient.Do(req); err == nil {
+					resp.Body.Close()
+				}
+			}()
+		}
+		await := func(ch <-chan struct{}, stage string) {
+			t.Helper()
+			for i := range 3 {
+				select {
+				case <-ch:
+				case <-time.After(time.Second):
+					t.Fatalf("preview=%t: only %d of 3 reads %s", preview, i, stage)
+				}
+			}
+		}
+		await(started, "started")
+		if preview {
+			s.Unpublish(h.ID)
+		} else if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		await(stopped, "stopped")
+	}
+}
+
+func TestCloseDropsReusableUpstreamConnection(t *testing.T) {
+	closed := make(chan struct{}, 2)
+	var opened atomic.Int32
+	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "ok")
+	}))
+	origin.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			opened.Add(1)
+		case http.StateClosed:
+			closed <- struct{}{}
+		}
+	}
+	origin.Start()
+	defer origin.Close()
+	s := proxy(t)
+	for range 2 {
+		h, err := s.PublishPreview(Source{URL: origin.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Get(h.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || string(body) != "ok" {
+			t.Fatalf("body=%q, err=%v", body, err)
+		}
+		s.Unpublish(h.ID)
+	}
+	if opened.Load() != 1 {
+		t.Fatal("releasing a preview prevented upstream reuse")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("closed server retained an idle upstream connection")
 	}
 }
 
@@ -327,6 +428,17 @@ func TestArchivedObjectWithoutBodyIsReported(t *testing.T) {
 	}
 	if p.Archived(thawed.ID) {
 		t.Error("Archived = true for an archive-class object that read fine")
+	}
+	req, _ = http.NewRequest(http.MethodGet, thawed.URL, nil)
+	req.Header.Set("Range", "bytes=123-777")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusPartialContent || !bytes.Equal(got, body[123:778]) {
+		t.Fatalf("bounded archive peek: status %d, %d bytes, err %v", resp.StatusCode, len(got), err)
 	}
 }
 

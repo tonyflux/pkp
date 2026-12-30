@@ -223,6 +223,9 @@ func (d *DriveService) PreviewShareFile(ctx context.Context, account, shareID, p
 	if err != nil {
 		return SharePreview{}, err
 	}
+	owner := d.previewOwner(ctx)
+	ctx, release := d.previewContext(ctx, owner)
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, driveTimeout)
 	defer cancel()
 	response, err := client.GetSharedFile(ctx, shareID, passCodeToken, fileID)
@@ -288,7 +291,6 @@ func (d *DriveService) PreviewShareFile(ctx context.Context, account, shareID, p
 	} else if kind == "text" {
 		contentType = "text/plain; charset=utf-8"
 	}
-	owner := d.previewOwner(ctx)
 	local, err := d.player.openPreview(owner, link, d.mediaHeaders(), contentType)
 	if err != nil {
 		return SharePreview{}, err

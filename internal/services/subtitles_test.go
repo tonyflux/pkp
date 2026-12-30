@@ -34,6 +34,9 @@ func TestSubtitleStyleAndShifts(t *testing.T) {
 	dir := t.TempDir()
 	d := NewDriveService(DriveOptions{ConfigDir: dir, NoIndexSync: true, Logger: quiet()}, player)
 
+	if _, err := player.MpvVersion(); err != nil {
+		t.Fatal(err)
+	}
 	mpvStyle := func() (scale, pos float64, color string) {
 		t.Helper()
 		ctx := context.Background()

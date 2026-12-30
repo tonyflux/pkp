@@ -10,12 +10,27 @@ import { setStage } from "./store";
 
 export function useStage(el: Ref<HTMLElement | undefined>, radius: number | (() => number)) {
   let observer: ResizeObserver | undefined;
+  let last: DOMRect | undefined;
+  let lastRadius = 0;
+  let lastScale = 0;
+  let lastHeight = 0;
 
   function report(visible = true) {
     const box = el.value?.getBoundingClientRect();
     if (!box) return;
     const r = typeof radius === "function" ? radius() : radius;
-    setStage({ x: box.x, y: box.y, width: box.width, height: box.height, visible }, r);
+    // Window resize and both ResizeObservers frequently describe the same
+    // frame. A display-density change still needs a new native backing size.
+    if (visible && last && last.x === box.x && last.y === box.y && last.width === box.width &&
+        last.height === box.height && lastRadius === r && lastScale === window.devicePixelRatio &&
+        lastHeight === window.innerHeight) return;
+    last = visible ? box : undefined;
+    lastRadius = r;
+    lastScale = window.devicePixelRatio;
+    lastHeight = window.innerHeight; // AppKit's Y origin is the bottom of the content view.
+    void setStage({ x: box.x, y: box.y, width: box.width, height: box.height, visible }, r).catch(() => {
+      if (last === box) last = undefined;
+    });
   }
 
   const onResize = () => report(true);

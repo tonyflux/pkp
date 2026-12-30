@@ -107,23 +107,38 @@ func (d *DriveService) previewOwner(ctx context.Context) previewOwnerKey {
 	if browser, ok := caller.(interface{ ClientID() string }); ok {
 		return previewOwnerKey{clientID: browser.ClientID()}
 	}
-	id := caller.ID()
-	owner := previewOwnerKey{windowID: id}
-	d.viewerMu.Lock()
-	if d.previewOwners == nil {
-		d.previewOwners = make(map[uint]bool)
+	return previewOwnerKey{windowID: caller.ID()}
+}
+
+// Register after the hide/return hooks: Wails stops at a cancelled close.
+func (p *PlayerService) trackPreviewWindow(window application.Window) {
+	id := window.ID()
+	p.registerPreviewWindow(id)
+	window.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
+		p.closePreviewWindow(previewOwnerKey{windowID: id})
+	})
+}
+
+// The metadata lookup precedes publication, so revoking the local URL alone
+// cannot interrupt it. Keep both the caller's and the native window's lifetime.
+func (d *DriveService) previewContext(ctx context.Context, owner previewOwnerKey) (context.Context, context.CancelFunc) {
+	if owner.windowID == 0 || d.player == nil {
+		return ctx, func() {}
 	}
-	first := !d.previewOwners[id]
-	d.previewOwners[id] = true
-	d.viewerMu.Unlock()
-	if first {
-		caller.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
-			if d.player != nil {
-				d.player.closePreviewWindow(owner)
-			}
-		})
+	p := d.player
+	p.previewMu.Lock()
+	view := p.previews[owner]
+	p.previewMu.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	if view == nil {
+		cancel()
+		return ctx, cancel
 	}
-	return owner
+	stop := context.AfterFunc(view.ctx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
 }
 
 // Only windows still booting have an entry. The native caller, never an ID
@@ -309,7 +324,11 @@ func (d *DriveService) registerViewer(view viewerWindow) bool {
 	if d.viewerWindows == nil {
 		d.viewerWindows = make(map[uint]viewerWindow)
 	}
-	d.viewerWindows[view.window.ID()] = view
+	id := view.window.ID()
+	if d.player != nil {
+		d.player.registerPreviewWindow(id)
+	}
+	d.viewerWindows[id] = view
 	return true
 }
 

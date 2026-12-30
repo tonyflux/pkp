@@ -16,9 +16,16 @@ import (
 // Forward-skip stream parking turns fragmented MP4 moof-scanning (hundreds of
 // small forward Range steps that abort an open-ended HTTP body and re-request
 // a few hundred KiB ahead) into one sequential upstream fetch.
+const (
+	streamBlockSize = 32 << 10
+	parkTailSize    = 256 << 10
+	// A Reader may use the entire destination as scratch even on a short
+	// read. Keep one spare block beyond the last parkTailSize valid bytes.
+	tailCapacity = parkTailSize + streamBlockSize
+)
+
 var (
 	maxForwardSkip      int64 = 8 << 20 // 8 MiB
-	parkTailSize              = 256 << 10
 	parkIdleTimeout           = 1500 * time.Millisecond
 	parkDisconnectGrace       = 150 * time.Millisecond
 	parkHandoffTimeout        = 300 * time.Millisecond
@@ -59,7 +66,7 @@ type parkedStream struct {
 	cancel  context.CancelFunc
 	pos     int64
 	total   int64
-	tail    []byte
+	tail    streamTail
 	headers http.Header
 	timer   *time.Timer
 }
@@ -135,34 +142,32 @@ func parseTotalSize(resp *http.Response, reqStart int64) (int64, bool) {
 	}
 }
 
-func appendTail(tail, chunk []byte, limit int) []byte {
-	if limit <= 0 || len(chunk) == 0 {
-		return tail
+// Only the current owner of the upstream body reads or replays its tail.
+// Allocate blocks on demand: previews and metadata probes often stop at one.
+type streamTail struct {
+	blocks [tailCapacity / streamBlockSize]*[streamBlockSize]byte
+	end    int // next write, modulo tailCapacity
+	size   int // available for replay, never includes the spare block
+}
+
+func (t *streamTail) read(r io.Reader, limit int64) ([]byte, error) {
+	i, off := t.end/streamBlockSize, t.end%streamBlockSize
+	if t.blocks[i] == nil {
+		t.blocks[i] = new([streamBlockSize]byte)
 	}
-	if len(chunk) >= limit {
-		if cap(tail) >= limit {
-			out := tail[:limit]
-			copy(out, chunk[len(chunk)-limit:])
-			return out
-		}
-		out := make([]byte, limit)
-		copy(out, chunk[len(chunk)-limit:])
-		return out
-	}
-	if len(tail)+len(chunk) <= limit {
-		return append(tail, chunk...)
-	}
-	keep := limit - len(chunk)
-	if cap(tail) >= limit {
-		out := tail[:limit]
-		copy(out, tail[len(tail)-keep:])
-		copy(out[keep:], chunk)
-		return out
-	}
-	out := make([]byte, limit)
-	copy(out, tail[len(tail)-keep:])
-	copy(out[keep:], chunk)
-	return out
+	buf := t.blocks[i][off:]
+	n, err := r.Read(buf[:min(int64(len(buf)), limit)])
+	t.end = (t.end + n) % tailCapacity
+	t.size = min(t.size+n, parkTailSize)
+	return buf[:n], err
+}
+
+// replay returns the first contiguous piece of the last remaining bytes.
+// The caller finishes writing all pieces before reading upstream again.
+func (t *streamTail) replay(remaining int) []byte {
+	start := (t.end + tailCapacity - remaining) % tailCapacity
+	buf := t.blocks[start/streamBlockSize][start%streamBlockSize:]
+	return buf[:min(len(buf), remaining)]
 }
 
 func copyParkHeaders(src http.Header) http.Header {
@@ -176,44 +181,33 @@ func copyParkHeaders(src http.Header) http.Header {
 	return dst
 }
 
-func matchParked(p *parkedStream, reqStart int64) (matched *parkedStream, prefix []byte, skip int64) {
-	if p == nil {
-		return nil, nil, 0
-	}
-	if reqStart >= p.total {
-		p.close()
-		return nil, nil, 0
-	}
-	tailStart := p.pos - int64(len(p.tail))
-	if reqStart >= tailStart && reqStart <= p.pos {
-		off := int(reqStart - tailStart)
-		prefix = make([]byte, len(p.tail)-off)
-		copy(prefix, p.tail[off:])
-		return p, prefix, 0
-	}
-	if reqStart > p.pos && reqStart-p.pos <= maxForwardSkip {
-		return p, nil, reqStart - p.pos
+func matchParked(p *parkedStream, reqStart int64) *parkedStream {
+	if reqStart < p.total && reqStart >= p.pos-int64(p.tail.size) && reqStart-p.pos <= maxForwardSkip {
+		return p
 	}
 	p.close()
-	return nil, nil, 0
+	return nil
 }
 
-func (s *Server) claimParked(ctx context.Context, id string, reqStart int64) (p *parkedStream, prefix []byte, skip int64) {
+func (s *Server) claimParked(ctx context.Context, id string, reqStart int64) *parkedStream {
 	s.mu.Lock()
-	p = s.parked[id]
+	p := s.parked[id]
 	if p != nil {
 		delete(s.parked, id)
 		s.mu.Unlock()
-		if p.timer != nil {
-			p.timer.Stop()
-			p.timer = nil
+		if !p.timer.Stop() {
+			// An old eviction already in flight must not match a later
+			// parking. Change identity but keep the same data blocks.
+			resumed := *p
+			p = &resumed
 		}
+		p.timer = nil
 		return matchParked(p, reqStart)
 	}
 	act := s.active[id]
 	if act != nil {
 		curPos := act.pos.Load()
-		inWindow := reqStart < act.total && reqStart >= curPos-int64(parkTailSize) && reqStart <= curPos+maxForwardSkip
+		inWindow := reqStart < act.total && reqStart >= curPos-parkTailSize && reqStart-curPos <= maxForwardSkip
 		if inWindow {
 			delete(s.active, id)
 			act.preempted.Store(true)
@@ -224,7 +218,7 @@ func (s *Server) claimParked(ctx context.Context, id string, reqStart int64) (p 
 	s.mu.Unlock()
 
 	if act == nil {
-		return nil, nil, 0
+		return nil
 	}
 
 	t := time.NewTimer(parkHandoffTimeout)
@@ -232,15 +226,15 @@ func (s *Server) claimParked(ctx context.Context, id string, reqStart int64) (p 
 	select {
 	case p, ok := <-act.handoff:
 		if !ok || p == nil {
-			return nil, nil, 0
+			return nil
 		}
 		return matchParked(p, reqStart)
 	case <-t.C:
 		act.abandon()
-		return nil, nil, 0
+		return nil
 	case <-ctx.Done():
 		act.abandon()
-		return nil, nil, 0
+		return nil
 	}
 }
 
@@ -289,19 +283,10 @@ func drainParked(ctx context.Context, p *parkedStream, skip int64) error {
 	stop := context.AfterFunc(ctx, p.cancel)
 	defer stop()
 
-	var buf [32 << 10]byte
-	remaining := skip
-	for remaining > 0 {
-		chunk := buf[:]
-		if remaining < int64(len(chunk)) {
-			chunk = chunk[:remaining]
-		}
-		n, err := p.body.Read(chunk)
-		if n > 0 {
-			p.tail = appendTail(p.tail, chunk[:n], parkTailSize)
-			p.pos += int64(n)
-			remaining -= int64(n)
-		}
+	for skip > 0 {
+		chunk, err := p.tail.read(p.body, skip)
+		p.pos += int64(len(chunk))
+		skip -= int64(len(chunk))
 		if err != nil {
 			p.close()
 			return err
@@ -334,30 +319,24 @@ func (s *Server) streamAndPark(
 	w http.ResponseWriter,
 	r *http.Request,
 	id string,
-	body io.ReadCloser,
-	cancel context.CancelFunc,
-	prefix []byte,
-	pos, total int64,
-	tail []byte,
-	headers http.Header,
+	p *parkedStream,
+	reqStart int64,
 ) {
 	act := &activeStream{
-		total:   total,
+		total:   p.total,
 		handoff: make(chan *parkedStream, 1),
-		cancel:  cancel,
+		cancel:  p.cancel,
 	}
-	act.pos.Store(pos)
+	act.pos.Store(p.pos)
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		cancel()
-		_ = body.Close()
+		p.close()
 		return
 	}
 	if _, ok := s.sources[id]; !ok {
 		s.mu.Unlock()
-		cancel()
-		_ = body.Close()
+		p.close()
 		return
 	}
 	// Preserve an already-active stream when a concurrent out-of-range
@@ -383,7 +362,7 @@ func (s *Server) streamAndPark(
 				}
 				timerCanceled = true
 				timerMu.Unlock()
-				cancel()
+				act.cancel()
 			})
 		}
 		timerMu.Unlock()
@@ -413,7 +392,7 @@ func (s *Server) streamAndPark(
 		}
 	}()
 
-	release := func(p *parkedStream) {
+	release := func() {
 		alive := disarm()
 		s.mu.Lock()
 		stillMine := s.active[id] == act
@@ -451,59 +430,44 @@ func (s *Server) streamAndPark(
 
 	flusher, _ := w.(http.Flusher)
 
-	if len(prefix) > 0 {
+	for remaining := int(p.pos - reqStart); remaining > 0; {
 		if act.preempted.Load() {
-			release(&parkedStream{
-				body: body, cancel: cancel, pos: pos, total: total, tail: tail, headers: headers,
-			})
+			release()
 			return
 		}
+		prefix := p.tail.replay(remaining)
 		nw, werr := w.Write(prefix)
-		if nw > 0 {
-			s.bytesServed.Add(int64(nw))
-		}
-		if werr != nil {
-			release(&parkedStream{
-				body: body, cancel: cancel, pos: pos, total: total, tail: tail, headers: headers,
-			})
+		s.bytesServed.Add(int64(nw))
+		if werr != nil || nw != len(prefix) {
+			release()
 			return
 		}
-		if flusher != nil {
+		remaining -= nw
+		if remaining == 0 && flusher != nil {
 			flusher.Flush()
 		}
 	}
 
-	var buf [32 << 10]byte
 	for {
-		if (act.preempted.Load() || r.Context().Err() != nil) && pos < total {
-			release(&parkedStream{
-				body: body, cancel: cancel, pos: pos, total: total, tail: tail, headers: headers,
-			})
+		if (act.preempted.Load() || r.Context().Err() != nil) && p.pos < p.total {
+			release()
 			return
 		}
-		nr, rerr := body.Read(buf[:])
-		if nr > 0 {
-			tail = appendTail(tail, buf[:nr], parkTailSize)
-			pos += int64(nr)
-			act.pos.Store(pos)
-			if act.preempted.Load() && rerr == nil && pos < total {
-				release(&parkedStream{
-					body: body, cancel: cancel, pos: pos, total: total, tail: tail, headers: headers,
-				})
+		chunk, rerr := p.tail.read(p.body, streamBlockSize)
+		if len(chunk) > 0 {
+			p.pos += int64(len(chunk))
+			act.pos.Store(p.pos)
+			if act.preempted.Load() && rerr == nil && p.pos < p.total {
+				release()
 				return
 			}
-			nw, werr := w.Write(buf[:nr])
-			if nw > 0 {
-				s.bytesServed.Add(int64(nw))
-			}
-			if werr != nil {
-				if rerr == nil && pos < total {
-					release(&parkedStream{
-						body: body, cancel: cancel, pos: pos, total: total, tail: tail, headers: headers,
-					})
+			nw, werr := w.Write(chunk)
+			s.bytesServed.Add(int64(nw))
+			if werr != nil || nw != len(chunk) {
+				if rerr == nil && p.pos < p.total {
+					release()
 				} else {
-					cancel()
-					_ = body.Close()
+					p.close()
 				}
 				return
 			}
@@ -512,10 +476,9 @@ func (s *Server) streamAndPark(
 			}
 		}
 		if rerr != nil {
-			cancel()
-			_ = body.Close()
+			p.close()
 			if !errors.Is(rerr, io.EOF) && !errors.Is(rerr, context.Canceled) {
-				s.log.Debug("stream: body read ended early", "id", id, "pos", pos, "error", rerr)
+				s.log.Debug("stream: body read ended early", "id", id, "pos", p.pos, "error", rerr)
 			}
 			return
 		}

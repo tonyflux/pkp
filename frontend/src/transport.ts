@@ -38,7 +38,6 @@ export function usePlaylistRows() {
 export function useTransport() {
   const scrubEl = ref<HTMLElement>();
   const committed = ref<number | null>(null);
-  const nextDismissed = ref(false);
 
   const state = computed(() => player.state);
   const position = computed(() =>
@@ -67,15 +66,20 @@ export function useTransport() {
   }
 
   watch(
-    () => player.state,
+    [() => player.state, () => player.state.sequence],
     () => {
       committed.value = null;
     },
   );
 
+  return { scrubEl, scrub, state, position, percent, progress, cached };
+}
+
+export function useNextUp() {
+  const nextDismissed = ref(false);
   // "Up next" shows in the last ten seconds, when it is still actionable.
   const showNext = computed(() => {
-    const s = state.value;
+    const s = player.state;
     return (
       !nextDismissed.value &&
       !!nextUp.value &&
@@ -97,7 +101,7 @@ export function useTransport() {
     },
   );
 
-  return { scrubEl, scrub, state, position, percent, progress, cached, showNext, dismissNext };
+  return { showNext, dismissNext };
 }
 
 export interface PlayerKeyOptions {

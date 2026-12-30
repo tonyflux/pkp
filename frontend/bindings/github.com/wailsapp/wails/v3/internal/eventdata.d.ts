@@ -33,6 +33,7 @@ declare module "@wailsio/runtime" {
             "menubar:withdraw": number;
             "organize:progress": services$0.OrganizeProgress;
             "player:command": services$0.PlayerCommand;
+            "player:progress": services$0.PlayerProgress;
             "player:session": services$0.PlayerSession;
             "player:state": services$0.PlayerState;
             "player:window-closed": number;

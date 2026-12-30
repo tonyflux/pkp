@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -78,7 +79,7 @@ func TestPreviewBrowserReconnectOwnership(t *testing.T) {
 			if status := previewTestStatus(t, url); status != http.StatusOK {
 				t.Fatalf("another browser client revoked preview: status = %d", status)
 			}
-			if len(svc.previewOwners) != 0 || len(first.hooks) != 0 || len(other.hooks) != 0 {
+			if len(svc.player.previews) != 1 || len(first.hooks) != 0 || len(other.hooks) != 0 {
 				t.Fatal("browser preview relied on native closing hooks")
 			}
 
@@ -93,7 +94,7 @@ func TestPreviewBrowserReconnectOwnership(t *testing.T) {
 			if status := previewTestStatus(t, url); status != http.StatusNotFound {
 				t.Fatalf("reconnected browser left old URL live: status = %d", status)
 			}
-			if len(reconnected.hooks) != 0 {
+			if len(svc.player.previews) != 0 || len(reconnected.hooks) != 0 {
 				t.Fatal("reconnected browser registered a native closing hook")
 			}
 		})
@@ -103,6 +104,7 @@ func TestPreviewBrowserReconnectOwnership(t *testing.T) {
 func TestPreviewNativeOwnerCloseGuard(t *testing.T) {
 	svc, origin := previewTestService(t)
 	first := &previewTestWindow{id: 1}
+	svc.player.trackPreviewWindow(first)
 	ctx := previewTestContext(first)
 	owner := svc.previewOwner(ctx)
 	if repeated := svc.previewOwner(ctx); repeated != owner || len(first.hooks) != 1 {
@@ -118,11 +120,89 @@ func TestPreviewNativeOwnerCloseGuard(t *testing.T) {
 		t.Fatalf("another native window revoked preview: status = %d", status)
 	}
 	first.hooks[0](nil)
+	if len(svc.player.previews) != 0 {
+		t.Fatal("close retained the native owner")
+	}
 	if status := previewTestStatus(t, url); status != http.StatusNotFound {
 		t.Fatalf("native window closing left preview live: status = %d", status)
 	}
 	if _, err := svc.player.openPreview(svc.previewOwner(ctx), origin, nil, ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("closed native window published an in-flight preview: %v", err)
+	}
+}
+
+func TestPreviewWindowCloseCancelsPendingLookup(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	defer close(release)
+	d := newDriveService(t, func(w http.ResponseWriter, r *http.Request) {
+		if authAndTokenRoutes(w, r) {
+			return
+		}
+		started <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	})
+	t.Cleanup(func() { _ = d.ServiceShutdown() })
+	d.player = &PlayerService{}
+	for _, text := range []bool{false, true} {
+		window := application.NewWindow(application.WebviewWindowOptions{Name: "viewer-test"})
+		if !d.registerViewer(viewerWindow{window: window, account: d.current}) {
+			t.Fatal("viewer did not register")
+		}
+		ctx := previewTestContext(window)
+		result := make(chan error, 1)
+		go func() {
+			var err error
+			if text {
+				_, err = d.ReadText(ctx, "f1")
+			} else {
+				_, err = d.PreviewFile(ctx, "f1")
+			}
+			result <- err
+		}()
+		select {
+		case <-started:
+		case err := <-result:
+			t.Fatalf("lookup ended before close: %v", err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("lookup never started")
+		}
+		d.viewerClosing(window.ID())
+		select {
+		case err := <-result:
+			if !errors.Is(err, context.Canceled) || len(d.player.previews) != 0 {
+				t.Fatalf("text=%t: close left lookup or owner alive: %v", text, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("text=%t: lookup outlived viewer", text)
+		}
+	}
+}
+
+func TestPreviewShutdownWithoutClosingHook(t *testing.T) {
+	d, origin := previewTestService(t)
+	window := &previewTestWindow{id: 1}
+	d.player.trackPreviewWindow(window)
+	owner := d.previewOwner(previewTestContext(window))
+	lookup, cancel := d.previewContext(t.Context(), owner)
+	defer cancel()
+	if _, err := d.player.openPreview(owner, origin, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.player.ServiceShutdown(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-lookup.Done():
+	case <-time.After(time.Second):
+		t.Fatal("preview lookup outlived player shutdown")
+	}
+	d.player.registerPreviewWindow(2)
+	if len(d.player.previews) != 0 {
+		t.Fatal("shutdown retained or accepted a late native preview owner")
 	}
 }
 

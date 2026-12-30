@@ -138,6 +138,60 @@ func TestParkedTailServesSlightlyBehindParkedOffset(t *testing.T) {
 	}
 }
 
+// A short read may use the rest of its buffer as scratch. Those bytes
+// must not overwrite anything a player can still request after a seek.
+type shortMediaReader struct{ *bytes.Reader }
+
+func (r shortMediaReader) Read(p []byte) (int, error) {
+	clear(p)
+	return r.Reader.Read(p[:min(len(p), 17003)])
+}
+
+type disconnectWriter struct{ *httptest.ResponseRecorder }
+
+func (w disconnectWriter) Write(p []byte) (int, error) {
+	n, _ := w.ResponseRecorder.Write(p[:min(len(p), 73)])
+	return n, io.ErrClosedPipe
+}
+
+func TestResumeAcrossWrappedTailAndInterruptedReplay(t *testing.T) {
+	data := payload(4*parkTailSize + 437)
+	s := NewServer(nil)
+	defer s.Close()
+	s.sources["movie"] = publishedSource{ctx: s.ctx}
+	reader := shortMediaReader{bytes.NewReader(data)}
+	s.park("movie", &parkedStream{body: io.NopCloser(reader), total: int64(len(data)), cancel: func() {}, headers: http.Header{"ETag": {"clip"}}})
+	request := func(start int, w http.ResponseWriter) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/s/movie", nil)
+		r.RemoteAddr = "127.0.0.1:12345"
+		r.Header.Set("Range", fmt.Sprintf("bytes=%d-", start))
+		s.handleStream(w, r)
+	}
+	// Skip past two full wraps, then disconnect mid-block, and again
+	// while replaying the oldest available byte. Neither can lose data.
+	start := 3*parkTailSize + 11
+	first := httptest.NewRecorder()
+	request(start, disconnectWriter{first})
+	if !bytes.Equal(first.Body.Bytes(), data[start:start+73]) {
+		t.Fatalf("wrong forward seek at %d", start)
+	}
+	oldest := len(data) - reader.Len() - parkTailSize
+	second := httptest.NewRecorder()
+	request(oldest, disconnectWriter{second})
+	if !bytes.Equal(second.Body.Bytes(), data[oldest:oldest+73]) {
+		t.Fatalf("wrong oldest bytes at %d", oldest)
+	}
+	last := httptest.NewRecorder()
+	request(oldest, last)
+	if last.Code != http.StatusPartialContent || !bytes.Equal(last.Body.Bytes(), data[oldest:]) {
+		t.Fatalf("replayed %d bytes from %d: status %d", last.Body.Len(), oldest, last.Code)
+	}
+	if got := s.Stats().BytesServed; got != int64(146+len(data)-oldest) {
+		t.Fatalf("drained or unsent bytes counted: %d", got)
+	}
+}
+
 // Backward seeks and forward skips larger than maxForwardSkip must close the
 // parked stream and start a clean upstream request.
 func TestParkedBackwardOrLargeSkipStartsFreshUpstream(t *testing.T) {

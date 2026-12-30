@@ -150,6 +150,7 @@ export type {
     PlayHistoryPage,
     PlaybackResumePrompt,
     PlayerCommand,
+    PlayerProgress,
     PlayerSession,
     PlayerState,
     PlayerTrack,

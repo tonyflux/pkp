@@ -66,6 +66,7 @@ import type {
   OrganizeProgress,
   OrganizeRecord,
   PlayerCommand,
+  PlayerProgress,
   PlayerSession,
   PlayerTrack,
   PlayerState,
@@ -207,6 +208,7 @@ import { cancelMediaLibraryLoad, dropAccountMediaLibrary, loadMediaLibrary } fro
 
 // Mirrors the services.Event* names on the Go side.
 const PlayerStateEvent = "player:state";
+const PlayerProgressEvent = "player:progress";
 const IndexProgressEvent = "drive:index";
 const UploadStateEvent = "upload:state";
 const DownloadStateEvent = "download:state";
@@ -270,6 +272,7 @@ export interface Crumb {
 }
 
 const emptyPlayerState: PlayerState = {
+  sequence: 0,
   running: false,
   idle: true,
   source: "",
@@ -594,9 +597,11 @@ export const stage = reactive({ x: 0, y: 0, width: 0, height: 0, visible: false,
 
 export function setStage(rect: { x: number; y: number; width: number; height: number; visible: boolean }, radius: number) {
   Object.assign(stage, rect, { radius });
-  if (rect.visible) document.documentElement.dataset.stage = "on";
-  else delete document.documentElement.dataset.stage;
-  void PlayerService.SetStage(rect).catch(() => undefined);
+  const root = document.documentElement;
+  if (rect.visible) {
+    if (root.dataset.stage !== "on") root.dataset.stage = "on";
+  } else delete root.dataset.stage;
+  return PlayerService.SetStage(rect);
 }
 
 /**
@@ -11546,6 +11551,52 @@ export async function viewFile(item: Pick<TransferItem, "account" | "fileId">) {
 // eof=true, and the advance fired a second time — skipping a file.
 let eofHandled = false;
 
+// Events and State() replies can overtake one another during a window handoff.
+// A progress sample is complete for the clock, never for the track or its owner.
+function listenForPlayback() {
+  let pending: PlayerProgress | undefined;
+  let reading: Promise<void> | undefined;
+
+  function progress(sample: PlayerProgress) {
+    const state = player.state;
+    if (sample.sequence <= state.sequence) return;
+    if (sample.base > state.sequence) {
+      if (!pending || pending.sequence < sample.sequence) pending = sample;
+      void snapshot().catch(err => console.warn("player: state sync", err));
+      return;
+    }
+    // Do not invalidate all the views that read paused, quality or subtitles.
+    state.position = sample.position;
+    state.cacheSeconds = sample.cacheSeconds;
+    state.cacheSpeed = sample.cacheSpeed;
+    state.bufferPercent = sample.bufferPercent;
+    state.sequence = sample.sequence;
+  }
+
+  function accept(state: PlayerState) {
+    if (state.sequence < player.state.sequence) return;
+    player.state = state;
+    if (pending && pending.base <= state.sequence) {
+      const sample = pending;
+      pending = undefined;
+      progress(sample);
+    }
+    if (!inPlayerWindow) {
+      const ended = state.eof && !eofHandled;
+      eofHandled = state.eof;
+      if (ended) void advanceAfterEnd();
+    }
+  }
+
+  function snapshot() {
+    return reading ??= PlayerService.State().then(accept).finally(() => { reading = undefined; });
+  }
+
+  Events.On(PlayerStateEvent, ({ data }) => accept(data));
+  Events.On(PlayerProgressEvent, ({ data }) => progress(data));
+  return snapshot;
+}
+
 type ResumeAnswer = "resume" | "start" | "retry" | "cancel";
 type ResumePrompt = { id: number; name: string; position: number; error: boolean };
 export const resumePromptInPlayer = ref(false);
@@ -12334,14 +12385,7 @@ export async function bootstrap() {
   // subscription must not be.
   if (!listening) {
     listening = true;
-    Events.On(PlayerStateEvent, (event: { data: PlayerState }) => {
-      player.state = event.data;
-      if (player.state.eof && !eofHandled) {
-        eofHandled = true;
-        void advanceAfterEnd();
-      }
-      if (!player.state.eof) eofHandled = false;
-    });
+    listenForPlayback();
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && recentOnScreen.value && indexReady.value) void refreshRecentPage();
     });
@@ -12472,9 +12516,7 @@ export async function bootstrapPlayerWindow() {
   document.documentElement.dataset.skin = ui.skin;
   applyTransparency();
   player.presentation = "window";
-  Events.On(PlayerStateEvent, (event: { data: PlayerState }) => {
-    player.state = event.data;
-  });
+  const snapshot = listenForPlayback();
   let received: (() => void) | undefined;
   const sessionReady = new Promise<void>((resolve, reject) => {
     const timeout = window.setTimeout(() => reject(new Error(t("播放会话同步超时"))), 5000);
@@ -12494,8 +12536,7 @@ export async function bootstrapPlayerWindow() {
     received = undefined;
   });
   sendPlayerCommand({ name: "sync", index: 0 });
-  const [state] = await Promise.all([PlayerService.State(), sessionReady]);
-  player.state = state;
+  await Promise.all([snapshot(), sessionReady]);
   // A first video shortcut has no published track yet. Confirm the native
   // host before acknowledging it, not after the main window is put away.
   const audio = nowPlaying.value ? nowPlaying.value.category === "audio" : new URLSearchParams(location.search).has("audio");

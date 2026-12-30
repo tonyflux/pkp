@@ -63,6 +63,12 @@ type Source struct {
 	ContentType string
 }
 
+type publishedSource struct {
+	Source
+	ctx    context.Context
+	cancel context.CancelFunc // only previews revoke in-flight reads on Unpublish
+}
+
 // Handle identifies a published source and carries the local URL to hand to a
 // player.
 type Handle struct {
@@ -88,12 +94,11 @@ type Server struct {
 	log    *slog.Logger
 	client *http.Client
 
-	ln   net.Listener
 	srv  *http.Server
 	base string
 
 	mu       sync.RWMutex
-	sources  map[string]Source
+	sources  map[string]publishedSource
 	archived map[string]bool
 	parked   map[string]*parkedStream
 	active   map[string]*activeStream
@@ -130,7 +135,7 @@ func NewServer(log *slog.Logger) *Server {
 	return &Server{
 		log:      log,
 		client:   &http.Client{Transport: transport}, // no overall timeout: bodies are long-lived
-		sources:  make(map[string]Source),
+		sources:  make(map[string]publishedSource),
 		archived: make(map[string]bool),
 		parked:   make(map[string]*parkedStream),
 		active:   make(map[string]*activeStream),
@@ -141,7 +146,12 @@ func NewServer(log *slog.Logger) *Server {
 
 // Start binds a random loopback port and serves until Close.
 func (s *Server) Start() error {
-	if s.ln != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return net.ErrClosed
+	}
+	if s.srv != nil {
 		return errors.New("stream: already started")
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -155,9 +165,12 @@ func (s *Server) Start() error {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	s.ln = ln
 	s.base = "http://" + ln.Addr().String()
-	s.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	s.srv = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return s.ctx },
+	}
 
 	go func() {
 		if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -171,23 +184,12 @@ func (s *Server) Start() error {
 func (s *Server) Close() error {
 	s.mu.Lock()
 	s.closed = true
-	parked := make([]*parkedStream, 0, len(s.parked))
-	for _, p := range s.parked {
-		parked = append(parked, p)
-	}
-	active := make([]*activeStream, 0, len(s.active))
-	for _, act := range s.active {
-		active = append(active, act)
-	}
-	s.sources = make(map[string]Source)
-	s.archived = make(map[string]bool)
-	s.parked = make(map[string]*parkedStream)
-	s.active = make(map[string]*activeStream)
+	parked, active := s.parked, s.active
+	s.sources, s.archived, s.parked, s.active = nil, nil, nil, nil
 	s.mu.Unlock()
 
-	if s.cancel != nil {
-		s.cancel()
-	}
+	s.cancel()
+	defer s.client.CloseIdleConnections()
 	for _, act := range active {
 		act.abandon()
 	}
@@ -200,16 +202,34 @@ func (s *Server) Close() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	return s.srv.Shutdown(ctx)
+	if err := s.srv.Shutdown(ctx); err != nil {
+		_ = s.srv.Close() // also unblock a player that stopped reading mid-write
+		return err
+	}
+	return nil
 }
 
 // BaseURL is the proxy root, e.g. http://127.0.0.1:54321. Empty before Start.
-func (s *Server) BaseURL() string { return s.base }
+func (s *Server) BaseURL() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.base
+}
 
 // Publish registers a source and returns the loopback URL that serves it. The
 // random id doubles as a capability: other local processes cannot guess it.
 func (s *Server) Publish(src Source) (Handle, error) {
-	if s.base == "" {
+	return s.publish(src, false)
+}
+
+// PublishPreview also stops in-flight reads when the viewer releases its URL.
+func (s *Server) PublishPreview(src Source) (Handle, error) {
+	return s.publish(src, true)
+}
+
+func (s *Server) publish(src Source, preview bool) (Handle, error) {
+	base := s.BaseURL()
+	if base == "" {
 		return Handle{}, errors.New("stream: server not started")
 	}
 	parsed, err := url.Parse(src.URL)
@@ -227,15 +247,24 @@ func (s *Server) Publish(src Source) (Handle, error) {
 	id := hex.EncodeToString(raw[:])
 
 	s.mu.Lock()
-	s.sources[id] = src
+	if s.closed {
+		s.mu.Unlock()
+		return Handle{}, net.ErrClosed
+	}
+	published := publishedSource{Source: src, ctx: s.ctx}
+	if preview {
+		published.ctx, published.cancel = context.WithCancel(s.ctx)
+	}
+	s.sources[id] = published
 	s.mu.Unlock()
 
-	return Handle{ID: id, URL: s.base + "/s/" + id}, nil
+	return Handle{ID: id, URL: base + "/s/" + id}, nil
 }
 
-// Unpublish revokes a handle. In-flight responses are unaffected.
+// Unpublish revokes a handle. Previews also cancel pending and concurrent reads.
 func (s *Server) Unpublish(id string) {
 	s.mu.Lock()
+	cancel := s.sources[id].cancel
 	delete(s.sources, id)
 	delete(s.archived, id)
 	p := s.parked[id]
@@ -243,6 +272,9 @@ func (s *Server) Unpublish(id string) {
 	act := s.active[id]
 	delete(s.active, id)
 	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	act.abandon()
 	p.close()
 }
@@ -316,16 +348,35 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	s.requests.Add(1)
 
+	// A viewer may disappear while a bounded Range, HEAD or parallel probe
+	// is still fetching, or while the loopback socket is blocked on a write.
+	if src.cancel != nil {
+		ctx, cancel := context.WithCancel(r.Context())
+		done := make(chan struct{})
+		stop := context.AfterFunc(src.ctx, func() {
+			cancel()
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
+			close(done)
+		})
+		defer func() {
+			if !stop() {
+				<-done // no ResponseWriter access after the handler returns
+			}
+			cancel()
+		}()
+		r = r.WithContext(ctx)
+	}
+
 	parkable := r.Method == http.MethodGet &&
 		r.Header.Get("If-Range") == "" &&
 		r.Header.Get("If-None-Match") == "" &&
 		r.Header.Get("If-Modified-Since") == ""
 	reqStart, openRange := parseOpenRange(r.Header.Get("Range"))
 	if parkable && openRange {
-		if p, prefix, skip := s.claimParked(r.Context(), id, reqStart); p != nil {
-			if err := drainParked(r.Context(), p, skip); err == nil {
+		if p := s.claimParked(r.Context(), id, reqStart); p != nil {
+			if err := drainParked(r.Context(), p, reqStart-p.pos); err == nil {
 				writeSynthesizedHeaders(w, r, p.headers, src.ContentType, reqStart, p.total)
-				s.streamAndPark(w, r, id, p.body, p.cancel, prefix, p.pos, p.total, p.tail, p.headers)
+				s.streamAndPark(w, r, id, p, reqStart)
 				return
 			}
 			if r.Context().Err() != nil {
@@ -338,7 +389,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	var upCancel context.CancelFunc
 	var stopFetchCancel func() bool
 	if parkable && openRange {
-		upCtx, upCancel = context.WithCancel(s.ctx)
+		upCtx, upCancel = context.WithCancel(src.ctx)
 		stopFetchCancel = context.AfterFunc(r.Context(), upCancel)
 	}
 
@@ -370,6 +421,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			stopFetchCancel()
 			upCancel()
 		}
+		if r.Context().Err() != nil || src.ctx.Err() != nil {
+			return
+		}
 		s.recordError(err)
 		s.log.Warn("stream: upstream request failed", "id", id, "range", r.Header.Get("Range"), "error", err)
 		http.Error(w, "upstream request failed", http.StatusBadGateway)
@@ -378,20 +432,23 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	s.recordResponse(resp)
 
-	var peeked []byte
-	body := io.Reader(resp.Body)
+	var first *[streamBlockSize]byte
+	var peeked int
 	if r.Method == http.MethodGet && resp.StatusCode < 300 && resp.ContentLength != 0 && archiveClass(resp.Header) {
 		// An archived object the CDN has not thawed answers 206 with the
 		// full length and then closes without a byte; passed on, the player
 		// only sees a broken file. Peek before committing the headers.
-		buf := make([]byte, 32<<10)
-		n, err := io.ReadAtLeast(resp.Body, buf, 1)
+		first = new([streamBlockSize]byte)
+		n, err := io.ReadAtLeast(resp.Body, first[:], 1)
 		if n == 0 {
 			if stopFetchCancel != nil {
 				stopFetchCancel()
 				upCancel()
 			}
 			_ = resp.Body.Close()
+			if r.Context().Err() != nil || src.ctx.Err() != nil {
+				return
+			}
 			s.mu.Lock()
 			if _, live := s.sources[id]; live {
 				s.archived[id] = true
@@ -404,8 +461,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "upstream object is archived", http.StatusLocked)
 			return
 		}
-		peeked = buf[:n]
-		body = io.MultiReader(bytes.NewReader(peeked), resp.Body)
+		peeked = n
 	}
 
 	if stopFetchCancel != nil {
@@ -418,12 +474,13 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		if total, canPark := parseTotalSize(resp, reqStart); canPark {
 			writeUpstreamHeaders(w, resp, src.ContentType)
 
-			parkHeaders := copyParkHeaders(resp.Header)
-			var tail []byte
-			if len(peeked) > 0 {
-				tail = appendTail(nil, peeked, parkTailSize)
+			p := &parkedStream{body: resp.Body, cancel: upCancel, pos: reqStart, total: total, headers: copyParkHeaders(resp.Header)}
+			if first != nil {
+				p.tail.blocks[0] = first
+				p.tail.end, p.tail.size = peeked, peeked
+				p.pos += int64(peeked)
 			}
-			s.streamAndPark(w, r, id, resp.Body, upCancel, peeked, reqStart+int64(len(peeked)), total, tail, parkHeaders)
+			s.streamAndPark(w, r, id, p, reqStart)
 			return
 		}
 		stopStreamCancel := context.AfterFunc(r.Context(), upCancel)
@@ -439,6 +496,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	body := io.Reader(resp.Body)
+	if first != nil {
+		body = io.MultiReader(bytes.NewReader(first[:peeked]), resp.Body)
+	}
 	n, err := io.Copy(w, body)
 	s.bytesServed.Add(n)
 	if err != nil && !errors.Is(err, context.Canceled) {

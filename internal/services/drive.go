@@ -288,7 +288,6 @@ type DriveService struct {
 	viewerMu       sync.Mutex
 	viewerWindows  map[uint]viewerWindow
 	viewerDispatch func(func())
-	previewOwners  map[uint]bool
 	shareImports   shareImportState
 
 	// mu guards accounts and current. A session's own fields are under its
@@ -1273,7 +1272,9 @@ func (d *DriveService) PreviewFile(ctx context.Context, fileID string) (string, 
 	if err != nil {
 		return "", err
 	}
-	file, err := d.getFile(context.Background(), s, fileID, drive.GetFileParams{Usage: drive.UsageFetch})
+	ctx, cancel := d.previewContext(ctx, owner)
+	defer cancel()
+	file, err := d.getFile(ctx, s, fileID, drive.GetFileParams{Usage: drive.UsageFetch})
 	if err != nil {
 		return "", err
 	}
@@ -1286,7 +1287,15 @@ func (d *DriveService) PreviewFile(ctx context.Context, fileID string) (string, 
 	if previewOf(*file) == "pdf" {
 		contentType = "application/pdf"
 	}
-	return d.player.openPreview(owner, link, d.mediaHeaders(), contentType)
+	local, err := d.player.openPreview(owner, link, d.mediaHeaders(), contentType)
+	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		d.player.closePreview(owner, local)
+		return "", err
+	}
+	return local, nil
 }
 
 // ClosePreview cannot revoke resources belonging to another window.
@@ -1340,7 +1349,9 @@ func (d *DriveService) ReadTextAccount(ctx context.Context, account, fileID stri
 }
 
 func (d *DriveService) readText(ctx context.Context, s *accountSession, fileID string) (TextPreview, error) {
-	file, err := d.getFile(context.Background(), s, fileID, drive.GetFileParams{Usage: drive.UsageFetch})
+	ctx, release := d.previewContext(ctx, d.previewOwner(ctx))
+	defer release()
+	file, err := d.getFile(ctx, s, fileID, drive.GetFileParams{Usage: drive.UsageFetch})
 	if err != nil {
 		return TextPreview{}, err
 	}

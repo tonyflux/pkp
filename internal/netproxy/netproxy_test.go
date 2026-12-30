@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
+	"weak"
 
 	"github.com/tonyflux/pkp/internal/netproxy"
 	"github.com/tonyflux/pkp/internal/netproxy/proxytest"
@@ -22,6 +24,31 @@ func reset(t *testing.T) {
 			t.Fatalf("reset: %v", err)
 		}
 	})
+}
+
+func TestSwitchStillFlushesLiveClientsWithoutPinningRetiredOnes(t *testing.T) {
+	reset(t)
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, r.RemoteAddr)
+	}))
+	defer remote.Close()
+	client := &http.Client{Transport: netproxy.NewTransport()}
+	defer client.CloseIdleConnections()
+	first := get(t, client, remote.URL)
+	retired := weak.Make(netproxy.NewTransport())
+	runtime.GC()
+	if retired.Value() != nil {
+		t.Fatal("proxy settings retained an unused client transport")
+	}
+	if get(t, client, remote.URL) != first {
+		t.Fatal("live client lost its idle connection before a settings change")
+	}
+	if err := netproxy.Set(netproxy.Config{Mode: netproxy.ModeDirect}); err != nil {
+		t.Fatal(err)
+	}
+	if get(t, client, remote.URL) == first {
+		t.Fatal("settings change missed a live transport")
+	}
 }
 
 func TestManualProxyCarriesRequestsAndSwitchesLive(t *testing.T) {

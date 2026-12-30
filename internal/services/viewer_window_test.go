@@ -127,7 +127,7 @@ func TestViewerCloseInsideNativeCreation(t *testing.T) {
 			if scenario == "shutdown" {
 				wantClosed = 0 // Wails owns the shutdown sweep.
 			}
-			if !errors.Is(err, context.Canceled) || shown != 0 || closed != wantClosed || len(d.viewerWindows) != 0 || !d.player.previewClosed[previewOwnerKey{windowID: w.ID()}] {
+			if !errors.Is(err, context.Canceled) || shown != 0 || closed != wantClosed || len(d.viewerWindows) != 0 || len(d.player.previews) != 0 {
 				t.Fatalf("cancelled creation: %v, shown=%d closed=%d, viewers=%d", err, shown, closed, len(d.viewerWindows))
 			}
 		})
@@ -161,8 +161,8 @@ func TestExpireRevokesOnlyTheOldViewerBeforeUIRuns(t *testing.T) {
 	}
 	var queued []func()
 	svc.viewerDispatch = func(fn func()) {
-		if svc.idxMu.TryLock() {
-			svc.idxMu.Unlock()
+		if s.idxMu.TryLock() {
+			s.idxMu.Unlock()
 		} else {
 			t.Error("expiry still holds the index lock at UI dispatch")
 		}
@@ -178,8 +178,8 @@ func TestExpireRevokesOnlyTheOldViewerBeforeUIRuns(t *testing.T) {
 	}
 	var notices []notice
 	sink := func(n notice) {
-		if svc.idxMu.TryLock() {
-			svc.idxMu.Unlock()
+		if s.idxMu.TryLock() {
+			s.idxMu.Unlock()
 		} else {
 			t.Error("session notification holds the index lock")
 		}
@@ -190,7 +190,7 @@ func TestExpireRevokesOnlyTheOldViewerBeforeUIRuns(t *testing.T) {
 	if len(notices) != 1 || notices[0].Account != s.key || notices[0].Name != "First" || len(queued) != 1 {
 		t.Fatalf("expiry notices = %+v, queued closes = %d", notices, len(queued))
 	}
-	if _, err := svc.viewerAccount(previewTestContext(old.window)); !errors.Is(err, context.Canceled) || !svc.player.previewClosed[previewOwnerKey{windowID: old.window.ID()}] {
+	if _, err := svc.viewerAccount(previewTestContext(old.window)); !errors.Is(err, context.Canceled) || svc.player.previews[previewOwnerKey{windowID: old.window.ID()}] != nil {
 		t.Fatalf("expired viewer retained access while close was queued: %v", err)
 	}
 	// The old window must close even after signing back in, but neither an
@@ -206,7 +206,7 @@ func TestExpireRevokesOnlyTheOldViewerBeforeUIRuns(t *testing.T) {
 	svc.replaceIndex(s, client)
 	queued[0]()
 	for _, view := range []viewerWindow{fresh, live} {
-		if got, err := svc.viewerAccount(previewTestContext(view.window)); err != nil || got != view.account || svc.player.previewClosed[previewOwnerKey{windowID: view.window.ID()}] {
+		if got, err := svc.viewerAccount(previewTestContext(view.window)); err != nil || got != view.account || svc.player.previews[previewOwnerKey{windowID: view.window.ID()}] == nil {
 			t.Fatalf("live viewer %d lost its account or preview: %v", view.window.ID(), err)
 		}
 	}
@@ -218,7 +218,7 @@ func TestExpireRevokesOnlyTheOldViewerBeforeUIRuns(t *testing.T) {
 	if _, err := svc.RemoveAccount(s.key); err != nil {
 		t.Fatal(err)
 	}
-	if len(queued) != 2 || !svc.player.previewClosed[previewOwnerKey{windowID: fresh.window.ID()}] || len(svc.viewerWindows) != 1 {
+	if len(queued) != 2 || svc.player.previews[previewOwnerKey{windowID: fresh.window.ID()}] != nil || len(svc.viewerWindows) != 1 {
 		t.Fatal("removal left the reauthenticated viewer open or closed the other account's viewer")
 	}
 }

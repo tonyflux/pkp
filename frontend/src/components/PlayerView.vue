@@ -13,19 +13,19 @@ import AISubtitleStatus from "./AISubtitleStatus.vue";
 import SelectMenu, { type SelectOption } from "./SelectMenu.vue";
 import SubtitleSettings from "./SubtitleSettings.vue";
 import PlaylistQueue from "./PlaylistQueue.vue";
+import PlaybackTimeline from "./PlaybackTimeline.vue";
 import RangeSlider from "./RangeSlider.vue";
 import SeekSettings from "./SeekSettings.vue";
-import { bytes, clock } from "../format";
+import { accountLabel, bytes } from "../format";
 import { onMac, onWindows, revealFileLabel, useOutsideClick } from "../dom";
 import { canChoose } from "../quality";
 import { useStage } from "../stage";
 import { trackDetail, trackLabel } from "../tracks";
-import { modes, usePlayerKeys, useTransport } from "../transport";
+import { modes, useNextUp, usePlayerKeys } from "../transport";
 import { seekInterval } from "../seek";
 import { PlayerService } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import type { Chapter, Track } from "../../bindings/github.com/tonyflux/pkp/internal/services";
 import {
-  accountLabel,
   accounts,
   playingElsewhere,
   playingOwner,
@@ -71,8 +71,6 @@ const listButton = ref<HTMLButtonElement>();
 
 const tracks = ref<Track[]>([]);
 const chapters = ref<Chapter[]>([]);
-const hoverTime = ref<number | null>(null);
-const hoverX = ref(0);
 const stage = ref<HTMLElement>();
 const pointerIdle = ref(false);
 // The pointer rests on the dock or on the separate window's playlist.
@@ -98,12 +96,9 @@ const seekSettingsOpen = ref(false);
 // it has left the drawer.
 const modeOpen = ref(false);
 
-const { scrubEl, scrub, state, position, percent, progress, cached, showNext, dismissNext } = useTransport();
-const scrubbing = scrub.scrubbing;
-
-// Both labels reserve the width of the longest value they will show, so the
-// position ticking past an hour does not reflow the bar between them.
-const timeWidth = computed(() => ({ minWidth: `${clock(state.value.duration).length}ch` }));
+const state = computed(() => player.state);
+const scrubbing = ref(false);
+const { showNext, dismissNext } = useNextUp();
 
 // mpv's media-title for a proxied stream is the loopback handle id, which is
 // noise. The folder path is what the user actually recognises.
@@ -188,14 +183,6 @@ const audioOptions = computed<SelectOption<string>[]>(() =>
 
 const modeIcon = computed(() => modes.find((m) => m.value === player.mode)?.icon ?? "list");
 
-// The chapter the hover sits in, so the tooltip can name it.
-const hoverChapter = computed(() => {
-  if (hoverTime.value === null) return null;
-  let found: Chapter | null = null;
-  for (const c of chapters.value) if (c.time <= hoverTime.value) found = c;
-  return found;
-});
-
 const extension = computed(() => {
   const name = nowPlaying.value?.name ?? "";
   const dot = name.lastIndexOf(".");
@@ -268,14 +255,6 @@ async function refreshTracks() {
   if (request !== tracksRequest) return;
   tracks.value = trackList ?? [];
   chapters.value = c ?? [];
-}
-
-function onScrubHover(event: PointerEvent) {
-  const time = scrub.valueAt(event);
-  if (time === null) return;
-  hoverX.value = (time / state.value.duration) * 100;
-  hoverTime.value = time;
-  scrub.onPointerMove(event);
 }
 
 function setTrack(kind: "audio" | "subtitle", id: string) {
@@ -566,16 +545,15 @@ watch(
 // quality switch, whose rendition may carry other tracks (the transcodes
 // have no subtitles).
 watch(
-  () => player.index,
-  () => setTimeout(refreshTracks, 600),
+  [() => player.index, () => state.value.quality.current],
+  (_, __, onCleanup) => {
+    const timer = window.setTimeout(refreshTracks, 600);
+    onCleanup(() => window.clearTimeout(timer));
+  },
 );
 watch(
   () => state.value.duration,
   (d) => d > 0 && refreshTracks(),
-);
-watch(
-  () => state.value.quality.current,
-  () => setTimeout(refreshTracks, 600),
 );
 
 // Re-read native tracks when AI connects, stops or fails before a state event arrives.
@@ -741,45 +719,7 @@ onBeforeUnmount(() => {
           @pointerenter="controlsHovered = true"
           @pointerleave="controlsHovered = false"
         >
-          <div class="timeline">
-            <span class="time mono" :style="timeWidth">{{ clock(position) }}</span>
-            <div
-              ref="scrubEl"
-              class="scrub"
-              role="slider"
-              tabindex="0"
-              :aria-label="t('播放进度')"
-              :aria-valuemin="0"
-              :aria-valuemax="Math.round(state.duration)"
-              :aria-valuenow="Math.round(position)"
-              :aria-valuetext="clock(position)"
-              :aria-disabled="state.duration <= 0"
-              @pointerdown="scrub.onPointerDown"
-              @pointermove="onScrubHover"
-              @pointerup="scrub.onPointerUp"
-              @pointercancel="scrub.onPointerUp"
-              @pointerleave="hoverTime = null"
-              @keydown="scrub.onKeyDown"
-            >
-              <div class="track">
-                <i class="cache" :style="{ width: cached + '%' }" />
-                <i class="played" :style="{ width: progress + '%' }" />
-              </div>
-              <i
-                v-for="(c, i) in chapters"
-                :key="i"
-                class="tick"
-                :class="{ passed: c.time <= position }"
-                :style="{ left: percent(c.time) + '%' }"
-              />
-              <i class="knob" :style="{ left: progress + '%' }" />
-              <div v-if="hoverTime !== null" class="hover" :style="{ left: hoverX + '%' }">
-                <span v-if="hoverChapter?.title" class="hover-chapter">{{ hoverChapter.title }}</span>
-                <span class="mono">{{ clock(hoverTime) }}</span>
-              </div>
-            </div>
-            <span class="time mono" :style="timeWidth">{{ clock(state.duration) }}</span>
-          </div>
+          <PlaybackTimeline kind="video" :chapters="chapters" :hidden="controlsHidden" @scrubbing="scrubbing = $event" />
 
           <div ref="controlRow" class="controls" :class="{ crowded }">
             <button class="icon ghost previous" :title="t('上一个视频')" :aria-label="t('上一个视频')" :disabled="player.index <= 0" @click="playAt(player.index - 1)">
@@ -1461,8 +1401,7 @@ onBeforeUnmount(() => {
 .stage-state,
 .stage-wait,
 .stage-error,
-.next,
-.hover {
+.next {
   background: rgba(28, 28, 30, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
@@ -1731,121 +1670,6 @@ onBeforeUnmount(() => {
   opacity: 0;
   transform: translateY(12px);
   pointer-events: none;
-}
-
-.timeline {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  height: 28px;
-}
-
-.time {
-  font-size: 12px;
-  white-space: nowrap;
-  color: #ededed;
-  min-width: 50px;
-}
-
-.time:last-child {
-  text-align: right;
-}
-
-.scrub {
-  position: relative;
-  flex: 1;
-  min-width: 90px;
-  height: 28px;
-  display: flex;
-  align-items: center;
-  cursor: pointer;
-  touch-action: none;
-  outline: none;
-}
-
-.scrub:focus-visible .knob {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--progress-from) 60%, transparent);
-}
-
-.track {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 4px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.22);
-  overflow: hidden;
-}
-
-.track i {
-  position: absolute;
-  left: 0;
-  top: 0;
-  height: 100%;
-  border-radius: inherit;
-}
-
-/* Buffered and played are different facts and get different weights. */
-.track .cache {
-  background: rgba(255, 255, 255, 0.28);
-}
-
-.track .played {
-  background: var(--progress);
-  transition: width 0.12s linear;
-}
-
-.tick {
-  position: absolute;
-  top: 50%;
-  width: 6px;
-  height: 6px;
-  margin: -3px 0 0 -3px;
-  border-radius: 50%;
-  background: #ededed;
-  opacity: 0.85;
-  pointer-events: none;
-}
-
-.tick.passed {
-  background: #ffffff;
-}
-
-.knob {
-  position: absolute;
-  top: 50%;
-  width: 12px;
-  height: 12px;
-  margin: -6px 0 0 -6px;
-  border-radius: 50%;
-  background: #ffffff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
-  transition:
-    width 0.12s linear,
-    transform var(--dur) var(--ease);
-  pointer-events: none;
-}
-
-.scrub:hover .knob {
-  transform: scale(1.2);
-}
-
-.hover {
-  position: absolute;
-  bottom: 26px;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
-  border-radius: 10px;
-  font-size: 12px;
-  white-space: nowrap;
-  pointer-events: none;
-}
-
-.hover-chapter {
-  color: #c4c4c4;
 }
 
 .controls {

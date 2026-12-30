@@ -20,7 +20,8 @@ import { Window } from "@wailsio/runtime";
 import Thumb from "./Thumb.vue";
 import { bytes, clock } from "../format";
 import { onMac, onWindows } from "../dom";
-import { modes, usePlayerKeys, usePlaylistRows, useTransport } from "../transport";
+import { modes, usePlayerKeys, usePlaylistRows } from "../transport";
+import PlaybackTimeline from "./PlaybackTimeline.vue";
 import {
   accounts,
   audioDetails,
@@ -48,7 +49,7 @@ import type { AudioDetails, PlayerTrack } from "../../bindings/github.com/tonyfl
 import { t, N_, i18n } from "../i18n";
 
 defineProps<{ windowed?: boolean }>();
-const { scrubEl, scrub, state, position, progress } = useTransport();
+const state = computed(() => player.state);
 const speedOpen = ref(false);
 const seekSettingsOpen = ref(false);
 
@@ -266,31 +267,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         </div>
 
         <section class="dock" :aria-label="t('播放控制')">
-          <div class="seek-row">
-            <span class="time num">{{ clock(position) }}</span>
-            <div
-              ref="scrubEl"
-              class="scrub"
-              :class="{ scrubbing: scrub.scrubbing.value }"
-              role="slider"
-              tabindex="0"
-              :aria-label="t('播放进度')"
-              :aria-valuemin="0"
-              :aria-valuemax="Math.round(state.duration)"
-              :aria-valuenow="Math.round(position)"
-              :aria-valuetext="clock(position)"
-              :aria-disabled="!hasDuration"
-              @pointerdown="scrub.onPointerDown"
-              @pointermove="scrub.onPointerMove"
-              @pointerup="scrub.onPointerUp"
-              @pointercancel="scrub.onPointerUp"
-              @keydown="scrub.onKeyDown"
-            >
-              <div class="track"><i :style="{ width: progress + '%' }" /></div>
-              <i v-if="hasDuration" class="knob" :style="{ left: progress + '%' }" />
-            </div>
-            <span class="time num end">{{ hasDuration ? clock(state.duration) : "--:--" }}</span>
-          </div>
+          <PlaybackTimeline kind="audio" />
 
           <div class="control-row">
             <div class="transport">
@@ -774,85 +751,6 @@ h1 {
   border-radius: 12px;
   border: 1px solid var(--line);
   background: #202022;
-}
-
-.seek-row {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.time {
-  min-width: 38px;
-  font-size: 12px;
-  color: #c8c8c8;
-}
-
-.time.end {
-  text-align: right;
-}
-
-.scrub {
-  position: relative;
-  flex: 1;
-  min-width: 80px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  cursor: pointer;
-  touch-action: none;
-  outline: none;
-}
-
-.scrub[aria-disabled="true"] {
-  cursor: default;
-}
-
-.scrub .track {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 4px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.24);
-  overflow: hidden;
-}
-
-.scrub .track i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--tone);
-  transition: width 0.2s linear;
-}
-
-.scrub .knob {
-  position: absolute;
-  top: 50%;
-  width: 13px;
-  height: 13px;
-  margin: -6.5px 0 0 -6.5px;
-  border-radius: 50%;
-  border: 3px solid #f0f0f0;
-  background: var(--tone);
-  transition:
-    left 0.2s linear,
-    transform var(--dur) var(--ease);
-  pointer-events: none;
-}
-
-.scrubbing .track i,
-.scrubbing .knob {
-  transition: none;
-}
-
-.scrub:hover .knob,
-.scrubbing .knob {
-  transform: scale(1.2);
-}
-
-.scrub:focus-visible .knob {
-  box-shadow: 0 0 0 3px var(--tone);
 }
 
 .control-row {

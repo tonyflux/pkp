@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, nextTick, type App } from "vue";
 import type { Account, DriveStatus, Entry, RecentPlay } from "../bindings/github.com/tonyflux/pkp/internal/services";
 
-const backend = vi.hoisted(() => ({ position: vi.fn(), local: vi.fn(), play: vi.fn(), resume: vi.fn(), speed: vi.fn(), stop: vi.fn(), toggle: vi.fn(), track: vi.fn(), queue: vi.fn(), open: vi.fn(), close: vi.fn(), listeners: new Map<string, (event: { data: unknown }) => void>() }));
+const backend = vi.hoisted(() => ({ state: vi.fn(), position: vi.fn(), local: vi.fn(), play: vi.fn(), resume: vi.fn(), speed: vi.fn(), stop: vi.fn(), toggle: vi.fn(), track: vi.fn(), queue: vi.fn(), open: vi.fn(), close: vi.fn(), listeners: new Map<string, (event: { data: unknown }) => void>() }));
 vi.mock("@wailsio/runtime", () => ({
   Events: { On: (name: string, handler: (event: { data: unknown }) => void) => { backend.listeners.set(name, handler); return () => {}; }, Emit: vi.fn(async () => false) },
   Window: { Get: () => ({}) }, Browser: {}, Clipboard: {}, Dialogs: {},
@@ -16,7 +16,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", () => {
       PlayFileAtSpeed: backend.play, ResumeFileAtSpeed: backend.resume,
       PlayShortcut: backend.track, ShortcutPlaylist: backend.queue,
     }, { get: (target, name) => Reflect.get(target, name) ?? vi.fn().mockResolvedValue(null) }),
-    PlayerService: new Proxy({ SetSpeed: backend.speed, StopPlayback: backend.stop, TogglePause: backend.toggle, OpenWindow: backend.open, CloseWindow: backend.close }, { get: (target, key) => Reflect.get(target, key) ?? vi.fn().mockResolvedValue(undefined) }),
+    PlayerService: new Proxy({ State: backend.state, SetSpeed: backend.speed, StopPlayback: backend.stop, TogglePause: backend.toggle, OpenWindow: backend.open, CloseWindow: backend.close }, { get: (target, key) => Reflect.get(target, key) ?? vi.fn().mockResolvedValue(undefined) }),
     AppLockService: service, AppearanceService: service, EdgeDockService: service, ExternalOpenService: service, MenuBarService: service, NotifyService: service, TelemetryService: service,
   };
 });
@@ -58,7 +58,7 @@ beforeEach(() => {
   drive.status = { accountId: "a", configured: true } as DriveStatus;
   player.presentation = "off"; player.owner = ""; player.playlist = []; player.index = -1;
   player.stopOnClose = false;
-  player.state = { ...player.state, speed: 1, position: 0, duration: 120 };
+  player.state = { ...player.state, sequence: 0, speed: 1, position: 0, duration: 120 };
   ui.route = "files"; ui.fullscreen = false;
   player.mode = "sequential";
   setResumePolicy("ask"); setRememberSpeed(false, 1);
@@ -69,6 +69,30 @@ afterEach(() => {
   app?.unmount(); app = undefined; host?.remove(); host = undefined;
   setResumePolicy("ask"); setRememberSpeed(false, 1);
   accounts.keepPlaying = false;
+});
+
+it("does not mix a new track's clock with the previous track, even when a snapshot arrives late", async () => {
+  await bootEvents();
+  const state = backend.listeners.get("player:state")!;
+  const progress = backend.listeners.get("player:progress")!;
+  const read = gate<typeof player.state>();
+  backend.state.mockReturnValueOnce(read.promise);
+  state({ data: { ...player.state, source: "first", sequence: 3, eof: false } });
+  const sample = { base: 5, sequence: 6, position: 15, cacheSeconds: 7, cacheSpeed: 35, bufferPercent: 50 };
+  progress({ data: sample });
+  progress({ data: { ...sample, sequence: 7, position: 20 } });
+  expect(player.state.position).toBe(0);
+  expect(backend.state).toHaveBeenCalledOnce();
+  state({ data: { ...player.state, source: "second", sequence: 5, paused: true } });
+  expect(player.state).toMatchObject({ source: "second", paused: true, position: 20, cacheSeconds: 7 });
+  read.resolve({ ...player.state, sequence: 6, position: 15 });
+  await read.promise;
+  progress({ data: sample });
+  expect(player.state.position).toBe(20);
+  const quality = player.state.quality;
+  progress({ data: { ...sample, sequence: 8, position: 0, cacheSpeed: 0 } });
+  expect(player.state).toMatchObject({ position: 0, cacheSpeed: 0, paused: true });
+  expect(player.state.quality).toBe(quality);
 });
 
 describe("manual playback resume policy", () => {

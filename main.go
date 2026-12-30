@@ -43,6 +43,7 @@ func init() {
 	// Registering events gives the binding generator typed JS/TS APIs for
 	// the state streams instead of opaque payloads.
 	application.RegisterEvent[services.PlayerState](services.EventPlayerState)
+	application.RegisterEvent[services.PlayerProgress](services.EventPlayerProgress)
 	application.RegisterEvent[services.IndexProgress](services.EventIndexProgress)
 	application.RegisterEvent[services.UploadTask](services.EventUploadState)
 	application.RegisterEvent[services.DownloadTask](services.EventDownloadState)

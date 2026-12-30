@@ -189,6 +189,7 @@ func (p *PlayerService) OpenWindow(audio bool) (uint, error) {
 			finishWindow(popout, false)
 		}
 	})
+	p.trackPreviewWindow(popout)
 	// Fullscreen ignores the proportions; coming out, the frame is the one
 	// from before, which may be another video's shape. Fullscreen also kept
 	// the traffic lights on.
@@ -308,9 +309,13 @@ func (p *PlayerService) notePicture(w, h int) {
 		return
 	}
 	p.popoutMu.Lock()
+	changed := p.picture != [2]int{w, h}
 	p.picture = [2]int{w, h}
+	fit := changed && p.popout != nil && !p.popoutAudio
 	p.popoutMu.Unlock()
-	p.shapePopout(false)
+	if fit {
+		p.shapePopout(false)
+	}
 }
 
 // shapePopout applies the latest picture dimensions on the UI thread, after

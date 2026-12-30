@@ -3,7 +3,8 @@ package services
 import (
 	"context"
 	"encoding/base64"
-	"sync"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/tonyflux/pkp/internal/audiotags"
@@ -30,11 +31,29 @@ type AudioDetails struct {
 // from the end of the file.
 const audioRead = 20 * time.Second
 
-// audioMemo keeps the last file's details: the page asks again whenever it
-// comes back up.
+// One read per playback, protected by p.mu. A new open (even of the same
+// file ID in another account) drops it; a quality switch does not.
 type audioMemo struct {
-	mu      sync.Mutex
+	done    chan struct{}
+	cancel  context.CancelFunc
 	details AudioDetails
+	err     error
+}
+
+func (m *audioMemo) finish(details AudioDetails, err error) {
+	m.details, m.err = details, err
+	if m.done != nil {
+		m.cancel()
+		close(m.done)
+		m.done, m.cancel = nil, nil
+	}
+}
+
+func (p *PlayerService) dropAudioLocked() {
+	if p.audio != nil {
+		p.audio.finish(AudioDetails{}, errNotPlaying)
+		p.audio = nil
+	}
 }
 
 var errNotPlaying = i18n.New("这个文件已经不在播放")
@@ -42,32 +61,60 @@ var errNotPlaying = i18n.New("这个文件已经不在播放")
 // AudioDetails reads the tags and cover of fileID, which must be the file
 // playing.
 func (p *PlayerService) AudioDetails(fileID string) (AudioDetails, error) {
-	p.audio.mu.Lock()
-	if p.audio.details.FileID == fileID && fileID != "" {
-		d := p.audio.details
-		p.audio.mu.Unlock()
-		return d, nil
-	}
-	p.audio.mu.Unlock()
+	return p.audioDetails(fileID, audiotags.Read)
+}
 
+func (p *PlayerService) audioDetails(fileID string, read func(context.Context, string) (audiotags.Tags, error)) (AudioDetails, error) {
 	p.mu.Lock()
-	url, playing := p.current.URL, p.fileID
-	p.mu.Unlock()
-	if url == "" || fileID == "" || playing != fileID {
+	url := p.current.URL
+	if !p.started || !p.state.Running || url == "" || fileID == "" || p.fileID != fileID {
+		p.mu.Unlock()
 		return AudioDetails{}, errNotPlaying
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), audioRead)
-	defer cancel()
-	tags, err := audiotags.Read(ctx, url)
-	if err != nil {
-		return AudioDetails{}, err
+	m := p.audio
+	if m == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), audioRead)
+		m = &audioMemo{done: make(chan struct{}), cancel: cancel}
+		p.audio = m
+		p.mu.Unlock()
+
+		tags, err := read(ctx, url)
+		if err == nil {
+			err = ctx.Err()
+		}
+		var d AudioDetails
+		if err == nil {
+			d = AudioDetails{FileID: fileID, Title: tags.Title, Artist: tags.Artist, Album: tags.Album, Date: tags.Date}
+			if len(tags.Cover) > 0 {
+				d.Cover = audioCoverURL(tags.CoverType, tags.Cover)
+			}
+		}
+		p.mu.Lock()
+		if p.audio == m {
+			m.finish(d, err)
+			if err != nil {
+				p.audio = nil // Share this error with waiters, but let the page retry.
+			}
+		}
+	} else if done := m.done; done != nil {
+		p.mu.Unlock()
+		<-done
+		p.mu.Lock()
 	}
-	d := AudioDetails{FileID: fileID, Title: tags.Title, Artist: tags.Artist, Album: tags.Album, Date: tags.Date}
-	if len(tags.Cover) > 0 {
-		d.Cover = "data:" + tags.CoverType + ";base64," + base64.StdEncoding.EncodeToString(tags.Cover)
+	defer p.mu.Unlock()
+	return m.details, m.err
+}
+
+func audioCoverURL(mediaType string, data []byte) string {
+	var out strings.Builder
+	out.Grow(len("data:;base64,") + len(mediaType) + base64.StdEncoding.EncodedLen(len(data)))
+	out.WriteString("data:")
+	out.WriteString(mediaType)
+	out.WriteString(";base64,")
+	// A multiple of three leaves padding to the final chunk only.
+	var buf [4 * 1024]byte
+	for chunk := range slices.Chunk(data, 3*1024) {
+		out.Write(base64.StdEncoding.AppendEncode(buf[:0], chunk))
 	}
-	p.audio.mu.Lock()
-	p.audio.details = d
-	p.audio.mu.Unlock()
-	return d, nil
+	return out.String()
 }

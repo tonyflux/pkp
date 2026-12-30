@@ -14,9 +14,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/tonyflux/pkp/internal/mpv"
 )
 
 // fixture is shared with the mpv package: a 2 second H.264/AAC clip.
@@ -34,6 +37,81 @@ func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool)
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("timed out after %s waiting for %s", timeout, what)
+}
+
+func TestPlayerWakesForStalledLoadAndPausedSeek(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
+		var stalls int
+		p.onStall = func() { stalls++ }
+		if err := p.ServiceStartup(t.Context(), application.ServiceOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		defer p.ServiceShutdown()
+		p.setLoading(true)
+		p.mu.Lock()
+		p.fileID, p.track.fileID = "video", "video"
+		p.state.Quality.Choice = AutoQuality
+		p.loadSince = time.Now()
+		p.mu.Unlock()
+		// No property changes arrive during a stalled open.
+		time.Sleep(initialLoadLimit + 3*stateInterval)
+		synctest.Wait()
+		if stalls != 1 {
+			t.Fatalf("stalled load triggered %d step-downs, want one", stalls)
+		}
+		p.onMpvEvent(mpv.Event{Name: mpv.EventFileLoaded})
+		p.onMpvEvent(mpv.Event{Name: mpv.EventPropertyChange, Property: "duration", Data: []byte("60")})
+		p.onMpvEvent(mpv.Event{Name: mpv.EventPropertyChange, Property: "pause", Data: []byte("true")})
+		time.Sleep(3 * stateInterval)
+		synctest.Wait()
+		// After a quiet pause a single new position must still reach the
+		// playback record, even without another frame or a resume.
+		p.onMpvEvent(mpv.Event{Name: mpv.EventPropertyChange, Property: "time-pos", Data: []byte("12")})
+		time.Sleep(stateInterval)
+		synctest.Wait()
+		if _, _, pos, _, ok := p.lastPlayed(); !ok || pos != 12 {
+			t.Fatalf("paused playback record after seek: position=%v, valid=%v", pos, ok)
+		}
+	})
+}
+
+func TestPlayerFirstCommandAndShutdown(t *testing.T) {
+	p := NewPlayerService(PlayerOptions{Headless: true, Logger: quiet()})
+	if err := p.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.ServiceShutdown() })
+	if err := p.StopPlayback(); err != nil {
+		t.Fatal(err)
+	}
+	style := SubtitleStyle{Scale: 1.5, Raise: 25, Color: "#FFD60A"}
+	if err := p.setSubtitleStyle(style); err != nil {
+		t.Fatal(err)
+	}
+	if s := p.State(); s.Running || !s.Idle || s.SubtitleStyle != style {
+		t.Fatalf("preferences or stop started playback or lost the style: %+v", s)
+	}
+	if base := p.ProxyBaseURL(); base == "" || p.State().Running {
+		t.Fatalf("proxy-only diagnostics: base=%q, running=%v", base, p.State().Running)
+	}
+	if err := p.SetVolume(35); err != nil {
+		t.Fatal(err)
+	}
+	var pos float64
+	if err := p.mpv.GetProperty(context.Background(), "sub-pos", &pos); err != nil || pos != 75 {
+		t.Fatalf("stored subtitle position on first use: %v, %v", pos, err)
+	}
+	waitFor(t, time.Second, "volume from the first command", func() bool { return p.State().Volume == 35 })
+	if err := p.ServiceShutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.MpvVersion(); err == nil || p.State().Running {
+		t.Fatalf("late command restarted a stopped player: %v", err)
+	}
+	if url, err := p.openPreview(previewOwnerKey{}, "https://example.org", nil, ""); err == nil || url != "" {
+		t.Fatalf("a late preview obtained a URL after shutdown: %q, %v", url, err)
+	}
 }
 
 // TestPlaybackThroughProxy exercises the full chain the desktop client relies
@@ -454,12 +532,17 @@ func TestPreviewWindowIsolation(t *testing.T) {
 		return resp.StatusCode
 	}
 
+	svc.registerPreviewWindow(1)
+	svc.registerPreviewWindow(2)
 	first, err := svc.openPreview(previewOwnerKey{windowID: 1}, origin.URL+"/a.png", nil, "")
 	if err != nil {
 		t.Fatalf("open first: %v", err)
 	}
 	if status(first) != http.StatusOK {
 		t.Fatal("first preview not served")
+	}
+	if svc.State().Running {
+		t.Fatal("a preview started the playback engine")
 	}
 	second, err := svc.openPreview(previewOwnerKey{windowID: 2}, origin.URL+"/b.png", nil, "")
 	if err != nil {

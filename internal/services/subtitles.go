@@ -93,7 +93,7 @@ func (d *DriveService) SetSubtitleStyle(style SubtitleStyle) error {
 func (p *PlayerService) setSubtitleStyle(style SubtitleStyle) error {
 	p.mu.Lock()
 	p.state.SubtitleStyle = style
-	p.dirty = true
+	p.markDirtyLocked()
 	p.mu.Unlock()
 	if !p.mpv.Running() {
 		return nil

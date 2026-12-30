@@ -990,7 +990,7 @@ func (p *PlayerService) setAILocked(change func(*AISubtitleState)) {
 	old := p.state.AISubtitles
 	change(&p.state.AISubtitles)
 	if p.state.AISubtitles != old {
-		p.dirty = true
+		p.markDirtyLocked()
 	}
 }
 

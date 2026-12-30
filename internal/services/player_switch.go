@@ -221,25 +221,29 @@ func later(a, b time.Time) time.Time {
 }
 
 // checkStall asks DriveService for a lighter rendition when auto playback
-// has stalled enough. It runs on the emit loop's tick, once per rendition.
-func (p *PlayerService) checkStall() {
+// has stalled enough. It returns whether the clock needs to keep running
+// even if the stalled core sends no more property changes.
+func (p *PlayerService) checkStall() bool {
 	p.mu.Lock()
 	q := p.state.Quality
 	if p.onStall == nil || p.fileID == "" || q.Choice != AutoQuality || q.Switching != "" || p.swap != nil || p.stall.fired {
 		p.mu.Unlock()
-		return
+		return false
 	}
 	now := time.Now()
 	stalled := p.stall.stalled(now, p.state.Paused) >= stallLimit
-	slowLoad := p.state.Loading && !p.loadSince.IsZero() && now.Sub(p.loadSince) >= initialLoadLimit
+	loading := p.state.Loading && !p.loadSince.IsZero()
+	slowLoad := loading && now.Sub(p.loadSince) >= initialLoadLimit
 	if !stalled && !slowLoad {
+		watching := loading || (!p.stall.since.IsZero() && !p.state.Paused)
 		p.mu.Unlock()
-		return
+		return watching
 	}
 	p.stall.fired = true
 	onStall := p.onStall
 	p.mu.Unlock()
 	go onStall()
+	return false
 }
 
 // qualityNow is the playing drive file, the account it belongs to and its
@@ -263,7 +267,7 @@ func (p *PlayerService) setQualityChoice(fileID, choice string) {
 	q.Choice = choice
 	q.Lowered = false
 	q.Failed, q.Error = "", ""
-	p.dirty = true
+	p.markDirtyLocked()
 }
 
 // beginSwitch claims the one switch slot for fileID's video and says so, so
@@ -284,7 +288,7 @@ func (p *PlayerService) beginSwitch(fileID, choice, key string, lowered bool) (u
 	q.Choice = choice
 	q.Switching = key
 	q.Failed, q.Error = "", ""
-	p.dirty = true
+	p.markDirtyLocked()
 	return p.gen, nil
 }
 
@@ -302,7 +306,7 @@ func (p *PlayerService) failSwitch(ticket uint64, key string, err error) {
 	if !p.pendingLowered {
 		q.Failed, q.Error = key, switchMessage(err)
 	}
-	p.dirty = true
+	p.markDirtyLocked()
 }
 
 // switchMessage is what quality says about a failed switch: the error when
@@ -366,7 +370,7 @@ func (p *PlayerService) switchTo(ticket uint64, rawURL string, headers map[strin
 	p.held = heldFigures{duration: p.state.Duration, width: p.state.Width, height: p.state.Height}
 	p.state.Quality.Options = options
 	p.seek = seekHold{pending: true, target: position, since: time.Now(), limit: switchHoldLimit}
-	p.dirty = true
+	p.markDirtyLocked()
 	p.mu.Unlock()
 
 	if err := p.mpv.LoadFile(ctx, handle.URL, position); err != nil {
@@ -429,7 +433,7 @@ func (p *PlayerService) settleSwapLocked() {
 			p.restoring = 0
 			if p.loads == load && p.gen == gen {
 				p.state.Quality.Switching = ""
-				p.dirty = true
+				p.markDirtyLocked()
 			}
 		}
 		p.mu.Unlock()
@@ -491,7 +495,7 @@ func (p *PlayerService) revert(s *swap, url string, position float64, paused boo
 	if p.swap == s {
 		p.dropSwapLocked()
 		p.state.Error = "playback failed"
-		p.dirty = true
+		p.markDirtyLocked()
 	}
 	p.mu.Unlock()
 }

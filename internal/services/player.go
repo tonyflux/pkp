@@ -34,6 +34,9 @@ import (
 // It is coalesced to at most one emission per stateInterval.
 const EventPlayerState = "player:state"
 
+// EventPlayerProgress replaces a full snapshot on clock/cache-only ticks.
+const EventPlayerProgress = "player:progress"
+
 // stateInterval bounds how often the frontend is woken. mpv reports time-pos
 // per frame; at 60fps that is 60 events/s of which 55 are invisible to a human.
 const stateInterval = 200 * time.Millisecond
@@ -89,8 +92,20 @@ var observedProperties = []string{
 	"audio-delay",
 }
 
+// PlayerProgress is absolute, not a delta. A window needs any snapshot at
+// or after Base to use it, even if it missed intervening progress ticks.
+type PlayerProgress struct {
+	Sequence      uint64  `json:"sequence"`
+	Base          uint64  `json:"base"`
+	Position      float64 `json:"position"`
+	CacheSeconds  float64 `json:"cacheSeconds"`
+	CacheSpeed    int64   `json:"cacheSpeed"`
+	BufferPercent int     `json:"bufferPercent"`
+}
+
 // PlayerState is the snapshot pushed to the frontend.
 type PlayerState struct {
+	Sequence     uint64  `json:"sequence"`
 	Running      bool    `json:"running"`
 	Idle         bool    `json:"idle"`
 	Source       string  `json:"source"`
@@ -194,6 +209,7 @@ type PlayerService struct {
 	stream *stream.Server
 
 	startMu  sync.Mutex
+	started  bool // written under startMu and mu; read under either
 	attachMu sync.Mutex
 	// loadMu orders the decisions that end in a loadfile — open, stop, a
 	// switch, the way back from a failed one — so none of them replaces a
@@ -202,16 +218,16 @@ type PlayerService struct {
 	// speedGen counts successful explicit speed changes, under loadMu.
 	speedGen uint64
 
-	mu            sync.Mutex
-	state         PlayerState
-	dirty         bool
-	seek          seekHold
-	current       stream.Handle
-	previews      map[previewOwnerKey]map[string]stream.Handle
-	previewClosed map[previewOwnerKey]bool
-	window        *application.WebviewWindow
-	attached      bool
-	headless      bool
+	mu        sync.Mutex
+	state     PlayerState
+	dirty     bool
+	fullState bool
+	emitting  bool
+	seek      seekHold
+	current   stream.Handle
+	window    *application.WebviewWindow
+	attached  bool
+	headless  bool
 
 	// Quality switching, also under mu. fileID is the drive file
 	// DriveService opened, the one the quality state describes; "" after a
@@ -246,8 +262,10 @@ type PlayerService struct {
 	// onAudioTrack restarts AI captions when the selected sound changes.
 	onAudioTrack func()
 	track        playTrack
-	// audio is the music page's last read of a file's tags and cover.
-	audio audioMemo
+	audio        *audioMemo
+
+	previewMu sync.Mutex
+	previews  map[previewOwnerKey]*previewWindow
 
 	// Surface operations and window closing hooks run on the UI thread, so
 	// checking a window and using its native handle is one transaction.
@@ -304,6 +322,7 @@ func (p *PlayerService) AttachWindow(window *application.WebviewWindow) {
 			popout.Close()
 		}
 	})
+	p.trackPreviewWindow(window)
 }
 
 // stageBackdrop is a window's webview background while no picture shows
@@ -466,7 +485,7 @@ func (p *PlayerService) ensureSurface() error {
 	return err
 }
 
-// NewPlayerService wires the engine but starts nothing; ServiceStartup does.
+// NewPlayerService wires the engine and proxy; both start on demand.
 func NewPlayerService(opts PlayerOptions) *PlayerService {
 	log := opts.Logger
 	if log == nil {
@@ -488,33 +507,43 @@ func NewPlayerService(opts PlayerOptions) *PlayerService {
 // ServiceName labels the service in Wails logs and bindings metadata.
 func (p *PlayerService) ServiceName() string { return "PlayerService" }
 
-// ServiceStartup starts the loopback proxy and the in-process mpv engine.
-// Where this build has no usable engine — no backend for the platform
-// (mpv.ErrUnsupported), or a Windows build run without its libmpv-2.dll
-// (mpv.ErrNoLibrary) — the rest of the app still starts; playing then fails
-// with that error, as every player command does there.
-func (p *PlayerService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
-	if err := p.stream.Start(); err != nil {
-		return err
+// ServiceStartup enables state updates, including preferences set before
+// startup. Neither restoring settings nor opening the library needs mpv.
+func (p *PlayerService) ServiceStartup(context.Context, application.ServiceOptions) error {
+	p.startMu.Lock()
+	defer p.startMu.Unlock()
+	select {
+	case <-p.stop:
+		return mpv.ErrNotRunning
+	default:
+	}
+	if p.started {
+		return errors.New("player: already started")
 	}
 	p.mpv.SetEventHandler(p.onMpvEvent)
-	if err := p.ensureRunning(ctx); errors.Is(err, mpv.ErrUnsupported) || errors.Is(err, mpv.ErrNoLibrary) {
-		p.log.Warn("player: no embedded playback in this build", "error", err)
-	} else if err != nil {
-		_ = p.stream.Close()
-		return err
+	p.mu.Lock()
+	p.started = true
+	if p.dirty {
+		p.markDirtyLocked()
 	}
-
-	p.wg.Add(1)
-	go p.emitLoop()
-
-	p.log.Info("player ready", "proxy", p.stream.BaseURL())
+	p.mu.Unlock()
 	return nil
 }
 
 // ServiceShutdown stops mpv and the proxy.
 func (p *PlayerService) ServiceShutdown() error {
-	p.stopOnce.Do(func() { close(p.stop) })
+	// Finish any first start and prevent late commands or events from
+	// starting another core, listener or emitter while we drain them.
+	p.stopOnce.Do(func() {
+		p.startMu.Lock()
+		p.mu.Lock()
+		p.started = false
+		p.dropAudioLocked()
+		close(p.stop)
+		p.mu.Unlock()
+		p.startMu.Unlock()
+		p.closeAllPreviews()
+	})
 	p.wg.Wait()
 	err := p.mpv.Close()
 	if cerr := p.stream.Close(); err == nil {
@@ -525,7 +554,27 @@ func (p *PlayerService) ServiceShutdown() error {
 
 // ProxyBaseURL is the loopback root the player pulls from. Useful for
 // diagnostics and for handing the same URL to an external tool.
-func (p *PlayerService) ProxyBaseURL() string { return p.stream.BaseURL() }
+func (p *PlayerService) ProxyBaseURL() string {
+	if err := p.ensureProxy(); err != nil {
+		p.log.Warn("player: proxy unavailable", "error", err)
+		return ""
+	}
+	return p.stream.BaseURL()
+}
+
+// A preview can be the first user of the listener, without ever playing.
+// Quality switches and AI subtitles reuse the playing file's listener.
+func (p *PlayerService) ensureProxy() error {
+	p.startMu.Lock()
+	defer p.startMu.Unlock()
+	if p.stream.BaseURL() != "" {
+		return nil
+	}
+	if !p.started {
+		return context.Canceled
+	}
+	return p.stream.Start()
+}
 
 // MpvVersion reports the engine's version string, proving libmpv is loaded.
 func (p *PlayerService) MpvVersion() (string, error) {
@@ -571,6 +620,10 @@ func (p *PlayerService) openVideo(account, fileID, rawURL string, headers map[st
 		return "", i18n.New("无法显示视频画面，请重新打开播放器")
 	}
 
+	if err := p.ensureProxy(); err != nil {
+		p.setLoading(false)
+		return "", err
+	}
 	handle, err := p.stream.Publish(stream.Source{URL: rawURL, Headers: headers})
 	if err != nil {
 		p.setLoading(false)
@@ -604,7 +657,9 @@ func (p *PlayerService) openVideo(account, fileID, rawURL string, headers map[st
 	p.mu.Lock()
 	p.gen++
 	p.fileID, p.account = "", ""
+	p.fullState = true // snapshotLocked also clears the previous account's quota
 	p.subs = extSubs{}
+	p.dropAudioLocked()
 	p.dropSwapLocked()
 	p.loadSince = time.Now()
 	p.loadStart = start
@@ -634,7 +689,7 @@ func (p *PlayerService) openVideo(account, fileID, rawURL string, headers map[st
 	p.state.EOF = false
 	p.state.Error = ""
 	p.stall.reset(time.Now())
-	p.dirty = true
+	p.markDirtyLocked()
 	p.mu.Unlock()
 
 	return handle.URL, nil
@@ -649,7 +704,7 @@ func (p *PlayerService) setLoading(on bool) {
 	p.loadStart = 0
 	if p.state.Loading != on {
 		p.state.Loading = on
-		p.dirty = true
+		p.markDirtyLocked()
 	}
 	p.mu.Unlock()
 }
@@ -681,6 +736,29 @@ func (p *PlayerService) lastPlayed() (account, fileID string, position, duration
 	return p.track.last()
 }
 
+type previewWindow struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	handles map[string]stream.Handle
+}
+
+// Native IDs are registered before the page can call us. A missing ID therefore
+// rejects even a late request, without retaining any previously closed windows.
+func (p *PlayerService) registerPreviewWindow(id uint) {
+	p.previewMu.Lock()
+	defer p.previewMu.Unlock()
+	select {
+	case <-p.stop:
+		return
+	default:
+	}
+	if p.previews == nil {
+		p.previews = make(map[previewOwnerKey]*previewWindow)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p.previews[previewOwnerKey{windowID: id}] = &previewWindow{ctx: ctx, cancel: cancel}
+}
+
 // openPreview publishes one window's read-only resource without touching playback.
 // Each request owns its URL, so a late response can be revoked independently.
 func (p *PlayerService) openPreview(owner previewOwnerKey, rawURL string, headers map[string]string, contentType string) (string, error) {
@@ -690,55 +768,96 @@ func (p *PlayerService) openPreview(owner previewOwnerKey, rawURL string, header
 	if strings.TrimSpace(rawURL) == "" {
 		return "", i18n.New("没有可播放的地址")
 	}
-	handle, err := p.stream.Publish(stream.Source{URL: rawURL, Headers: headers, ContentType: contentType})
+	if err := p.ensureProxy(); err != nil {
+		return "", err
+	}
+	p.previewMu.Lock()
+	defer p.previewMu.Unlock()
+	select {
+	case <-p.stop:
+		return "", context.Canceled
+	default:
+	}
+	view := p.previews[owner]
+	if view == nil && owner.windowID != 0 {
+		return "", context.Canceled
+	}
+	handle, err := p.stream.PublishPreview(stream.Source{URL: rawURL, Headers: headers, ContentType: contentType})
 	if err != nil {
 		return "", err
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.previewClosed[owner] {
-		p.stream.Unpublish(handle.ID)
-		return "", context.Canceled
+	if view == nil { // Browser client or direct Go caller: no native close hook.
+		if p.previews == nil {
+			p.previews = make(map[previewOwnerKey]*previewWindow)
+		}
+		view = &previewWindow{}
+		p.previews[owner] = view
 	}
-	if p.previews == nil {
-		p.previews = make(map[previewOwnerKey]map[string]stream.Handle)
+	if view.handles == nil {
+		view.handles = make(map[string]stream.Handle)
 	}
-	if p.previews[owner] == nil {
-		p.previews[owner] = make(map[string]stream.Handle)
-	}
-	p.previews[owner][handle.URL] = handle
+	view.handles[handle.URL] = handle
 	return handle.URL, nil
 }
 
 // closePreview revokes only the calling window's URL; empty revokes its whole set.
 func (p *PlayerService) closePreview(owner previewOwnerKey, url string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for key, handle := range p.previews[owner] {
-		if url == "" || key == url {
-			p.stream.Unpublish(handle.ID)
-			delete(p.previews[owner], key)
-		}
+	p.previewMu.Lock()
+	defer p.previewMu.Unlock()
+	view := p.previews[owner]
+	if view == nil {
+		return
 	}
-	if len(p.previews[owner]) == 0 {
+	if url == "" {
+		view.unpublish(p.stream)
+	} else if handle, found := view.handles[url]; found {
+		p.stream.Unpublish(handle.ID)
+		delete(view.handles, url)
+	}
+	if len(view.handles) == 0 && view.cancel == nil {
 		delete(p.previews, owner)
 	}
 }
 
 func (p *PlayerService) closePreviewWindow(owner previewOwnerKey) {
-	p.mu.Lock()
-	if p.previewClosed == nil {
-		p.previewClosed = make(map[previewOwnerKey]bool)
+	p.previewMu.Lock()
+	view := p.previews[owner]
+	delete(p.previews, owner)
+	p.previewMu.Unlock()
+	if view != nil {
+		view.cancel()
+		view.unpublish(p.stream)
 	}
-	p.previewClosed[owner] = true
-	p.mu.Unlock()
-	p.closePreview(owner, "")
+}
+
+// Shutdown can sweep native windows without running their closing hooks.
+func (p *PlayerService) closeAllPreviews() {
+	p.previewMu.Lock()
+	views := p.previews
+	p.previews = nil
+	p.previewMu.Unlock()
+	for _, view := range views {
+		if view.cancel != nil {
+			view.cancel()
+		}
+		view.unpublish(p.stream)
+	}
+}
+
+func (v *previewWindow) unpublish(server *stream.Server) {
+	for _, handle := range v.handles {
+		server.Unpublish(handle.ID)
+	}
+	v.handles = nil
 }
 
 // TogglePause flips playback and returns the resulting paused flag.
 func (p *PlayerService) TogglePause() (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
+	if err := p.ensureRunning(ctx); err != nil {
+		return false, err
+	}
 	if err := p.mpv.Command(ctx, "cycle", "pause"); err != nil {
 		return false, err
 	}
@@ -785,7 +904,7 @@ func (p *PlayerService) seekTo(target float64, mode string, amount float64) erro
 	p.mu.Lock()
 	p.seek = seekHold{pending: true, target: target, since: time.Now()}
 	p.stall.jumped(time.Now())
-	p.dirty = true
+	p.markDirtyLocked()
 	p.mu.Unlock()
 
 	err := p.withContext(func(ctx context.Context) error {
@@ -794,7 +913,7 @@ func (p *PlayerService) seekTo(target float64, mode string, amount float64) erro
 	if err != nil {
 		p.mu.Lock()
 		p.seek.pending = false
-		p.dirty = true
+		p.markDirtyLocked()
 		p.mu.Unlock()
 	}
 	return err
@@ -842,14 +961,19 @@ func (p *PlayerService) StopPlayback() error {
 	p.mu.Lock()
 	p.gen++
 	p.fileID, p.account = "", ""
+	p.fullState = true // snapshotLocked also clears the previous account's quota
 	p.subs = extSubs{}
+	p.dropAudioLocked()
 	p.dropSwapLocked()
 	outAccount, outID, outPos, outDur, outOK := p.track.end()
 	p.mu.Unlock()
 	p.reportPlayback(outAccount, outID, outPos, outDur, outOK)
-	err := p.withContext(func(ctx context.Context) error {
-		return p.mpv.Command(ctx, "stop")
-	})
+	var err error
+	if p.mpv.Running() {
+		err = p.withContext(func(ctx context.Context) error {
+			return p.mpv.Command(ctx, "stop")
+		})
+	}
 
 	p.mu.Lock()
 	if p.current.ID != "" {
@@ -863,7 +987,7 @@ func (p *PlayerService) StopPlayback() error {
 	p.state.Loading = false
 	p.loadSince = time.Time{}
 	p.loadStart = 0
-	p.dirty = true
+	p.markDirtyLocked()
 	p.mu.Unlock()
 	return err
 }
@@ -966,6 +1090,9 @@ func screenshotPath(dir, name string, position float64) string {
 func (p *PlayerService) Tracks() ([]Track, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
+	if err := p.ensureRunning(ctx); err != nil {
+		return nil, err
+	}
 	var listed []struct {
 		Track
 		DemuxChannels string            `json:"demux-channels"`
@@ -996,6 +1123,9 @@ type Chapter struct {
 func (p *PlayerService) Chapters() ([]Chapter, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
+	if err := p.ensureRunning(ctx); err != nil {
+		return nil, err
+	}
 	chapters := []Chapter{}
 	if err := p.mpv.GetProperty(ctx, "chapter-list", &chapters); err != nil {
 		return nil, err
@@ -1073,6 +1203,9 @@ func (p *PlayerService) StreamStats() stream.Stats { return p.stream.Stats() }
 func (p *PlayerService) withContext(fn func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
+	if err := p.ensureRunning(ctx); err != nil {
+		return err
+	}
 	return fn(ctx)
 }
 
@@ -1082,6 +1215,9 @@ func (p *PlayerService) ensureRunning(ctx context.Context) error {
 	p.startMu.Lock()
 	defer p.startMu.Unlock()
 
+	if !p.started {
+		return mpv.ErrNotRunning
+	}
 	if p.mpv.Running() {
 		return nil
 	}
@@ -1090,6 +1226,7 @@ func (p *PlayerService) ensureRunning(ctx context.Context) error {
 	}
 	for _, name := range observedProperties {
 		if err := p.mpv.ObserveProperty(ctx, name); err != nil {
+			_ = p.mpv.Close()
 			return fmt.Errorf("observe %s: %w", name, err)
 		}
 	}
@@ -1097,7 +1234,7 @@ func (p *PlayerService) ensureRunning(ctx context.Context) error {
 	p.mu.Lock()
 	p.state.Running = true
 	p.state.Error = ""
-	p.dirty = true
+	p.markDirtyLocked()
 	style := p.state.SubtitleStyle
 	p.mu.Unlock()
 	// mpv's options outlive a file but not mpv. A style it refuses leaves
@@ -1115,6 +1252,12 @@ func (p *PlayerService) onMpvEvent(ev mpv.Event) {
 	switch ev.Name {
 	case "property-change":
 		buffering := p.state.Buffering
+		switch ev.Property {
+		case "time-pos", "demuxer-cache-duration", "cache-speed", "cache-buffering-state":
+			applyProperty(&p.state, ev.Property, ev.Data)
+			p.scheduleLocked()
+			return
+		}
 		applyProperty(&p.state, ev.Property, ev.Data)
 		if p.state.Buffering != buffering {
 			p.stall.edge(p.state.Buffering, time.Now())
@@ -1169,16 +1312,48 @@ func (p *PlayerService) onMpvEvent(ev mpv.Event) {
 		p.state.Loading = false
 		p.loadSince = time.Time{}
 		p.loadStart = 0
+		p.dropAudioLocked()
 		p.dropSwapLocked()
 		// The render context died with the core; the next stage report has
 		// to build a new one.
 		p.attached = false
 	}
+	p.markDirtyLocked()
+}
+
+func (p *PlayerService) markDirtyLocked() {
+	p.fullState = true
+	p.scheduleLocked()
+}
+
+// Caller holds mu. The last clean tick and the next change decide under
+// the same lock who owns the clock, so an idle player needs no timer.
+func (p *PlayerService) scheduleLocked() {
 	p.dirty = true
+	if p.started && !p.emitting {
+		p.emitting = true
+		p.wg.Go(p.emitLoop)
+	}
+}
+
+// Each emitter starts with a full snapshot, including after a quiet pause.
+// Metadata changes win over all clock updates coalesced into the same tick.
+func (p *PlayerService) nextStateLocked(base uint64) (PlayerState, uint64) {
+	p.state.Sequence++
+	if base == 0 || p.fullState {
+		base = p.state.Sequence
+	}
+	p.fullState = false
+	return p.snapshotLocked(), base
+}
+
+func (s *PlayerState) progress(base uint64) PlayerProgress {
+	return PlayerProgress{Sequence: s.Sequence, Base: base, Position: s.Position,
+		CacheSeconds: s.CacheSeconds, CacheSpeed: s.CacheSpeed, BufferPercent: s.BufferPercent}
 }
 
 func (p *PlayerService) emitLoop() {
-	defer p.wg.Done()
+	var base uint64
 	ticker := time.NewTicker(stateInterval)
 	defer ticker.Stop()
 
@@ -1187,14 +1362,19 @@ func (p *PlayerService) emitLoop() {
 		case <-p.stop:
 			return
 		case <-ticker.C:
-			p.checkStall()
+			watching := p.checkStall()
 			p.mu.Lock()
 			if !p.dirty {
+				if !watching {
+					p.emitting = false
+					p.mu.Unlock()
+					return
+				}
 				p.mu.Unlock()
 				continue
 			}
-			p.dirty = false
-			state := p.snapshotLocked()
+			state, nextBase := p.nextStateLocked(base)
+			base = nextBase
 			// Keep reporting while a seek is in flight, so a stale time-pos
 			// never replaces the target on screen.
 			p.dirty = p.seek.pending
@@ -1206,9 +1386,13 @@ func (p *PlayerService) emitLoop() {
 				p.reportPlayback(track.account, track.fileID, track.position, track.duration, true)
 			}
 
-			state.Running = p.mpv.Running()
 			if app := application.Get(); app != nil {
-				app.Event.Emit(EventPlayerState, state)
+				if state.Sequence == base {
+					state.Running = p.mpv.Running()
+					app.Event.Emit(EventPlayerState, state)
+				} else {
+					app.Event.Emit(EventPlayerProgress, state.progress(base))
+				}
 			}
 		}
 	}

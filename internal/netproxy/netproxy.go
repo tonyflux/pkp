@@ -21,11 +21,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 )
 
 // Mode is where the proxy comes from, as stored in the settings file.
@@ -201,9 +203,12 @@ func Set(cfg Config) error {
 	current.Store(&cfg)
 	forgetSystem()
 	resetNodes()
-	for _, t := range transports() {
-		t.CloseIdleConnections()
-	}
+	registered.Range(func(key, _ any) bool {
+		if t := key.(weak.Pointer[http.Transport]).Value(); t != nil {
+			t.CloseIdleConnections()
+		}
+		return true
+	})
 	return nil
 }
 
@@ -265,16 +270,9 @@ func isLoopback(host string) bool {
 	return host == "localhost" || strings.HasSuffix(host, ".localhost")
 }
 
-var (
-	mu         sync.Mutex
-	registered []*http.Transport
-)
-
-func transports() []*http.Transport {
-	mu.Lock()
-	defer mu.Unlock()
-	return append([]*http.Transport(nil), registered...)
-}
+// A proxy switch must reach live clients without keeping every past account,
+// queue and stream transport (including its dial closures) alive forever.
+var registered sync.Map // weak.Pointer[http.Transport] -> struct{}
 
 // Install points t at the current proxy and keeps it in mind, so a later
 // Set reaches it. It returns t for use in a literal.
@@ -286,9 +284,9 @@ func Install(t *http.Transport) *http.Transport {
 	}
 	t.DialContext = nodeDial(dial)
 	installNodeTLS(t)
-	mu.Lock()
-	registered = append(registered, t)
-	mu.Unlock()
+	key := weak.Make(t)
+	registered.Store(key, struct{}{})
+	runtime.AddCleanup(t, func(key weak.Pointer[http.Transport]) { registered.Delete(key) }, key)
 	return t
 }
 

@@ -29,7 +29,7 @@ beforeEach(async () => {
   player.presentation = "bar";
   player.playlist = [{ id: "video", name: "Example video.mp4", category: "video" } as Entry];
   player.index = 0;
-  player.state = { ...player.state, paused: true, position: 3, duration: 120 };
+  player.state = { ...player.state, sequence: 0, paused: true, position: 3, duration: 120 };
   ui.route = "files";
   host = document.createElement("div");
   document.body.append(host);
@@ -64,6 +64,18 @@ describe("collapsed playback bar", () => {
     expect(backend.seek).toHaveBeenCalledWith(18);
     expect(key.defaultPrevented).toBe(true);
     expect(host.querySelector('[role="slider"]')!.getAttribute("aria-valuenow")).toBe("18");
+  });
+
+  it("releases an optimistic seek when a progress-only tick reports the actual position", async () => {
+    const slider = host.querySelector('[role="slider"]')!;
+    slider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await nextTick();
+    expect(slider.getAttribute("aria-valuenow")).toBe("18");
+    player.state.position = 19;
+    player.state.sequence++;
+    await nextTick();
+    expect(slider.getAttribute("aria-valuenow")).toBe("19");
+    expect(host.textContent).toContain("0:19 / 2:00");
   });
 
   it("applies the selected interval to the timeline and clamps at the ends", async () => {

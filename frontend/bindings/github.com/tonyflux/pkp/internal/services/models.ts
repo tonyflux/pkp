@@ -2525,6 +2525,19 @@ export interface PlayerCommand {
 }
 
 /**
+ * PlayerProgress is absolute, not a delta. A window needs any snapshot at
+ * or after Base to use it, even if it missed intervening progress ticks.
+ */
+export interface PlayerProgress {
+    "sequence": number;
+    "base": number;
+    "position": number;
+    "cacheSeconds": number;
+    "cacheSpeed": number;
+    "bufferPercent": number;
+}
+
+/**
  * PlayerSession is the playback session as the main window's page holds it.
  */
 export interface PlayerSession {
@@ -2551,6 +2564,7 @@ export interface PlayerSession {
  * PlayerState is the snapshot pushed to the frontend.
  */
 export interface PlayerState {
+    "sequence": number;
     "running": boolean;
     "idle": boolean;
     "source": string;
