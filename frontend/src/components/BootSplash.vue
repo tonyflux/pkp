@@ -210,7 +210,7 @@ onBeforeUnmount(() => {
     <section v-if="failed" class="boot-error glass glass-sheet" role="alert" style="--wails-draggable: no-drag">
       <Icon name="alert" :size="18" />
       <span>{{ ui.bootError }}</span>
-      <button class="pill" @click="bootstrap">{{ t("重试") }}</button>
+      <button class="pill" @click="bootstrap()">{{ t("重试") }}</button>
     </section>
     <div v-else class="boot-caption" aria-hidden="true"><Logo :size="28" /><span>PKP</span><small>for PikPak</small></div>
   </div>

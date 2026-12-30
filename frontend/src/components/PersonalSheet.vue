@@ -2,12 +2,11 @@
 import { computed, watch } from "vue";
 import { t } from "../i18n";
 import { accounts, drive, ui } from "../store";
-import { openPersonal, personal, personalAction, personalBusy, personalOwner, usePersonalLogin } from "../personal";
+import { openPersonal, personal, personalAction, personalAvailable, personalBusy, personalOwner } from "../personal";
 import AssistantSheet from "./AssistantSheet.vue";
 
 const props = defineProps<{ blocked: boolean }>();
-const available = usePersonalLogin();
-const quiet = computed(() => available.value && ui.route !== "settings" && ui.route !== "lan" && ui.route !== "viewer");
+const quiet = computed(() => personalAvailable.value && ui.route !== "settings" && ui.route !== "lan" && ui.route !== "viewer");
 const allowed = computed(() => !props.blocked && !accounts.dialog && !ui.accountsOpen && (quiet.value || ui.route === "settings"));
 
 // Workspace sheets are teleported to body. Only watch for their dismissal while an
@@ -24,9 +23,10 @@ watch(() => allowed.value && quiet.value && personal.status?.choice === "ask" &&
   }, { flush: "post", immediate: true });
 
 const restoring = computed(() => personal.dialog === "restore");
+const enabling = computed(() => personal.dialog === "roaming");
 function close() {
   if (personalBusy.value) return;
-  if (restoring.value) personal.dialog = "";
+  if (restoring.value || enabling.value) personal.dialog = "";
   else void personalAction("logout");
 }
 </script>
@@ -40,9 +40,10 @@ function close() {
       <p class="sheet-lede">{{ t("将用此云盘的最新备份覆盖本机所有账号共用的主题模式和文件视图（网格或列表），其他设置不变。") }}</p>
     </template>
     <template v-else>
-      <h2 id="personal-sheet-title">{{ t("启用 PKP 免密登录？") }}</h2>
-      <p class="sheet-lede">{{ t("可在不同设备间手动备份和恢复主题模式与文件视图（网格或列表），不会自动同步。跳过不影响正常使用。") }}</p>
-      <div class="disclosure">
+      <h2 id="personal-sheet-title">{{ enabling ? t("开启自动同步？") : t("启用 PKP 免密登录？") }}</h2>
+      <p class="sheet-lede">{{ t("自动同步界面和播放器偏好，以及此账号最近 50 条 PKP 播放记录与进度。跳过不影响正常使用。") }}</p>
+      <p class="sheet-small">{{ t("文件名、文件 ID、时间和进度与偏好一起加密保存在云盘 /.pkp。清除记录也会同步。首次同步优先使用云端偏好，影响本机所有账号。") }}</p>
+      <div v-if="!enabling" class="disclosure">
         <p>{{ t("同意后，PKP 会在当前云盘创建或复用以下凭据。这不是 PikPak 官方认证，与许可证和使用统计无关。") }}</p>
         <p v-if="drive.status?.identityEndpoint">{{ t("身份服务（{endpoint}）使用 /.pkp/identity.json，接收 PKP 编号和派生凭据，首次创建时另收用户与目录 ID 的组合摘要。系统凭据库可缓存凭据和 24 小时会话。", { endpoint: drive.status.identityEndpoint }) }}</p>
         <p>{{ t("偏好服务（Cloudflare · personal.pkpapp.cc）用 /.pkp/login.json 验证一次性签名，保存公钥、最新备份编号和时间，用 IP 限流。30 分钟会话仅存于本机内存。") }}</p>
@@ -54,8 +55,9 @@ function close() {
     </template>
     <p v-if="personal.error" class="sheet-error" role="alert">{{ personal.error }}</p>
     <div class="sheet-actions">
-      <button type="button" class="sheet-btn" data-autofocus :disabled="personalBusy" @click="close">{{ restoring ? t("取消") : t("暂不登录") }}</button>
-      <button v-if="restoring" type="button" class="sheet-btn primary" @click="personalAction('restore')">{{ t("恢复并覆盖") }}</button>
+      <button type="button" class="sheet-btn" data-autofocus :disabled="personalBusy" @click="close">{{ restoring || enabling ? t("取消") : t("暂不登录") }}</button>
+      <button v-if="enabling" type="button" class="sheet-btn primary" :disabled="personalBusy" @click="personalAction('enableSync')">{{ t("开启自动同步") }}</button>
+      <button v-else-if="restoring" type="button" class="sheet-btn primary" @click="personalAction('restore')">{{ t("恢复并覆盖") }}</button>
       <button v-else type="button" class="sheet-btn primary" :disabled="personalBusy" @click="personalAction('login')">
         {{ personalBusy ? t("正在登录…") : t("同意并登录") }}
       </button>

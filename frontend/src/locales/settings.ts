@@ -434,11 +434,11 @@ export default {
   已配置: { tw: "已設定", en: "Configured", ja: "設定済み", ko: "구성됨" },
   未配置: { tw: "未設定", en: "Not configured", ja: "未設定", ko: "구성 안 됨" },
   设置分组: { tw: "設定分組", en: "Settings sections", ja: "設定のカテゴリ", ko: "설정 섹션" },
-  "以下选项仅在本机生效，不会自动同步至其他设备。": {
-    tw: "以下選項僅在本機生效，不會自動同步至其他裝置。",
-    en: "These preferences apply to this device and don’t sync automatically to other devices.",
-    ja: "以下の設定はこの端末にのみ適用され、他の端末には自動で同期されません。",
-    ko: "이 설정은 이 기기에만 적용되며 다른 기기에 자동으로 동기화되지 않습니다.",
+  "在「账号管理」中开启自动同步，可跨设备使用界面偏好。壁纸和桌面浮窗仅在本机生效。": {
+    tw: "在「帳號管理」中開啟自動同步，可跨裝置使用介面偏好。桌布和桌面浮窗僅在本機生效。",
+    en: "Turn on auto-sync in Accounts to use your interface preferences across devices. Wallpaper and the desktop dock stay on this device.",
+    ja: "「アカウント」で自動同期をオンにすると、端末間で表示設定を共有できます。壁紙とデスクトップドックはこの端末のみです。",
+    ko: "계정 관리에서 자동 동기화를 켜면 기기 간에 화면 설정을 공유합니다. 배경화면과 데스크톱 플로팅 창은 이 기기에만 적용됩니다.",
   },
   外观: { tw: "外觀", en: "Appearance", ja: "外観", ko: "모양" },
   "跟随 {system} 的外观设置，当前为深色。": {
@@ -648,11 +648,17 @@ export default {
     ja: "PKP のパスワードレスログインを有効にしますか？",
     ko: "비밀번호 없이 PKP에 로그인할까요?",
   },
-  "可在不同设备间手动备份和恢复主题模式与文件视图（网格或列表），不会自动同步。跳过不影响正常使用。": {
-    tw: "可在不同裝置間手動備份及還原主題模式與檔案檢視方式（格狀或列表），不會自動同步。略過不影響正常使用。",
-    en: "Manually back up and restore your theme mode and file view (grid or list) across devices. Nothing syncs automatically. You can keep using PKP without signing in.",
-    ja: "テーマモードとファイル表示（グリッド・リスト）を手動でバックアップし、別の端末でも復元できます。自動同期はしません。スキップしても通常どおり使えます。",
-    ko: "테마 모드와 파일 보기(격자 또는 목록)를 직접 백업하고 다른 기기에서 복원할 수 있습니다. 자동으로 동기화되지 않으며 건너뛰어도 평소처럼 사용할 수 있습니다.",
+  "自动同步界面和播放器偏好，以及此账号最近 50 条 PKP 播放记录与进度。跳过不影响正常使用。": {
+    tw: "自動同步介面和播放器偏好，以及此帳號最近 50 筆 PKP 播放紀錄與進度。略過不影響正常使用。",
+    en: "Automatically sync interface and player preferences, plus this account’s last 50 PKP plays and their progress. You can skip this and keep using PKP.",
+    ja: "表示・プレーヤー設定と、このアカウントの直近 50 件の PKP 再生履歴と再生位置を自動同期します。スキップしても通常どおり使えます。",
+    ko: "화면 및 플레이어 설정과 이 계정의 최근 PKP 재생 기록 50개 및 재생 위치를 자동으로 동기화합니다. 건너뛰어도 평소처럼 사용할 수 있습니다.",
+  },
+  "文件名、文件 ID、时间和进度与偏好一起加密保存在云盘 /.pkp。清除记录也会同步。首次同步优先使用云端偏好，影响本机所有账号。": {
+    tw: "檔名、檔案 ID、時間和進度與偏好一起加密儲存在雲端硬碟 /.pkp。清除紀錄也會同步。首次同步優先使用雲端偏好，影響本機所有帳號。",
+    en: "Filenames, file IDs, times, progress and preferences are encrypted in /.pkp on your drive. Clearing history also syncs. The first sync favors cloud preferences, which apply to all accounts here.",
+    ja: "ファイル名、ID、時刻、再生位置と設定はドライブの /.pkp に暗号化して保存します。履歴の消去も同期します。初回はクラウドの設定を優先し、この端末の全アカウントに適用します。",
+    ko: "파일 이름, ID, 시간, 재생 위치와 설정은 드라이브 /.pkp에 암호화해 저장합니다. 기록 삭제도 동기화됩니다. 처음에는 클라우드 설정을 우선하며 이 기기의 모든 계정에 적용됩니다.",
   },
   "同意后，PKP 会在当前云盘创建或复用以下凭据。这不是 PikPak 官方认证，与许可证和使用统计无关。": {
     tw: "同意後，PKP 會在目前的雲端硬碟建立或重用下列憑證。這不是 PikPak 官方認證，與授權和使用統計無關。",
@@ -701,12 +707,31 @@ export default {
   偏好服务已登录: { tw: "偏好設定服務已登入", en: "Signed in to preferences", ja: "設定サービスにログイン済み", ko: "환경설정 서비스에 로그인됨" },
   偏好服务未登录: { tw: "偏好設定服務未登入", en: "Not signed in to preferences", ja: "設定サービスに未ログイン", ko: "환경설정 서비스에 로그인하지 않음" },
   "未能登录 PKP，请重试。": { tw: "無法登入 PKP，請重試。", en: "Couldn’t sign in to PKP. Try again.", ja: "PKP にログインできませんでした。もう一度お試しください。", ko: "PKP에 로그인하지 못했습니다. 다시 시도하세요." },
-  "手动备份和恢复主题模式与文件视图（网格或列表）。退出仅停用本机的 PKP 登录，不会退出 PikPak 或删除云盘文件。": {
-    tw: "手動備份及還原主題模式與檔案檢視方式（格狀或列表）。登出僅停用本機的 PKP 登入，不會登出 PikPak 或刪除雲端檔案。",
-    en: "Manually back up and restore theme mode and file view (grid or list). Turning off PKP sign-in on this device won’t sign you out of PikPak or delete cloud files.",
-    ja: "テーマモードとファイル表示（グリッド・リスト）を手動でバックアップ・復元します。この端末で PKP ログインをオフにしても、PikPak からログアウトしたり、クラウドのファイルを削除したりすることはありません。",
-    ko: "테마 모드와 파일 보기(격자 또는 목록)를 직접 백업하고 복원하세요. 이 기기에서 PKP 로그인을 꺼도 PikPak에서 로그아웃되거나 클라우드 파일이 삭제되지 않습니다.",
+  "手动备份仅包含主题模式和文件视图。停用 PKP 登录不会退出 PikPak 或删除云盘文件。": {
+    tw: "手動備份僅包含主題模式和檔案檢視。停用 PKP 登入不會登出 PikPak 或刪除雲端檔案。",
+    en: "Manual backups include only theme mode and file view. Turning off PKP sign-in won’t sign you out of PikPak or delete drive files.",
+    ja: "手動バックアップはテーマとファイル表示のみです。PKP ログインをオフにしても PikPak からのログアウトやファイルの削除は行いません。",
+    ko: "수동 백업에는 테마 모드와 파일 보기만 포함됩니다. PKP 로그인을 꺼도 PikPak에서 로그아웃되거나 드라이브 파일이 삭제되지 않습니다.",
   },
+  "自动同步偏好与播放历史": { tw: "自動同步偏好與播放歷史", en: "Auto-sync preferences and playback history", ja: "設定と再生履歴を自動同期", ko: "설정 및 재생 기록 자동 동기화" },
+  "同步语言、外观、文件视图、倍速、清晰度、字幕和音轨语言等偏好，以及此账号最近 50 条 PKP 播放记录与进度。": {
+    tw: "同步語言、外觀、檔案檢視、倍速、畫質、字幕和音軌語言等偏好，以及此帳號最近 50 筆 PKP 播放紀錄與進度。",
+    en: "Sync language, appearance, file view, playback speed, quality, subtitles, audio language and this account’s last 50 PKP plays and positions.",
+    ja: "言語、外観、ファイル表示、再生速度、画質、字幕や音声言語などの設定と、このアカウントの直近 50 件の PKP 再生履歴と再生位置を同期します。",
+    ko: "언어, 모양, 파일 보기, 재생 속도, 화질, 자막 및 오디오 언어 등의 설정과 이 계정의 최근 PKP 재생 기록 50개 및 재생 위치를 동기화합니다.",
+  },
+  "开启自动同步？": { tw: "開啟自動同步？", en: "Turn on auto-sync?", ja: "自動同期をオンにしますか？", ko: "자동 동기화를 켤까요?" },
+  "开启自动同步": { tw: "開啟自動同步", en: "Turn on auto-sync", ja: "自動同期をオンにする", ko: "자동 동기화 켜기" },
+  "立即同步": { tw: "立即同步", en: "Sync now", ja: "今すぐ同期", ko: "지금 동기화" },
+  "正在核对云端记录，积压较多时可能需要几分钟。": {
+    tw: "正在核對雲端記錄，累積較多時可能需要幾分鐘。",
+    en: "Checking cloud records. A large backlog may take several minutes.",
+    ja: "クラウドの記録を確認中です。件数が多い場合は数分かかることがあります。",
+    ko: "클라우드 기록을 확인하고 있습니다. 밀린 기록이 많으면 몇 분 걸릴 수 있습니다.",
+  },
+  "等待同步": { tw: "等待同步", en: "Waiting to sync", ja: "同期待ち", ko: "동기화 대기 중" },
+  "上次同步：{time}": { tw: "上次同步：{time}", en: "Last synced: {time}", ja: "前回の同期：{time}", ko: "마지막 동기화: {time}" },
+  "同步未完成，将自动重试": { tw: "同步未完成，將自動重試", en: "Sync incomplete. Will retry automatically.", ja: "同期が完了していません。自動で再試行します。", ko: "동기화가 완료되지 않았습니다. 자동으로 다시 시도합니다." },
   "若登录凭据已丢失，请先停用，再手动启用以创建新身份。": {
     tw: "若登入憑證已遺失，請先停用，再手動啟用以建立新身分。",
     en: "If the credential is missing, turn off PKP sign-in and enable it again to create a new identity.",

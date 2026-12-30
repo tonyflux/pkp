@@ -3377,7 +3377,7 @@ export const currentFolderName = computed(() =>
 // Before that the server still gets the sort (it honours order), while the
 // category and the query are applied to the fetched page by `visible`.
 watch([() => ui.category, () => ui.sortKey, () => ui.sortAsc], ([category], [previousCategory]) => {
-  if (!drive.status?.configured || restoring || (ui.view === "all" && ui.scope === "accounts")) return;
+  if (!workspaceActive.value || !drive.status?.configured || restoring || (ui.view === "all" && ui.scope === "accounts")) return;
   if (category !== previousCategory && recentOnScreen.value && indexReady.value && document.visibilityState === "visible" && !enteringAccount && (previousCategory !== "all" || !!recentRefreshPromise)) return;
   if (ui.view === "recent" && ui.route === "files" && indexReady.value && !localSearchShown.value) void refreshRecentPage();
   else void reload(false);
@@ -12623,7 +12623,7 @@ async function startWorkspace() {
   }
 }
 
-export async function bootstrap() {
+export async function bootstrap(lockReady?: Promise<void>) {
   document.documentElement.dataset.theme = ui.theme;
   document.documentElement.dataset.skin = ui.skin;
   syncWindowTheme();
@@ -12745,6 +12745,9 @@ export async function bootstrap() {
     );
   }
 
+  // Subscribe before the host acknowledges mount, but don't dispatch a
+  // cold shortcut before its unlocked profile coordinator can be installed.
+  if (lockReady) await lockReady;
   ui.bootError = "";
   let status: DriveStatus;
   try {

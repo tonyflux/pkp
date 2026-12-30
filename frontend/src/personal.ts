@@ -1,17 +1,19 @@
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, onUnmounted, reactive, ref, watch } from "vue";
 import { DriveService, type PersonalStatus } from "../bindings/github.com/tonyflux/pkp/internal/services";
 import { maskLogin } from "./format";
+import { roaming, useRoaming } from "./roaming";
+import { preferences, roamingEditKey } from "./preferences";
 import { t } from "./i18n";
 import {
   accountKey, accountLabel, accounts, appLock, currentAccount, drive, externalOpen, notify,
   nowPlaying, resumePrompt, setLayout, setThemeMode, shortcutReview, ui, workspaceActive,
 } from "./store";
 
-type Dialog = "login" | "restore";
-type Action = "read" | "resume" | "login" | "logout" | "backup" | "restore";
+type Dialog = "login" | "restore" | "roaming";
+type Action = "read" | "resume" | "login" | "logout" | "backup" | "restore" | "enableSync" | "disableSync";
 const account = computed(() => {
   const a = currentAccount.value;
-  return workspaceActive.value && appLock.state && !appLock.state.locked && !accounts.switching &&
+  return (workspaceActive.value || a?.roaming) && appLock.state && !appLock.state.locked && !accounts.switching &&
     drive.status?.configured && !drive.status.needsPassword && a && !a.needsPassword ? a.id : "";
 });
 export const personalOwner = computed(() => {
@@ -28,14 +30,15 @@ export const personalBusy = computed(() => pending.has(account.value));
 const generation = ref(0);
 
 export function openPersonal(dialog: Dialog) {
-  if (personalBusy.value || !personal.status || !account.value) return;
+  if (personalBusy.value || roaming.busy || !personal.status || !account.value) return;
   personal.error = "";
   personal.dialog = dialog;
 }
 
 export async function personalAction(action: Action, automatic = false) {
   const id = account.value;
-  if (!id || personalBusy.value) return;
+  if (!id || personalBusy.value || (roaming.busy && action !== "disableSync" && action !== "logout")) return;
+  if (action === "enableSync" && personal.dialog !== "roaming") return;
   if (action !== "read" && personal.status?.accountId !== id) return;
   if ((action === "login" || action === "restore") && personal.dialog !== action) return;
   if ((action === "backup" || action === "restore") && !personal.status?.signedIn) return;
@@ -46,6 +49,10 @@ export async function personalAction(action: Action, automatic = false) {
   pending.add(id);
   personal.error = "";
   if (action === "restore" || action === "logout") personal.dialog = "";
+  if (action === "disableSync" || action === "logout") {
+    if (personal.status) personal.status.roaming = false;
+    preferences.removeItem(roamingEditKey(id));
+  }
   try {
     if (action === "restore") {
       const { theme, layout } = await DriveService.RestorePreferences(id);
@@ -64,13 +71,16 @@ export async function personalAction(action: Action, automatic = false) {
     let status: PersonalStatus;
     switch (action) {
       case "read": status = await DriveService.PersonalState(id); break;
+      case "enableSync": case "disableSync": status = await DriveService.SetPersonalRoaming(id, action === "enableSync"); break;
       case "resume": status = await DriveService.ResumePersonalLogin(id); break;
       case "backup": status = await DriveService.BackupPreferences(id, { theme: ui.themeMode, layout: ui.layout }); break;
       default: status = await DriveService.SetPersonalLogin(id, action === "login");
     }
     if (!current()) return;
     if (status.accountId !== id) throw new Error(t("发生了意外错误"));
+    if (action === "enableSync" || action === "login") preferences.removeItem(roamingEditKey(id));
     personal.status = status;
+    if (action === "enableSync") personal.dialog = "";
     if (action === "login" || action === "resume") {
       if (!status.signedIn) throw new Error(t("未能登录 PKP，请重试。"));
       personal.dialog = "";
@@ -84,7 +94,7 @@ export async function personalAction(action: Action, automatic = false) {
   } finally {
     // Restore can discover a newer backup from another device. Failure may mean a
     // session ended during renewal; a local refresh mustn't mask the action error.
-    if (current() && (action === "restore" || ((action === "backup" || action === "logout") && personal.error))) {
+    if (current() && (action === "restore" || ((action === "backup" || action === "logout" || action === "disableSync") && personal.error))) {
       const state = await DriveService.PersonalState(id).catch(() => null);
       if (current() && state?.accountId === id) personal.status = state;
     }
@@ -92,9 +102,14 @@ export async function personalAction(action: Action, automatic = false) {
   }
 }
 
-// Mounted only by App, never by the hidden shortcut coordinator or auxiliary windows.
+const visible = ref(false);
+export const personalAvailable = computed(() => workspaceActive.value && !!account.value && visible.value && ui.route !== "player" &&
+  !nowPlaying.value?.shortcut && !shortcutReview.value && !externalOpen.pending.length && !resumePrompt.value);
+
+// MainWindow owns the scheduler even when a shortcut leaves App unmounted.
+// Only the visible workspace may ask for consent or resume a manual login.
 export function usePersonalLogin() {
-  const visible = ref(document.visibilityState === "visible");
+  visible.value = document.visibilityState === "visible";
   const visibility = () => { visible.value = document.visibilityState === "visible"; };
   document.addEventListener("visibilitychange", visibility);
   function reset() {
@@ -103,7 +118,9 @@ export function usePersonalLogin() {
     personal.dialog = "";
     personal.error = "";
   }
-  onBeforeUnmount(() => {
+  // Reset after the coordinator's watchers stop, or a departing account
+  // could recover and resubmit its own still-unacknowledged batch.
+  onUnmounted(() => {
     document.removeEventListener("visibilitychange", visibility);
     reset();
   });
@@ -120,14 +137,11 @@ export function usePersonalLogin() {
     cleanup(() => clearTimeout(timer));
   });
 
-  const available = computed(() => !!account.value && visible.value && ui.route !== "player" &&
-    !nowPlaying.value?.shortcut && !shortcutReview.value && !externalOpen.pending.length && !resumePrompt.value);
-  // A completed resume leaves either a session or an error. Neither is retried
-  // automatically until the current PikPak session changes or the app relocks.
-  watch([generation, available, personalBusy, () => ui.route === "settings" && visible.value], ([, ready, busy, settings]) => {
+  useRoaming(account, generation, personalBusy, visible, personal);
+  // Sync renews its own session. Manual-only accounts resume when visible.
+  watch([generation, personalAvailable, personalBusy, () => workspaceActive.value && ui.route === "settings" && visible.value], ([, ready, busy, settings]) => {
     if (!account.value || busy || personal.error || (!ready && !settings)) return;
     if (!personal.status) void personalAction("read");
-    else if (ready && personal.status.choice === "on" && !personal.status.signedIn) void personalAction("resume", true);
+    else if (ready && personal.status.choice === "on" && !personal.status.signedIn && !personal.status.roaming) void personalAction("resume", true);
   }, { immediate: true });
-  return available;
 }

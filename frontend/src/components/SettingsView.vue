@@ -35,6 +35,7 @@ import tmdbLogo from "../assets/tmdb.svg";
 import { i18n, LOCALES, N_, t, type LanguagePref } from "../i18n";
 import { stamp } from "../format";
 import { personal, personalOwner, personalBusy, personalAction, openPersonal } from "../personal";
+import { cancelPersonalRecovery, roaming, syncPersonalNow } from "../roaming";
 import { edgeDockYPreset } from "../edgedock";
 import { vSlide } from "../slide";
 import {
@@ -671,7 +672,7 @@ onBeforeUnmount(() => {
         <!-- ---------- General ---------- -->
         <template v-if="tab === 'basic'">
           <h2>{{ t("基本") }}</h2>
-          <p class="lead">{{ t("以下选项仅在本机生效，不会自动同步至其他设备。") }}</p>
+          <p class="lead">{{ t("在「账号管理」中开启自动同步，可跨设备使用界面偏好。壁纸和桌面浮窗仅在本机生效。") }}</p>
 
           <div class="card">
             <div class="card-text">
@@ -1094,7 +1095,7 @@ onBeforeUnmount(() => {
 
           <template v-if="personalOwner">
             <h3 class="group" id="personal-title">{{ t("PKP 免密登录") }}</h3>
-            <p class="scope">{{ t("手动备份和恢复主题模式与文件视图（网格或列表）。退出仅停用本机的 PKP 登录，不会退出 PikPak 或删除云盘文件。") }}</p>
+            <p class="scope">{{ t("手动备份仅包含主题模式和文件视图。停用 PKP 登录不会退出 PikPak 或删除云盘文件。") }}</p>
             <section class="card personal" aria-labelledby="personal-title" :aria-busy="personalBusy">
               <div class="card-text">
                 <strong><bdi>{{ personalOwner }}</bdi></strong>
@@ -1104,10 +1105,10 @@ onBeforeUnmount(() => {
               <div class="row-actions">
                 <template v-if="personal.status?.choice === 'on'">
                   <template v-if="personal.status.signedIn">
-                    <button class="pill" :disabled="personalBusy" @click="personalAction('backup')">{{ t("备份偏好") }}</button>
-                    <button class="pill" :disabled="personalBusy" @click="openPersonal('restore')">{{ t("恢复最新备份") }}</button>
+                    <button class="pill" :disabled="personalBusy || roaming.busy" @click="personalAction('backup')">{{ t("备份偏好") }}</button>
+                    <button class="pill" :disabled="personalBusy || roaming.busy" @click="openPersonal('restore')">{{ t("恢复最新备份") }}</button>
                   </template>
-                  <button v-else class="pill" :disabled="personalBusy" @click="personalAction('resume')">{{ t("重试") }}</button>
+                  <button v-else-if="!personal.status.roaming" class="pill" :disabled="personalBusy" @click="personalAction('resume')">{{ t("重试") }}</button>
                   <button class="pill" :disabled="personalBusy" @click="personalAction('logout')">{{ t("停用免密登录") }}</button>
                 </template>
                 <template v-else-if="personal.status">
@@ -1121,6 +1122,21 @@ onBeforeUnmount(() => {
                 <p v-if="personal.error || personal.status?.disableWarning" role="alert">{{ personal.error || personal.status?.disableWarning }}</p>
                 <p v-if="personal.error && personal.status?.choice === 'on' && !personal.status.signedIn">{{ t("若登录凭据已丢失，请先停用，再手动启用以创建新身份。") }}</p>
               </div>
+            </section>
+            <section v-if="personal.status?.choice === 'on'" class="card personal" aria-labelledby="roaming-title">
+              <div class="card-text">
+                <strong id="roaming-title">{{ t("自动同步偏好与播放历史") }}</strong>
+                <span>{{ t("同步语言、外观、文件视图、倍速、清晰度、字幕和音轨语言等偏好，以及此账号最近 50 条 PKP 播放记录与进度。") }}</span>
+              </div>
+              <Toggle :model-value="!!personal.status.roaming" :label="t('自动同步偏好与播放历史')" :disabled="personalBusy"
+                @update:model-value="$event ? openPersonal('roaming') : personalAction('disableSync')" />
+              <div v-if="personal.status.roaming" class="cloud-config">
+                <span role="status">{{ roaming.manual ? t("正在核对云端记录，积压较多时可能需要几分钟。") : roaming.busy ? t("正在同步") : roaming.error ? t("同步未完成，将自动重试") : roaming.syncedAt ? t("上次同步：{time}", { time: stamp(roaming.syncedAt) }) : t("等待同步") }}</span>
+                <button v-if="roaming.manual" class="pill" @click="cancelPersonalRecovery">{{ t("取消") }}</button>
+                <button v-else class="pill" :disabled="roaming.busy || personalBusy" @click="syncPersonalNow">{{ t("立即同步") }}</button>
+                <p v-if="!roaming.busy && roaming.error" role="alert">{{ roaming.error }}</p>
+              </div>
+              <button v-else-if="personal.status.disableWarning" class="pill" :disabled="personalBusy" @click="personalAction('disableSync')">{{ t("重试") }}</button>
             </section>
           </template>
 
