@@ -297,12 +297,11 @@ type DriveService struct {
 	current        *accountSession
 	shortcutID     uint64 // high-water mark, including stops received before submission
 	shortcutCancel context.CancelCauseFunc
-	// idxMu serialises index swaps. Closing an index waits for its walk,
-	// which may be mid-request, so the swap cannot run under mu.
-	idxMu sync.Mutex
+	restoring      sync.WaitGroup
 	// settingsMu serialises settings.json, accountsMu accounts.json.
-	settingsMu sync.Mutex
-	accountsMu sync.Mutex
+	settingsMu   sync.Mutex
+	lastSettings *decodedSettings
+	accountsMu   sync.Mutex
 	// signIn is the sign-in in flight, which CancelSignIn can call off.
 	signInMu       sync.Mutex
 	signIn         *signInAttempt
@@ -406,12 +405,13 @@ func NewDriveService(opts DriveOptions, player *PlayerService) *DriveService {
 	}
 	// Network & Proxy before anything goes out: the first API call, the token
 	// refresh behind it and every later request follow the saved proxy.
-	d.installProxy(d.LocalSettings())
+	settings := d.LocalSettings()
+	d.installProxy(settings)
 	if player != nil {
 		// Before ServiceStartup, so before anything plays.
 		player.onStall = d.autoStepDown
 		player.onPlayback = d.notePlayback
-		_ = player.setSubtitleStyle(d.LocalSettings().SubtitleStyle)
+		_ = player.setSubtitleStyle(settings.SubtitleStyle)
 		if opts.SubsrelayURL != "" && pcm.Supported {
 			if client, err := subsrelay.New(opts.SubsrelayURL); err != nil {
 				log.Warn("drive: AI subtitles are unavailable", "error", err)
@@ -561,6 +561,7 @@ func (d *DriveService) shuttingDown() bool {
 // position it records.
 func (d *DriveService) ServiceShutdown() error {
 	d.stopping.Store(true)
+	d.restoring.Wait()
 	d.stopShortcuts(context.Canceled)
 	d.closeMCP()
 	d.CancelSignIn()
@@ -1716,11 +1717,12 @@ func sessionEnded(err error) bool {
 // it in the meantime stands. Only invalidation and closing the old index
 // need to exclude another index swap, never callbacks or UI dispatch.
 func (d *DriveService) expire(s *accountSession, client *drive.Client) {
-	d.idxMu.Lock()
+	s.ensureQueues()
+	s.idxMu.Lock()
 	s.mu.Lock()
 	if client == nil || s.client != client {
 		s.mu.Unlock()
-		d.idxMu.Unlock()
+		s.idxMu.Unlock()
 		return
 	}
 	uploads, downloads := s.uploads, s.downloads
@@ -1731,7 +1733,7 @@ func (d *DriveService) expire(s *accountSession, client *drive.Client) {
 	epoch := s.sessionEpoch.Add(1)
 	s.mu.Unlock()
 	d.closeIndexLocked(s)
-	d.idxMu.Unlock()
+	s.idxMu.Unlock()
 
 	d.log.Warn("drive: session expired, sign-in required", "account", s.key)
 	if uploads != nil {
@@ -1772,8 +1774,8 @@ func (d *DriveService) apiBaseURL() string {
 // under idxMu so that two sign-ins cannot interleave their close and open
 // and leave a loop writing into a closed store.
 func (d *DriveService) replaceIndex(s *accountSession, client *drive.Client) {
-	d.idxMu.Lock()
-	defer d.idxMu.Unlock()
+	s.idxMu.Lock()
+	defer s.idxMu.Unlock()
 
 	// The client is published before installSession gets here. A late swap
 	// must neither reopen an expired client nor close its successor's index.

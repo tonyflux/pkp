@@ -150,14 +150,20 @@ type accountSession struct {
 	// replaced without asking.
 	password      string
 	needsPassword bool
-	idx           *indexSession
+
+	// Immutable after publication. A first reader can take over a background
+	// restore, without waiting for other accounts or seeing half a journal.
+	warmQueues func()
+	warmIndex  func()
+	idxMu      sync.Mutex // serializes index swaps without holding mu across I/O
+	idx        *indexSession
 	// uploads is the account's queue. While the session needs a password
 	// it is a closed one that only lists what is waiting.
 	uploads *upload.Queue
 	// downloads is the account's Download to Computer queue; while the session needs
 	// a password, a closed one that only lists the records.
 	downloads *download.Queue
-	plays     *playLog
+	plays     func() *playLog
 	// licenseMu serializes explicit .pkp/license.json cloud operations for this session.
 	licenseMu sync.Mutex
 	// licenseGeneration also fences re-logins that reuse the client.
@@ -184,12 +190,22 @@ func (s *accountSession) api() (*drive.Client, error) {
 }
 
 func (s *accountSession) index() *indexSession {
+	if s.warmIndex != nil {
+		s.warmIndex()
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.idx
 }
 
+func (s *accountSession) ensureQueues() {
+	if s.warmQueues != nil {
+		s.warmQueues()
+	}
+}
+
 func (s *accountSession) queue() *upload.Queue {
+	s.ensureQueues()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.uploads
@@ -198,6 +214,7 @@ func (s *accountSession) queue() *upload.Queue {
 // liveQueue is the queue for actions that reach the server, which an
 // account whose session ended cannot take.
 func (s *accountSession) liveQueue() (*upload.Queue, error) {
+	s.ensureQueues()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	switch {
@@ -210,6 +227,7 @@ func (s *accountSession) liveQueue() (*upload.Queue, error) {
 }
 
 func (s *accountSession) downloadQueue() *download.Queue {
+	s.ensureQueues()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.downloads
@@ -218,6 +236,7 @@ func (s *accountSession) downloadQueue() *download.Queue {
 // liveDownloads is the download queue for actions that reach the drive,
 // which an account whose session ended cannot take.
 func (s *accountSession) liveDownloads() (*download.Queue, error) {
+	s.ensureQueues()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	switch {
@@ -232,7 +251,15 @@ func (s *accountSession) liveDownloads() (*download.Queue, error) {
 func (s *accountSession) playLog() *playLog {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.plays
+	if s.plays == nil {
+		return nil
+	}
+	return s.plays()
+}
+
+func (d *DriveService) lazyPlays(key string) func() *playLog {
+	path, log := d.playsPath(key), d.log
+	return sync.OnceValue(func() *playLog { return openPlayLog(path, log) })
 }
 
 // touch records that the account is on screen now.
@@ -358,6 +385,7 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 	if d.byKey(id) != s {
 		return d.Status(), errNoSuchAccount
 	}
+	s.ensureQueues()
 	// Resolve accepted sync writes while this account's queues and credentials
 	// are still available. Removing a relation never deletes completed files.
 	manager, err := d.syncManager()
@@ -377,14 +405,14 @@ func (d *DriveService) RemoveAccount(id string) (DriveStatus, error) {
 		}
 	}
 
-	d.idxMu.Lock()
+	s.idxMu.Lock()
 	s.mu.Lock()
 	uploads, downloads := s.uploads, s.downloads
 	s.client, s.uploads, s.downloads, s.plays, s.password = nil, nil, nil, nil, ""
 	s.sessionEpoch.Add(1)
 	s.mu.Unlock()
 	d.closeIndexLocked(s)
-	d.idxMu.Unlock()
+	s.idxMu.Unlock()
 	if uploads != nil {
 		uploads.Forget()
 	}
@@ -722,33 +750,62 @@ func (d *DriveService) restore() error {
 		return d.configErr
 	}
 	file := d.loadAccounts()
+	if len(file.Accounts) == 0 {
+		return drive.ErrNoCredentials
+	}
+	settings := d.LocalSettings()
+	list := make([]*accountSession, 0, len(file.Accounts))
+	seen := make(map[string]bool, len(file.Accounts))
 	for _, rec := range file.Accounts {
-		if rec.Key == "" || d.byKey(rec.Key) != nil {
+		if rec.Key == "" || seen[rec.Key] {
 			continue
 		}
+		seen[rec.Key] = true
 		if rec.DeviceID == "" {
 			rec.DeviceID = drive.DeviceIDFor(rec.Login)
 		}
-		s := &accountSession{key: rec.Key, rec: rec}
-		d.mu.Lock()
-		d.accounts = append(d.accounts, s)
-		d.mu.Unlock()
+		s := &accountSession{key: rec.Key, rec: rec, plays: d.lazyPlays(rec.Key)}
 		d.resume(s)
+		if client, tokens := s.client, s.tokens; client != nil {
+			s.warmQueues = sync.OnceFunc(func() { d.attachQueues(s, tokens, client, &settings) })
+			s.warmIndex = sync.OnceFunc(func() { d.replaceIndex(s, client) })
+		} else {
+			s.warmQueues = sync.OnceFunc(func() { d.parkQueues(s) })
+		}
+		list = append(list, s)
+	}
+	if len(list) == 0 {
+		return drive.ErrNoCredentials
 	}
 	d.mu.Lock()
-	d.current = d.byKeyLocked(file.Current)
-	if d.current == nil && len(d.accounts) > 0 {
-		d.current = d.fallbackLocked()
+	// Account removal mutates the live slice; the worker owns its snapshot.
+	d.accounts = slices.Clone(list)
+	current := d.byKeyLocked(file.Current)
+	if current == nil {
+		current = d.fallbackLocked()
 	}
-	empty := d.current == nil
+	d.current = current
 	d.mu.Unlock()
-	if empty {
-		return drive.ErrNoCredentials
+
+	// The first offline listing must never fall back to the network. Keep
+	// all secondary indexes and recovery workers live even without a reader.
+	current.index()
+	d.restoring.Go(current.ensureQueues)
+	if len(list) > 1 {
+		d.restoring.Go(func() {
+			for _, s := range list {
+				if s != current {
+					s.index()
+					s.ensureQueues()
+				}
+			}
+		})
 	}
 	return nil
 }
 
-// resume restores one account's session from its credentials file.
+// resume resolves identity and password requirements before publishing the
+// account list. Journals and SQLite are independent of that decision.
 func (d *DriveService) resume(s *accountSession) {
 	rec := s.record()
 	tokens := d.newTokenManager(s, rec.DeviceID, d.profile(), d.credentialsStore(s.key))
@@ -781,17 +838,15 @@ func (d *DriveService) resume(s *accountSession) {
 	case stored.RefreshToken != "" || (rec.AutoSignIn && d.rememberedPassword(s) != ""):
 		// Auto Sign-In without a refresh token signs in with the remembered
 		// password on the first call, the token manager's last rung.
-		if err := d.buildSession(s, tokens); err == nil {
+		if client, err := d.newSessionClient(tokens); err == nil {
+			s.tokens, s.client = tokens, client
 			return
 		} else {
 			d.log.Warn("drive: could not restore a session", "account", s.key, "error", err)
 		}
 	}
-	s.mu.Lock()
 	s.tokens = tokens
 	s.needsPassword = true
-	s.mu.Unlock()
-	d.parkQueues(s)
 }
 
 // newTokenManager builds the token manager of an account's session. The
@@ -833,6 +888,12 @@ func (d *DriveService) newSessionClient(tokens *drive.TokenManager) (*drive.Clie
 // installSession has no fallible setup; callers hold no account-list lock here
 // because queue shutdown may call back into the service.
 func (d *DriveService) installSession(s *accountSession, tokens *drive.TokenManager, client *drive.Client) {
+	s.ensureQueues()
+	// Finish any old startup open before the new client's loops can call
+	// index() themselves during a subsequent close.
+	if s.warmIndex != nil {
+		s.warmIndex()
+	}
 
 	// The old queues write their journals before the new ones read them:
 	// they are the same files. Close waits on jobs that call back into the
@@ -848,6 +909,14 @@ func (d *DriveService) installSession(s *accountSession, tokens *drive.TokenMana
 		oldDownloads.Close()
 	}
 	settings := d.LocalSettings()
+	d.attachQueues(s, tokens, client, &settings)
+	d.replaceIndex(s, client)
+	if manager, err := d.syncManager(); err == nil {
+		manager.AccountAvailable(s.key)
+	}
+}
+
+func (d *DriveService) attachQueues(s *accountSession, tokens *drive.TokenManager, client *drive.Client, settings *LocalSettings) {
 	uploads := upload.New(client, settings.ParallelUploads, func(t upload.Task) { d.publishUpload(s, t) })
 	downloads := download.New(client, download.Options{
 		Parallel:  settings.ParallelDownloads,
@@ -855,6 +924,7 @@ func (d *DriveService) installSession(s *accountSession, tokens *drive.TokenMana
 		UserAgent: tokens.Profile().UserAgent,
 		OnChange:  func(t download.Task) { d.publishDownload(s, t) },
 	})
+	uploads.OnRemove, downloads.OnRemove = d.transferRemoved, d.transferRemoved
 	if d.configErr == nil {
 		uploads.Open(d.accountFile(s.key, "uploads-", ".json"), d.log)
 		downloads.Open(d.accountFile(s.key, "downloads-", ".json"), d.log)
@@ -867,16 +937,13 @@ func (d *DriveService) installSession(s *accountSession, tokens *drive.TokenMana
 	s.uploads = uploads
 	s.downloads = downloads
 	s.needsPassword = false
-	uploads.RecoverCleanup()
+	if !d.shuttingDown() {
+		uploads.RecoverCleanup()
+	}
 	if s.plays == nil {
-		s.plays = openPlayLog(d.playsPath(s.key), d.log)
+		s.plays = d.lazyPlays(s.key)
 	}
 	s.mu.Unlock()
-
-	d.replaceIndex(s, client)
-	if manager, err := d.syncManager(); err == nil {
-		manager.AccountAvailable(s.key)
-	}
 }
 
 // parkQueues lists an account's transfer records while it cannot run them:
@@ -885,6 +952,7 @@ func (d *DriveService) installSession(s *accountSession, tokens *drive.TokenMana
 func (d *DriveService) parkQueues(s *accountSession) {
 	uploads := upload.New(parkedBackend{}, 1, nil)
 	downloads := download.New(parkedBackend{}, download.Options{Parallel: 1, Threads: 1})
+	downloads.OnRemove = d.transferRemoved
 	if d.configErr == nil {
 		uploads.Open(d.accountFile(s.key, "uploads-", ".json"), d.log)
 		downloads.Open(d.accountFile(s.key, "downloads-", ".json"), d.log)
@@ -897,9 +965,6 @@ func (d *DriveService) parkQueues(s *accountSession) {
 	}
 	if s.downloads == nil {
 		s.downloads = downloads
-	}
-	if s.plays == nil {
-		s.plays = openPlayLog(d.playsPath(s.key), d.log)
 	}
 	s.mu.Unlock()
 }

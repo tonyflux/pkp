@@ -1,8 +1,10 @@
 package services
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -294,6 +296,13 @@ func (d *DriveService) updateSettings(change func(*LocalSettings)) error {
 	return d.writeSettings(s)
 }
 
+// Reuse only the decoding, not the disk read or environment-dependent
+// defaults. Even an in-place edit with unchanged size and mtime must win.
+type decodedSettings struct {
+	data []byte
+	raw  LocalSettings
+}
+
 // readSettings loads the file over the defaults; settingsMu must be held.
 func (d *DriveService) readSettings() LocalSettings {
 	s := defaultLocalSettings
@@ -302,11 +311,18 @@ func (d *DriveService) readSettings() LocalSettings {
 	}
 	data, err := os.ReadFile(d.settingsPath())
 	if err != nil {
+		d.lastSettings = nil
 		if !errors.Is(err, os.ErrNotExist) {
 			d.log.Warn("drive: settings unreadable, using defaults", "error", err)
 		}
 		return settled(s)
 	}
+	if last := d.lastSettings; last != nil && bytes.Equal(last.data, data) {
+		s = last.raw
+		s.AICapabilities = maps.Clone(s.AICapabilities)
+		return settled(s)
+	}
+	d.lastSettings = nil
 	stored := struct {
 		*LocalSettings
 		UsageStatsEnabled    *bool `json:"usageStatsEnabled"`
@@ -328,6 +344,10 @@ func (d *DriveService) readSettings() LocalSettings {
 		s.UsageStatsNoticeSeen = *stored.UsageStatsNoticeSeen
 	} else {
 		s.UsageStatsNoticeSeen = stored.UsageStatsChoiceMade || stored.UsageStatsEnabled != nil
+	}
+	if len(data) <= 64<<10 {
+		d.lastSettings = &decodedSettings{data: data, raw: s}
+		s.AICapabilities = maps.Clone(s.AICapabilities)
 	}
 	return settled(s)
 }
