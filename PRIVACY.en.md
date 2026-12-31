@@ -96,7 +96,7 @@ Migration can preserve only identifiable opt-out records. If an older save omitt
 
 On upgrade, a retained legacy pending date with a positive launch or feature count becomes one presence marker, including use across midnight without restarting. The migration removes feature names and frequencies locally.
 
-In v1.0.7, usage reports include a random installation ID, version, OS, architecture, language, local dates and one `app.open: 1` marker per active day. Startup, refocusing after midnight and foreground checks mark the day. Background residency and retries do not create new active days.
+Since v1.0.7, usage reports include a random installation ID, version, OS, architecture, language, local dates and one `app.open: 1` marker per active day. Startup, refocusing after midnight and foreground checks mark the day. Background residency and retries do not create new active days.
 
 When signed in, each installation uses at most one account per day. The client computes truncated SHA-256 hashes of its user ID with the public calendar day and month (`user_day`, `user_month`) to deduplicate across devices and reinstalls. These pseudonymous identifiers can link the same account within a day or month; they are not anonymous. The random installation ID links days on one installation. Signing out does not erase previously recorded hashes. **Usage reports exclude raw user IDs, logins, individual actions, usage counts, logs, filenames, paths, searches, prompts and file contents.** Older versions may still send feature counts; previously received records are not automatically deleted.
 

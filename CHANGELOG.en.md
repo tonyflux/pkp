@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+## 1.0.8 · 2026-12-31
+
+- Improve startup, large-folder browsing, transfers, readers and playback performance while reducing background resource use.
 - Fixed `/.pkp` lookup failures that could block passwordless sign-in, preference and playback sync, and license recovery. Separate messages now identify drive request failures, folder conflicts and invalid credentials. Retrying does not require deleting files.
 - Reduced repeated `/.pkp` lookups on large drives. Recheck identity in Accounts after resolving a conflict without restarting PKP. Failed syncs refresh sign-in status. License recovery retries after network failures and keeps the verified previous copy during replacement.
 
