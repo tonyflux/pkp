@@ -139,6 +139,12 @@ func (f *licenseFixture) serveDrive(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/drive/v1/files" && r.Method == http.MethodGet {
 		q := r.URL.Query()
 		parent := q.Get("parent_id")
+		var filters drive.Filters
+		if json.Unmarshal([]byte(q.Get("filters")), &filters) != nil || filters["name"] != nil || filters["trashed"]["eq"] != false {
+			// A business error need not arrive as HTTP 400.
+			writeLicenseJSON(w, map[string]string{"error": "file_invalid_file_filters"})
+			return
+		}
 		page := drive.FileList{Files: []drive.File{}}
 		id := shortcutLookupID(r)
 		for _, file := range f.files[user] {
@@ -215,6 +221,19 @@ func (f *licenseFixture) serveDrive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Error(w, "unexpected mutation", http.StatusBadRequest)
+}
+
+// Put the real root listing after a case-sensitive near match, including
+// on a new drive where the second page will be empty.
+func (f *licenseFixture) paginateRoot() {
+	f.api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.Method == http.MethodGet && r.URL.Path == "/drive/v1/files" && q.Get("parent_id") == "" && q.Get("page_token") == "" {
+			writeLicenseJSON(w, drive.FileList{Files: []drive.File{{ID: "other", Kind: drive.KindFile, Name: ".PKP"}}, NextPageToken: "more"})
+			return
+		}
+		f.serveDrive(w, r)
+	})
 }
 
 func (f *licenseFixture) signDoc(userID, roamToken string, issuedAt, expiresAt time.Time, features []string) LicenseDocument {
@@ -536,21 +555,21 @@ func TestLicensePublicErrorsHideTransportDetails(t *testing.T) {
 	f.contentLink = f.api.URL + "/%zz?signature=secret"
 	f.mu.Unlock()
 	st, err := d.ActivateLicense(t.Context(), key, "PKP-VALID-CODE-1234", true)
-	if err != nil || !st.Active || st.CloudSaved || st.CloudError != errLicenseUnconfirmed.Error() {
+	if err != nil || !st.Active || st.CloudSaved || st.CloudError != errCloudRequest.Error() {
 		t.Fatalf("activation read-back = %+v, %v", st, err)
 	}
 	st, err = d.SyncLicenseToCloud(t.Context(), key)
-	if err != nil || !st.Active || st.CloudSaved || st.Source != "local" || st.CloudError != errLicenseUnconfirmed.Error() {
+	if err != nil || !st.Active || st.CloudSaved || st.Source != "local" || st.CloudError != errCloudRequest.Error() {
 		t.Fatalf("manual sync = %+v, %v", st, err)
 	}
 	f.mu.Lock()
 	f.seedCloudLicense("user-a", f.signDoc("user-a", "new", f.now, f.now.Add(time.Hour), nil))
 	f.mu.Unlock()
-	if st, err = d.CheckLicense(t.Context(), key); err != nil || !st.Active || st.CloudError != errLicenseUnconfirmed.Error() {
+	if st, err = d.CheckLicense(t.Context(), key); err != nil || !st.Active || st.CloudError != errCloudRequest.Error() {
 		t.Fatalf("local fallback = %+v, %v", st, err)
 	}
 	d.removeLocalLicense(key)
-	if st, err = d.CheckLicense(t.Context(), key); st.Active || err != errLicenseUnconfirmed {
+	if st, err = d.CheckLicense(t.Context(), key); st.Active || err != errCloudRequest {
 		t.Fatalf("cloud-only check = %+v, %v", st, err)
 	}
 	d.licenseAPI = srv.URL + "/%zz?signature=secret"
@@ -563,6 +582,8 @@ func TestLicenseErrorPreservesSafeCategories(t *testing.T) {
 	secret := errors.New("OSS: signed URL, sts=secret")
 	for _, tc := range []struct{ cause, want error }{
 		{errLicenseUnconfirmed, errLicenseUnconfirmed},
+		{errCloudConflict, errCloudConflict},
+		{&drive.APIError{Status: 200, Name: "file_invalid_file_filters"}, errCloudRequest},
 		{licenseDenial("license_revoked"), errLicenseRevoked},
 		{&drive.APIError{Status: 429, Description: "secret"}, errLicenseRateLimited},
 		{&drive.APIError{Status: 401, Description: "secret"}, errLicenseIdentity},

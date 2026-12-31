@@ -188,7 +188,7 @@ func TestPKPIdentitySimultaneousDevices(t *testing.T) {
 				case <-r.Context().Done():
 					return
 				}
-				writeLicenseJSON(w, drive.FileList{})
+				writeLicenseJSON(w, drive.FileList{Files: []drive.File{}})
 				return
 			}
 		}
@@ -204,7 +204,7 @@ func TestPKPIdentitySimultaneousDevices(t *testing.T) {
 }
 
 func TestPKPIdentityStageCleanup(t *testing.T) {
-	for _, mode := range []string{"create response", "upload", "corrupt", "rename", "lost rename response", "cleanup offline"} {
+	for _, mode := range []string{"create response", "upload", "corrupt", "rename", "rename transport", "lost rename response", "cleanup offline"} {
 		t.Run(mode, func(t *testing.T) {
 			f, _ := newLicenseFixture(t)
 			var healthy atomic.Bool
@@ -226,6 +226,9 @@ func TestPKPIdentityStageCleanup(t *testing.T) {
 						w.WriteHeader(403)
 						return
 					case r.Method == "PATCH":
+						if mode == "rename transport" {
+							panic(http.ErrAbortHandler)
+						}
 						if mode == "lost rename response" {
 							f.serveDrive(httptest.NewRecorder(), r)
 						}
@@ -245,7 +248,11 @@ func TestPKPIdentityStageCleanup(t *testing.T) {
 				}
 				return
 			}
-			identityState(t, d, key, "offline")
+			want := "drive"
+			if mode == "corrupt" {
+				want = "offline"
+			}
+			identityState(t, d, key, want)
 			if mode == "cleanup offline" {
 				if err := d.ServiceShutdown(); err != nil {
 					t.Fatal(err)
@@ -312,7 +319,7 @@ func TestPKPIdentityRejectsInsecureTransfers(t *testing.T) {
 	s := d.byKey(key)
 	op := cloudOp{d: d, s: s, client: s.client, user: s.rec.UserID, generation: s.cloudGeneration}
 	for _, link := range []string{other.URL, f.api.URL + "/redirect"} {
-		if _, err := op.download(t.Context(), &drive.File{Phase: drive.PhaseComplete, WebContentLink: link}); !errors.Is(err, errLicenseUnconfirmed) {
+		if _, err := op.download(t.Context(), &drive.File{Phase: drive.PhaseComplete, WebContentLink: link}); !errors.Is(err, errCloudUnconfirmed) {
 			t.Fatalf("accepted insecure read: %v", err)
 		}
 	}
@@ -335,6 +342,22 @@ func TestPKPIdentityCleanupDoesNotTrashRepurposedFiles(t *testing.T) {
 		if f.trashCalls != 0 {
 			t.Fatal("trashed a file not matching the recorded slot")
 		}
+	}
+}
+
+func TestPKPIdentityDriveUnavailable(t *testing.T) {
+	f, _ := newLicenseFixture(t)
+	f.api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/drive/v1/files" {
+			writeLicenseJSON(w, map[string]string{"error": "file_invalid_file_filters"})
+			return
+		}
+		f.serveDrive(w, r)
+	})
+	d := startIdentity(t, f, t.TempDir(), identityServer(t, nil), "")
+	a := identityState(t, d, signInIdentity(t, d), "drive")
+	if a.PKPID != "" || a.NeedsPassword || len(f.writes) != 0 || f.trashCalls != 0 {
+		t.Fatal("failed listing changed identity, drive files or the PikPak session")
 	}
 }
 

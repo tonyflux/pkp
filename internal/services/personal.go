@@ -17,8 +17,8 @@ var (
 	errPersonalOff     = i18n.New("请先在账号管理中登录 PKP")
 	errPersonalSave    = i18n.New("无法保存 PKP 登录选择，请检查本机存储权限")
 	errPersonalDisable = i18n.New("本次运行已停用 PKP 自动登录，但未能保存。重启后可能恢复，请检查本机存储权限后重试。")
-	errPersonalDrive   = i18n.New("无法确认云盘中的 PKP 数据，请检查 /.pkp 后重试")
-	errPersonalKey     = i18n.New("PKP 登录凭据缺失或不匹配，请检查 /.pkp/login.json。要重新设置，请先退出 PKP")
+	errPersonalDrive   = i18n.New("无法验证云端 PKP 数据，请稍后重试。请勿删除 /.pkp 中的文件。")
+	errPersonalKey     = i18n.New("PKP 登录凭据缺失、无效或与当前账号不符。请核对 /.pkp/login.json，若误删请先从回收站恢复。")
 	errPersonalBackup  = i18n.New("没有可用的界面偏好备份，请先备份或检查 /.pkp")
 )
 
@@ -87,6 +87,7 @@ func (s *accountSession) resetPersonalLocked() {
 	}
 	s.personal = personalSession{}
 	s.roamingRead = nil
+	s.cloudRoot = nil
 }
 
 func (d *DriveService) stopWorkspaceOperations(cause error) {
@@ -476,10 +477,14 @@ func (d *DriveService) withPersonal(ctx context.Context, account string, mode pe
 
 // Do not let CDN URLs, API error bodies or temporary OSS grants reach JS.
 func personalError(err error) error {
-	for _, known := range []error{errPersonalKey, errPersonalService, errPersonalAuth, errPersonalBackup, errPersonalConflict, errLicenseRateLimited, errLicenseIdentity, errRoamingSave, errRoamingRecovery, errRoamingJournal, drive.ErrPasswordRequired} {
+	for _, known := range []error{
+		errPersonalKey, errPersonalService, errPersonalAuth, errPersonalBackup, errPersonalConflict,
+		errLicenseRateLimited, errLicenseIdentity, errRoamingSave, errRoamingRecovery, errRoamingJournal,
+		drive.ErrPasswordRequired, drive.ErrNoCredentials, errNoSuchAccount, errPersonalOff,
+	} {
 		if errors.Is(err, known) {
 			return known
 		}
 	}
-	return errPersonalDrive
+	return cloudRequestError(err, errPersonalDrive)
 }

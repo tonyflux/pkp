@@ -140,7 +140,7 @@ func TestLicenseRecoveryCloudReadFailures(t *testing.T) {
 			pending := true
 			cache, err := op.roam(context.Background(), "", &pending)
 			if problem == "root conflict" {
-				if !errors.Is(err, errLicenseConflict) {
+				if !errors.Is(err, errCloudConflict) {
 					t.Fatalf("lost identity conflict: %v", err)
 				}
 			} else if err != nil || cache.Login != login {
@@ -207,6 +207,29 @@ func TestLicenseRecoveryBrokenCloudGuards(t *testing.T) {
 	defer f.mu.Unlock()
 	if err != nil || !st.Active || st.Source != "local" || st.VerifiedMode != "offline" || st.CloudError == "" || len(f.apiCalls) != 1 {
 		t.Fatalf("rate limited: %+v, %v, calls=%v", st, err, f.apiCalls)
+	}
+}
+
+func TestLicenseRecoveryRetriesUnreadableCloudWithBrokenLocalCopy(t *testing.T) {
+	f, server := newLicenseFixture(t)
+	d, key, _ := startLicenseService(t, f, server.URL, f.pub)
+	op := rootReader(d, d.byKey(key))
+	expired := f.signDoc("user-a", "old", f.now.Add(-time.Hour), f.now, nil)
+	if err := d.writeLocalLicense(key, expired); err != nil {
+		t.Fatal(err)
+	}
+	st, err := op.checkLicense(t.Context(), "", nil, errCloudRequest)
+	if !st.retry || st.Active || err != errLicenseExpired {
+		t.Fatalf("temporary outage with expired local copy: %+v %v", st, err)
+	}
+	id := f.seedCloudLicense("user-a", f.signDoc("user-a", "new", f.now, f.now.Add(time.Hour), nil))
+	other := f.files["user-a"][id]
+	other.ID = "unrelated"
+	other.Name = licenseBackupName
+	f.files["user-a"][other.ID] = other
+	st, err = d.CheckLicense(t.Context(), key)
+	if err != nil || !st.Active || st.CloudSaved || st.CloudError != errLicenseConflict.Error() || f.trashCalls != 0 || len(f.writes) != 0 {
+		t.Fatalf("read-only recovery hid a pending replacement: %+v %v", st, err)
 	}
 }
 

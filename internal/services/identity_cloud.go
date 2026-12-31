@@ -43,6 +43,9 @@ func identityFor(secret []byte, user string) identityLogin {
 // The Worker lease outlives the entire 45s attempt. Neither the user's
 // PikPak ID nor the folder ID leaves the device in the claim request.
 func (op *cloudOp) createIdentity(ctx context.Context, base, folder string) (*drive.File, identityLogin, error) {
+	if err := op.confirmRoot(ctx, folder); err != nil {
+		return nil, identityLogin{}, err
+	}
 	scope := sha256.Sum256([]byte("pkp-claim-v1\x00" + op.user + "\x00" + folder))
 	var claim struct {
 		Claimed bool `json:"claimed"`
@@ -64,7 +67,7 @@ func (op *cloudOp) createIdentity(ctx context.Context, base, folder string) (*dr
 				return file, identityLogin{}, err
 			}
 		}
-		return nil, identityLogin{}, errLicenseUnconfirmed
+		return nil, identityLogin{}, errCloudUnconfirmed
 	}
 	if err != nil || !claim.Claimed {
 		return nil, identityLogin{}, identityServiceError(status, err)
@@ -99,6 +102,7 @@ func (op *cloudOp) createIdentity(ctx context.Context, base, folder string) (*dr
 	// PikPak rejects a duplicate rename. Read back even on error: the
 	// winner might be another client, or our response may have been lost.
 	_, renameErr := op.client.Rename(ctx, staged, identityFile)
+	renameErr = cloudRequest(renameErr)
 	if sessionEnded(renameErr) {
 		return nil, identityLogin{}, renameErr
 	}
@@ -108,7 +112,7 @@ func (op *cloudOp) createIdentity(ctx context.Context, base, folder string) (*dr
 		return nil, identityLogin{}, err
 	}
 	if file == nil || file.Phase != drive.PhaseComplete {
-		return nil, identityLogin{}, errors.Join(errLicenseUnconfirmed, renameErr)
+		return nil, identityLogin{}, errors.Join(errCloudUnconfirmed, renameErr)
 	}
 	if file.ID != staged {
 		return file, identityLogin{}, nil
@@ -129,7 +133,7 @@ func (op *cloudOp) cloudIdentity(ctx context.Context, base, folder string, file 
 		}
 	}
 	if file.Kind != drive.KindFile {
-		return identityCache{}, errLicenseConflict
+		return identityCache{}, errCloudConflict
 	}
 	if login.ID == "" {
 		raw, err := op.read(ctx, file.ID, folder, identityFile)
@@ -150,19 +154,20 @@ func (op *cloudOp) cloudIdentity(ctx context.Context, base, folder string, file 
 
 // One walk for both credentials. Only a shared license check needs to
 // serialize with activation, from the directory listing to the cache write.
-func (op *cloudOp) roam(ctx context.Context, base string, license *bool) (identityCache, error) {
+// Keep staged upload metadata local to the attempt, not across retries.
+func (op cloudOp) roam(ctx context.Context, base string, license *bool) (identityCache, error) {
 	if *license {
 		op.s.licenseMu.Lock()
 	}
 	folder, err := op.rootFolder(ctx, true)
 	var id, lic cloudEntry
 	if err == nil {
-		err = op.lookup(ctx, folder, map[string]*cloudEntry{identityFile: &id, licenseFileName: &lic})
+		lic, err = op.lookupLicense(ctx, folder, &id)
 	}
 	if *license {
 		*license = false
 		if err != nil {
-			lic.err = err // Ignore any partial directory listing.
+			lic = cloudEntry{err: err} // Ignore any partial directory listing.
 		}
 		_, checkErr := op.checkLicense(ctx, folder, lic.file, lic.err)
 		op.s.licenseMu.Unlock()

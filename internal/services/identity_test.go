@@ -179,7 +179,11 @@ func TestPKPIdentityRejectsConflictsWithoutOverwrite(t *testing.T) {
 			d := startIdentity(t, f, t.TempDir(), server, "")
 			key := signIn(t, d, SignInRequest{Login: "a@example.com", Password: "pw-a"}).Account.ID
 			approveIdentity(t, d, key)
-			if a := identityState(t, d, key, "conflict"); a.PKPID != "" || len(f.writes) != 0 || f.trashCalls != 0 || !d.Status().Configured {
+			want := "conflict"
+			if kind == "malformed" || kind == "copied" {
+				want = "invalid"
+			}
+			if a := identityState(t, d, key, want); a.PKPID != "" || len(f.writes) != 0 || f.trashCalls != 0 || !d.Status().Configured {
 				t.Fatal("bad identity replaced, accepted, or blocked PikPak")
 			}
 		})

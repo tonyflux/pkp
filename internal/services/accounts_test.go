@@ -560,13 +560,14 @@ func TestRemovingAccountsLeavesNoTrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	denials := svc.accountFile(a, "license-denials-", ".json")
-	for _, path := range []string{denials, denials + ".tmp"} {
+	stage := svc.accountFile(a, "license-stage-", ".json")
+	for _, path := range []string{denials, denials + ".tmp", stage, stage + ".tmp"} {
 		if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	files := []string{
-		denials, denials + ".tmp",
+		denials, denials + ".tmp", stage, stage + ".tmp",
 		svc.credentialsPath(a),
 		svc.accountFile(a, "plays-", ".json"),
 		journal,

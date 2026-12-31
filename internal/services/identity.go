@@ -172,6 +172,49 @@ func (d *DriveService) startPKP(s *accountSession, recoverLicense bool) {
 	})
 }
 
+func (d *DriveService) initialPKPDelay() time.Duration {
+	if d.pkpRetryDelay > 0 {
+		return d.pkpRetryDelay
+	}
+	return time.Minute
+}
+
+func retryLicenseError(err error) bool {
+	return err != nil && !licenseSessionError(err) && (cloudRequestFailed(err) || drive.IsQuotaExceeded(err) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errLicenseRateLimited) ||
+		errors.Is(err, errCloudUnconfirmed) || errors.Is(err, errLicenseUnconfirmed))
+}
+
+// License recovery outlives identity opt-out but not the PikPak session.
+func (d *DriveService) startLicenseLocked(s *accountSession, delay time.Duration) {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.licenseCancel = cancel
+	s.pkpWG.Go(func() {
+		defer func() {
+			s.mu.Lock()
+			if ctx.Err() == nil { // A replaced worker was already cancelled under mu.
+				s.licenseCancel = nil
+			}
+			s.mu.Unlock()
+			cancel()
+		}()
+		for ctx.Err() == nil {
+			if delay > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+			}
+			st, err := d.CheckLicense(ctx, s.key)
+			if !st.retry && !retryLicenseError(err) {
+				return
+			}
+			delay = min(max(d.initialPKPDelay(), 2*delay), 30*time.Minute)
+		}
+	})
+}
+
 func validSecret(text string) bool {
 	if len(text) != 64 {
 		return false
@@ -283,10 +326,16 @@ func (op *cloudOp) identityLoop(ctx context.Context, base string, wake <-chan st
 		case err == nil:
 			state, backoff = "ready", time.Minute
 			delay = min(time.Until(time.Unix(cache.Session.ExpiresAt, 0))-time.Minute, time.Until(time.Unix(cache.Checked, 0).Add(identityRefresh)))
-		case errors.Is(err, errIdentityInvalid), errors.Is(err, errLicenseInvalid), errors.Is(err, errLicenseConflict), errors.Is(err, errLicenseOwner):
+		case errors.Is(err, errIdentityInvalid), errors.Is(err, errCloudInvalid), errors.Is(err, errCloudConflict):
 			d.forgetIdentity(s.key, op.user)
-			op.publish(ctx, pkpSession{}, "conflict")
+			state = "invalid"
+			if errors.Is(err, errCloudConflict) {
+				state = "conflict"
+			}
+			op.publish(ctx, pkpSession{}, state)
 			return
+		case cloudRequestFailed(err), errors.Is(err, errLicenseRateLimited):
+			state = "drive"
 		case errors.Is(err, errIdentityRefused):
 			state = "refused"
 			d.forgetIdentity(s.key, op.user)

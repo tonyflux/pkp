@@ -197,6 +197,7 @@ type accountSession struct {
 	cloudMu             sync.Mutex
 	// cloudGeneration also fences re-logins that reuse the client.
 	cloudGeneration uint64
+	cloudRoot       *cloudRootLookup // positive root proof or in-flight discovery, under mu
 	personal        personalSession
 	personalCancel  context.CancelFunc
 	personalDone    chan struct{}
@@ -583,6 +584,8 @@ func (d *DriveService) removeAccountFiles(key string) error {
 		d.accountFile(key, "license-", ".json"),
 		d.accountFile(key, "license-denials-", ".json"),
 		d.accountFile(key, "license-denials-", ".json.tmp"),
+		d.accountFile(key, "license-stage-", ".json"),
+		d.accountFile(key, "license-stage-", ".json.tmp"),
 		d.accountFile(key, "pkp-stage-", ".json"),
 		d.accountFile(key, "pkp-stage-", ".json.tmp"),
 		d.accountFile(key, "uploads-", ".json"),

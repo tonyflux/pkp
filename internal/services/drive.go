@@ -369,12 +369,13 @@ type DriveService struct {
 	connectivityWake   chan struct{}
 	linkPreview        linkPreviewCache
 
-	onSignIn    func()
-	identityAPI string
-	licenseAPI  string
-	licenseKey  ed25519.PublicKey
-	licenseHTTP *http.Client
-	licenseNow  func() time.Time
+	onSignIn      func()
+	identityAPI   string
+	licenseAPI    string
+	licenseKey    ed25519.PublicKey
+	licenseHTTP   *http.Client
+	licenseNow    func() time.Time
+	pkpRetryDelay time.Duration // initial startup retry interval; zero uses one minute
 }
 
 // indexSession is one account's index together with the goroutine that
