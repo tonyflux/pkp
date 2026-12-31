@@ -110,6 +110,49 @@ func TestMenuBarQuitFlushesPlayingOwnerAfterInFlightSync(t *testing.T) {
 	}
 }
 
+func TestMenuBarQuitDefersCompactionUntilNormalSync(t *testing.T) {
+	f, _ := newLicenseFixture(t)
+	server, _ := personalServer(t)
+	var roots atomic.Int32
+	f.api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.URL.Path == "/drive/v1/files" && r.URL.Query().Get("parent_id") == "" {
+			roots.Add(1)
+		}
+		if strings.HasPrefix(r.URL.Path, "/cloud-content/") {
+			f.mu.Lock()
+			n := len(f.data[strings.TrimPrefix(r.URL.Path, "/cloud-content/")])
+			f.mu.Unlock()
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", n-1, n))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		f.serveDrive(w, r)
+	})
+	d, key := personalDevice(t, f, server, t.TempDir())
+	if _, err := d.SetPersonalLogin(t.Context(), key, true); err != nil {
+		t.Fatal(err)
+	}
+	seedRoamingSiblings(t, f, d, key, 1, siblingPlay)
+	before := roots.Load()
+	playingAtQuit(t, d, key)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	d.flushPlayback(ctx)
+	if roots.Load() != before || f.trashCalls != 0 || len(f.files["user-a"]) != 4 {
+		t.Fatalf("quit re-walked or retired snapshots: %v", f.writes)
+	}
+	other, second := personalDevice(t, f, server, t.TempDir())
+	if _, err := other.SetPersonalLogin(t.Context(), second, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.SyncPlaybackHistory(t.Context(), second); err != nil {
+		t.Fatal(err)
+	}
+	got := other.byKey(second).playLog().roamingSnapshot()
+	if got.play("film").Position != 23 || got.play("film0").Position != 8 || len(f.files["user-a"]) != 3 {
+		t.Fatalf("next device lost last progress or failed to compact: %+v", got)
+	}
+}
+
 // Keep all clocks, token waits and requests inside the test bubble.
 func timedPlaybackDrive(t *testing.T, transport updateTransport) (*DriveService, *accountSession) {
 	t.Helper()

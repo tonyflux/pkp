@@ -360,8 +360,18 @@ func (p *personalOp) exchangeRoaming(ctx context.Context, values map[string]stri
 	if !out.valid() || values != nil && len(out.Values) != roamingFieldCount {
 		return out, errPersonalDrive
 	}
-	if len(files) <= 1 && out.equal(c.cloud) {
+	if (p.exiting || len(files) <= 1) && out.equal(c.cloud) {
 		return out, nil
+	}
+	// The quit deadline only needs a verified new snapshot, not a full
+	// root scan and deletion. Normal sync will merge these siblings.
+	if p.exiting {
+		files, sources = nil, nil
+	}
+	if len(files) != 0 {
+		if err := p.confirmRoot(ctx, p.folder); err != nil {
+			return out, loginError(err)
+		}
 	}
 	if len(files) > 1 {
 		// Finish a failed cleanup before publishing more edits, but only
