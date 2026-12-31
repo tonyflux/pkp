@@ -1049,6 +1049,14 @@ export function RecentUnread(account: string): $CancellablePromise<$models.Recen
 }
 
 /**
+ * RecheckPKPIdentity retries a stopped login without granting consent or
+ * switching accounts. The account event reports both pending and completion.
+ */
+export function RecheckPKPIdentity(account: string): $CancellablePromise<void> {
+    return $Call.ByID(831965573, account);
+}
+
+/**
  * RecordPersonalChanges journals edits before the debounced network job.
  * Merely switching to a different account never dirties its preferences.
  */

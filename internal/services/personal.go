@@ -159,14 +159,13 @@ func (d *DriveService) SetPersonalLogin(ctx context.Context, account string, ena
 	d.accountsMu.Lock()
 	s.mu.Lock()
 	token, user := s.personal.Token, s.rec.UserID
-	forget, recoverLicense := personalHex(s.rec.PersonalLogin, ed25519.PublicKeySize), s.licensePending
+	forget := personalHex(s.rec.PersonalLogin, ed25519.PublicKeySize)
 	// Refusal takes effect even on a read-only disk. Later snapshots must
 	// never resurrect the old choice during this process.
 	s.rec.PersonalLogin, s.rec.IdentityIssuer = "off", ""
 	s.rec.Roaming, s.rec.RoamingEpoch, s.rec.RoamingEdits, s.rec.RoamingSeen = false, "", nil, nil
 	s.resetPersonalLocked()
 	s.stopIdentityLocked()
-	s.licensePending = false
 	s.mu.Unlock()
 	if d.configErr != nil || d.saveAccountsLocked() != nil {
 		if d.unsavedOptOuts == nil {
@@ -181,9 +180,6 @@ func (d *DriveService) SetPersonalLogin(ctx context.Context, account string, ena
 		s.pkpVault.Lock()
 		d.forgetIdentity(s.key, user)
 		s.pkpVault.Unlock()
-	}
-	if recoverLicense {
-		d.startPKP(s, true)
 	}
 	d.signInCommitMu.Unlock()
 	d.emitAccounts()

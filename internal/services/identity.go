@@ -103,7 +103,6 @@ func (c *identityCache) changed(s *accountSession) bool {
 }
 
 func (s *accountSession) stopPKPLocked() {
-	s.licensePending = false
 	if s.licenseCancel != nil {
 		s.licenseCancel()
 		s.licenseCancel = nil
@@ -139,7 +138,7 @@ func (d *DriveService) startPKP(s *accountSession, recoverLicense bool) {
 	if d.shuttingDown() || s.client == nil || s.needsPassword || s.pkpCancel != nil {
 		return
 	}
-	license := recoverLicense && d.licenseConfigured()
+	license := recoverLicense && d.licenseConfigured() && s.licenseCancel == nil
 	var base string
 	if d.opts.IdentityAPIURL != "" && d.loginChoice(s.rec) == "on" {
 		base = d.identityAPI
@@ -147,28 +146,61 @@ func (d *DriveService) startPKP(s *accountSession, recoverLicense bool) {
 			s.pkpState = "config"
 		}
 	}
-	if base == "" {
-		if license {
-			ctx, cancel := context.WithCancel(context.Background())
-			s.licenseCancel = cancel
-			s.pkpWG.Go(func() {
-				defer cancel()
-				_, _ = d.CheckLicense(ctx, s.key)
-			})
-		}
-		return
+	if base != "" {
+		d.startIdentityLocked(s, license)
+	} else if license {
+		d.startLicenseLocked(s, 0)
+	}
+}
+
+func identityStopped(state string) bool {
+	return state == "conflict" || state == "invalid"
+}
+
+// RecheckPKPIdentity retries a stopped login without granting consent or
+// switching accounts. The account event reports both pending and completion.
+func (d *DriveService) RecheckPKPIdentity(ctx context.Context, account string) error {
+	if account == "" || d.menu != nil && !d.menu.mainCaller(ctx) {
+		return errLicenseIdentity
+	}
+	s := d.byKey(account)
+	if s == nil {
+		return errNoSuchAccount
+	}
+	s.mu.Lock()
+	if d.appLock != nil && d.appLock.Locked() {
+		s.mu.Unlock()
+		return errAppLocked
+	}
+	if ctx.Err() != nil || d.shuttingDown() || s.client == nil || s.needsPassword || d.identityAPI == "" ||
+		d.loginChoice(s.rec) != "on" || !identityStopped(s.pkpState) || s.pkpCancel != nil {
+		s.mu.Unlock()
+		return errLicenseIdentity
+	}
+	d.startIdentityLocked(s, false)
+	s.mu.Unlock()
+	d.emitAccounts()
+	return nil
+}
+
+func (d *DriveService) startIdentityLocked(s *accountSession, license bool) {
+	fresh := identityStopped(s.pkpState)
+	if fresh {
+		s.cloudRoot = nil // Recheck the entire root, even if a cached ID still exists.
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	wake := make(chan struct{}, 1)
 	s.pkpCancel, s.pkpSync, s.pkpState = cancel, wake, "pending"
-	s.licensePending = license
 	op := cloudOp{d: d, s: s, client: s.client, user: s.rec.UserID, generation: s.cloudGeneration}
 	s.pkpWG.Go(func() {
+		defer cancel()
 		s.pkpRun.Lock()
 		defer s.pkpRun.Unlock()
-		if ctx.Err() == nil {
-			op.identityLoop(ctx, base, wake, license)
+		var cache identityCache
+		if !fresh && ctx.Err() == nil {
+			cache = op.cachedIdentity(d.identityAPI)
 		}
+		op.identityLoop(ctx, cache, wake, license)
 	})
 }
 
@@ -258,23 +290,34 @@ func (op *cloudOp) publish(ctx context.Context, session pkpSession, state string
 	}
 	changed := s.pkpState != state || s.pkp.ID != session.ID
 	s.pkp, s.pkpState = session, state
+	if identityStopped(state) {
+		// Publish the terminal state and release its handles atomically.
+		s.pkpCancel, s.pkpSync = nil, nil
+	}
 	s.mu.Unlock()
 	if changed {
 		op.d.emitAccounts()
 	}
 }
 
-func (op *cloudOp) finishLicenseCheck(ctx context.Context) {
-	op.s.mu.Lock()
-	if ctx.Err() == nil {
-		op.s.licensePending = false
-	}
-	op.s.mu.Unlock()
-}
-
-func (op *cloudOp) identityLoop(ctx context.Context, base string, wake <-chan struct{}, license bool) {
+func (op *cloudOp) identityLoop(ctx context.Context, cache identityCache, wake <-chan struct{}, license bool) {
 	s, d := op.s, op.d
-	cache := op.cachedIdentity(base)
+	base := d.identityAPI
+	// While both files need a listing, retry together. Once identity is
+	// cached, stopped or opted out, continue only the outstanding check.
+	var licenseDelay time.Duration
+	handoff := func() {
+		if !license {
+			return
+		}
+		s.mu.Lock()
+		if !d.shuttingDown() && s.client == op.client && s.cloudGeneration == op.generation && s.licenseCancel == nil {
+			d.startLicenseLocked(s, licenseDelay)
+		}
+		s.mu.Unlock()
+		license = false
+	}
+	defer handoff()
 	defer func() {
 		s.mu.RLock()
 		expired := s.needsPassword
@@ -283,7 +326,7 @@ func (op *cloudOp) identityLoop(ctx context.Context, base string, wake <-chan st
 			d.forgetIdentity(s.key, op.user)
 		}
 	}()
-	backoff := time.Minute
+	backoff := d.initialPKPDelay()
 	for ctx.Err() == nil {
 		attempt, cancel := context.WithTimeout(ctx, driveTimeout)
 		err := op.live(attempt)
@@ -294,14 +337,16 @@ func (op *cloudOp) identityLoop(ctx context.Context, base string, wake <-chan st
 		}
 		var dirty bool
 		if err == nil && cache.File == "" {
-			checking := license
 			cache, err = op.roam(attempt, base, &license)
-			if checking && !license {
-				op.finishLicenseCheck(ctx)
+			if license && ctx.Err() == nil {
+				licenseDelay = backoff
 			}
 			if err == nil {
 				cache.Issuer, dirty = base, true
 			}
+		}
+		if cache.File != "" {
+			handoff()
 		}
 		if err == nil && !cache.Session.reusable(cache.Login.ID) {
 			if err = op.live(attempt); err == nil {
@@ -324,7 +369,7 @@ func (op *cloudOp) identityLoop(ctx context.Context, base string, wake <-chan st
 		backoff = min(2*backoff, 30*time.Minute)
 		switch {
 		case err == nil:
-			state, backoff = "ready", time.Minute
+			state, backoff = "ready", d.initialPKPDelay()
 			delay = min(time.Until(time.Unix(cache.Session.ExpiresAt, 0))-time.Minute, time.Until(time.Unix(cache.Checked, 0).Add(identityRefresh)))
 		case errors.Is(err, errIdentityInvalid), errors.Is(err, errCloudInvalid), errors.Is(err, errCloudConflict):
 			d.forgetIdentity(s.key, op.user)
@@ -355,11 +400,6 @@ func (op *cloudOp) identityLoop(ctx context.Context, base string, wake <-chan st
 		}
 		op.publish(ctx, session, state)
 		timer := time.NewTimer(delay)
-		if license {
-			_, _ = d.CheckLicense(ctx, s.key)
-			license = false
-			op.finishLicenseCheck(ctx)
-		}
 	wait:
 		for {
 			select {

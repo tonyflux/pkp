@@ -47,6 +47,7 @@ import {
   activateLicense,
   aiSettings,
   applyAIPreset,
+  canRecheckIdentity,
   checkLicense,
   clearWallpaper,
   connections,
@@ -54,6 +55,7 @@ import {
   currentId,
   drive,
   forgetProxyPassword,
+  identityChecks,
   indexText,
   loadAISettings,
   loadConnections,
@@ -67,6 +69,7 @@ import {
   pickWallpaper,
   proxySettings,
   rebuildIndex,
+  recheckIdentity,
   revealDownloadDir,
   saveAIConnection,
   saveAIKey,
@@ -967,12 +970,15 @@ onBeforeUnmount(() => {
                 <small v-if="!a.needsPassword && a.pkpState" class="pkp-state" :title="a.pkpId" role="status">
                   <template v-if="a.pkpState === 'ready'">{{ t("PKP 已登录") }} · {{ a.pkpId?.slice(-8) }}</template>
                   <template v-else-if="a.pkpState === 'pending'">{{ t("PKP 登录中…") }}</template>
-                  <template v-else-if="a.pkpState === 'conflict'">{{ t("PKP 凭证异常，请检查云盘 /.pkp/identity.json 后重启。") }}</template>
+                  <template v-else-if="a.pkpState === 'drive'">{{ t("PikPak 云盘请求失败，PKP 将自动重试。") }}</template>
+                  <template v-else-if="a.pkpState === 'conflict'">{{ t("云盘 /.pkp 存在冲突，请核对同名文件和账号。") }}</template>
+                  <template v-else-if="a.pkpState === 'invalid'">{{ t("PKP 凭证异常，请检查云盘 /.pkp/identity.json。") }}</template>
                   <template v-else-if="a.pkpState === 'config'">{{ t("PKP 登录服务地址无效，请检查 PKP_IDENTITY_API。") }}</template>
                   <template v-else-if="a.pkpState === 'refused'">{{ t("PKP 登录被拒绝，将自动重试") }}</template>
                   <template v-else-if="a.pkpState === 'service'">{{ t("PKP 响应异常，请检查系统时间。将自动重试。") }}</template>
                   <template v-else>{{ t("PKP 暂未连接，将自动重试") }}</template>
                 </small>
+                <small v-if="canRecheckIdentity(a) && identityChecks[a.id]?.error" class="pkp-state" role="alert">{{ identityChecks[a.id].error }}</small>
               </AccountIdentity>
               <div class="row-side">
                 <span class="row-state" :class="accountState(a).tone">{{ accountState(a).text }}</span>
@@ -991,6 +997,16 @@ onBeforeUnmount(() => {
                   </span>
                 </label>
                 <div class="row-actions">
+                  <button
+                    v-if="canRecheckIdentity(a)"
+                    class="pill"
+                    :disabled="!!accounts.switching || !!identityChecks[a.id]?.pending || (a.id === currentId && personalBusy)"
+                    :aria-busy="!!identityChecks[a.id]?.pending"
+                    :aria-label="t('重新检查「{account}」的 PKP 身份', { account: accountLabel(a) })"
+                    @click="recheckIdentity(a)"
+                  >
+                    {{ identityChecks[a.id]?.pending ? t("正在处理…") : t("重新检查身份") }}
+                  </button>
                   <button
                     v-if="drive.status?.licenseConfigured"
                     class="pill"
@@ -2373,8 +2389,11 @@ onBeforeUnmount(() => {
   margin-top: 3px;
   color: var(--fg-dim);
   font-size: 12px;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
+
+.account-row .pkp-state[role="alert"] { color: var(--danger); }
 
 .row-side {
   display: flex;
@@ -2403,12 +2422,15 @@ onBeforeUnmount(() => {
 
 .row-actions {
   display: flex;
+  min-width: 0;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
 }
 
 .row-actions .pill {
+  max-width: 100%;
+  white-space: normal;
   min-height: 40px;
   padding: 0 14px;
   font-size: 14px;
@@ -2428,7 +2450,7 @@ onBeforeUnmount(() => {
 
 .personal { overflow-wrap: anywhere; }
 .personal [role="alert"] { color: var(--danger); }
-.personal .row-actions { min-width: 0; margin-left: auto; }
+.personal .row-actions { margin-left: auto; }
 .personal .pill { max-width: 100%; white-space: normal; }
 
 .cloud-config p {

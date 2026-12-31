@@ -178,17 +178,16 @@ type accountSession struct {
 	uploads *upload.Queue
 	// downloads is the account's Download to Computer queue; while the session needs
 	// a password, a closed one that only lists the records.
-	downloads      *download.Queue
-	plays          func() *playLog
-	pkp            pkpSession
-	pkpState       string
-	pkpCancel      context.CancelFunc
-	licenseCancel  context.CancelFunc // license-only recovery, independent of login consent
-	licensePending bool               // a shared startup check has not finished yet
-	pkpSync        chan struct{}
-	pkpWG          sync.WaitGroup
-	pkpRun         sync.Mutex // serialize identity loops across re-authentication
-	pkpVault       sync.Mutex // fence a final cache write against opt-out
+	downloads     *download.Queue
+	plays         func() *playLog
+	pkp           pkpSession
+	pkpState      string
+	pkpCancel     context.CancelFunc
+	licenseCancel context.CancelFunc // startup recovery, independent of login consent
+	pkpSync       chan struct{}
+	pkpWG         sync.WaitGroup
+	pkpRun        sync.Mutex // serialize identity loops across re-authentication
+	pkpVault      sync.Mutex // fence a final cache write against opt-out
 	// Only uploads share the stage journal. A slow license verification must
 	// not block other services. When both are needed, take licenseMu first.
 	licenseMu           sync.Mutex

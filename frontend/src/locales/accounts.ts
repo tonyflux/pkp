@@ -26,11 +26,28 @@ export default {
     ja: "PKP の応答が異常です。システム時刻を確認してください。自動で再試行します。",
     ko: "PKP 응답 오류입니다. 시스템 시간을 확인하세요. 자동으로 다시 시도합니다.",
   },
-  "PKP 凭证异常，请检查云盘 /.pkp/identity.json 后重启。": {
-    tw: "PKP 憑證異常，請檢查雲端 /.pkp/identity.json 後重新啟動。",
-    en: "PKP credential error. Check /.pkp/identity.json on your drive and restart the app.",
-    ja: "PKP 認証情報に問題があります。ドライブの /.pkp/identity.json を確認し、アプリを再起動してください。",
-    ko: "PKP 인증 정보 오류입니다. 드라이브의 /.pkp/identity.json을 확인하고 앱을 다시 시작하세요.",
+  "PikPak 云盘请求失败，PKP 将自动重试。": {
+    tw: "PikPak 雲端硬碟請求失敗，PKP 將自動重試。",
+    en: "PikPak drive request failed. PKP will retry automatically.",
+    ja: "PikPak ドライブへのリクエストに失敗しました。PKP が自動で再試行します。",
+    ko: "PikPak 드라이브 요청에 실패했습니다. PKP가 자동으로 다시 시도합니다.",
+  },
+  "云盘 /.pkp 存在冲突，请核对同名文件和账号。": {
+    tw: "雲端硬碟 /.pkp 發生衝突，請核對同名檔案與帳號。",
+    en: "Conflict in /.pkp. Check for duplicate names and verify the account.",
+    ja: "ドライブの /.pkp で競合が発生しました。同名のファイルとアカウントを確認してください。",
+    ko: "드라이브의 /.pkp에 충돌이 있습니다. 중복된 이름과 계정을 확인하세요.",
+  },
+  "PKP 凭证异常，请检查云盘 /.pkp/identity.json。": {
+    tw: "PKP 憑證異常，請檢查雲端硬碟中的 /.pkp/identity.json。",
+    en: "PKP credential error. Check /.pkp/identity.json on your drive.",
+    ja: "PKP 認証情報に問題があります。ドライブの /.pkp/identity.json を確認してください。",
+    ko: "PKP 인증 정보 오류입니다. 드라이브의 /.pkp/identity.json을 확인하세요.",
+  },
+  重新检查身份: { tw: "重新檢查身分", en: "Recheck identity", ja: "認証を再確認", ko: "인증 다시 확인" },
+  "重新检查「{account}」的 PKP 身份": {
+    tw: "重新檢查「{account}」的 PKP 身分", en: "Recheck PKP identity for “{account}”",
+    ja: "「{account}」の PKP 認証を再確認", ko: "‘{account}’ 계정의 PKP 인증 다시 확인",
   },
   "网络连接失败，请重试": { tw: "網路連線失敗，請重試", en: "Connection failed. Please retry.", ja: "接続に失敗しました。再試行してください", ko: "연결에 실패했습니다. 다시 시도하세요" },
   "登录后可在账号菜单中添加本机备注": { tw: "登入後可在帳號選單中新增本機備註", en: "Add a local nickname from the account menu after signing in", ja: "ログイン後、アカウントメニューでローカルメモを追加できます", ko: "로그인 후 계정 메뉴에서 로컬 메모를 추가할 수 있습니다" },

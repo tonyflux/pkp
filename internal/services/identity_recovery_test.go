@@ -443,6 +443,198 @@ func TestPKPIdentityIndexInvalidatesSession(t *testing.T) {
 	}
 }
 
+func TestPKPIdentityCreationRequiresUniqueRoot(t *testing.T) {
+	f, _ := newLicenseFixture(t)
+	files := f.files["user-a"]
+	files["folder"] = drive.File{ID: "folder", Name: ".pkp", Kind: drive.KindFolder}
+	d := startIdentity(t, f, t.TempDir(), identityServer(t, nil), "")
+	key := signIn(t, d, SignInRequest{Login: "a@example.com", Password: "pw-a"}).Account.ID
+	if _, err := d.CheckLicense(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	// A cached folder still exists and is empty, but it is no longer unique.
+	files["duplicate"] = drive.File{ID: "duplicate", Name: ".pkp", Kind: drive.KindFolder}
+	approveIdentity(t, d, key)
+	identityState(t, d, key, "conflict")
+	if len(f.writes) != 0 || f.trashCalls != 0 {
+		t.Fatal("created a credential in an ambiguous directory")
+	}
+}
+
+func TestPKPIdentityRecheck(t *testing.T) {
+	for _, state := range []string{"conflict", "invalid"} {
+		t.Run(state, func(t *testing.T) {
+			f, _ := newLicenseFixture(t)
+			files := f.files["user-a"]
+			files["folder"] = drive.File{ID: "folder", Name: ".pkp", Kind: drive.KindFolder}
+			file := drive.File{ID: "id", ParentID: "folder", Kind: drive.KindFile, Name: identityFile, Phase: drive.PhaseComplete}
+			if state == "conflict" {
+				file.Kind = drive.KindFolder
+			}
+			files[file.ID] = file
+			f.data[file.ID] = make([]byte, cloudDocLimit+1)
+			d := startIdentity(t, f, t.TempDir(), identityServer(t, nil), "")
+			key := signInIdentity(t, d)
+			identityState(t, d, key, state)
+			s := d.byKey(key)
+			s.pkpWG.Wait()
+			other := signIn(t, d, SignInRequest{Login: "b@example.com", Password: "pw-b"}).Account.ID
+			if err := d.RecheckPKPIdentity(t.Context(), other); err == nil {
+				t.Fatal("recheck granted consent")
+			}
+			d.appLock = &AppLockService{locked: true}
+			if err := d.RecheckPKPIdentity(t.Context(), key); !errors.Is(err, errAppLocked) {
+				t.Fatalf("locked recheck: %v", err)
+			}
+			d.appLock = nil
+			d.menu = &MenuBarService{}
+			if err := d.RecheckPKPIdentity(t.Context(), key); err == nil {
+				t.Fatal("accepted a caller outside the main window")
+			}
+			d.menu = nil
+			secret := bytes.Repeat([]byte{42}, 32)
+			id := identityFor(secret, "user-a").ID
+			f.mu.Lock()
+			file.Kind = drive.KindFile
+			files[file.ID] = file
+			f.data[file.ID], _ = json.Marshal(identityDocument{Version: 1, ID: id, Secret: secret})
+			files["duplicate"] = drive.File{ID: "duplicate", Name: ".pkp", Kind: drive.KindFolder}
+			f.mu.Unlock()
+			if err := d.RecheckPKPIdentity(t.Context(), key); err != nil {
+				t.Fatal(err)
+			}
+			identityState(t, d, key, "conflict") // A cached directory ID must not hide the duplicate.
+			f.mu.Lock()
+			delete(files, "duplicate")
+			f.mu.Unlock()
+			var accepted atomic.Int32
+			var wg sync.WaitGroup
+			for range 8 {
+				wg.Go(func() {
+					if d.RecheckPKPIdentity(t.Context(), key) == nil {
+						accepted.Add(1)
+					}
+				})
+			}
+			wg.Wait()
+			if a := identityState(t, d, key, "ready"); accepted.Load() != 1 || a.PKPID != id || d.Status().AccountID != other || len(f.writes) != 0 {
+				t.Fatalf("rechecks = %d; wrong identity, switched accounts or wrote cloud data", accepted.Load())
+			}
+			if _, err := d.SwitchAccount(key); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.SetPersonalLogin(t.Context(), key, false); err != nil {
+				t.Fatal(err)
+			}
+			s.pkpWG.Wait()
+			if err := d.RecheckPKPIdentity(t.Context(), key); err == nil || s.view(false).PKPState != "" {
+				t.Fatal("recheck revived an opted-out account")
+			}
+		})
+	}
+}
+
+func TestPKPIdentityStartupLicenseRetry(t *testing.T) {
+	for _, mode := range []string{"shared", "cached", "license only", "conflict", "opt out during read", "rate limited", "denied"} {
+		t.Run(mode, func(t *testing.T) {
+			f, lic := newLicenseFixture(t)
+			endpoint, dir := identityServer(t, nil), t.TempDir()
+			var failed atomic.Bool
+			if mode == "rate limited" {
+				lic.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if !failed.Swap(true) {
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					f.serveLicense(w, r)
+				})
+			}
+			reading := make(chan struct{})
+			f.api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if mode == "shared" && r.URL.Path == "/drive/v1/files" && !failed.Swap(true) {
+					writeLicenseJSON(w, map[string]string{"error": "file_invalid_file_filters"})
+					return
+				}
+				if mode != "denied" && mode != "rate limited" && r.URL.Path == "/cloud-content/lic-user-a" && !failed.Swap(true) {
+					if mode == "opt out during read" {
+						close(reading)
+						select {
+						case <-r.Context().Done():
+						case <-time.After(3 * time.Second):
+							t.Error("opt-out did not cancel the shared check")
+						}
+					}
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				f.serveDrive(w, r)
+			})
+			first := startIdentity(t, f, dir, endpoint, "")
+			key := signIn(t, first, SignInRequest{Login: "a@example.com", Password: "pw-a"}).Account.ID
+			if mode == "cached" {
+				approveIdentity(t, first, key)
+				identityState(t, first, key, "ready")
+			} else if mode != "license only" {
+				if err := first.commitPersonal(t.Context(), first.byKey(key), strings.Repeat("a", 64), personalSession{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := first.ServiceShutdown(); err != nil {
+				t.Fatal(err)
+			}
+			f.seedCloudLicense("user-a", f.signDoc("user-a", "recovered", f.now, f.now.Add(time.Hour), nil))
+			if mode == "conflict" {
+				f.files["user-a"]["id"] = drive.File{ID: "id", Kind: drive.KindFolder, Name: identityFile, ParentID: "folder"}
+			}
+			f.revoked = mode == "denied"
+			d := startIdentityWithRetry(t, f, dir, endpoint, lic.URL, 10*time.Millisecond)
+			s := d.byKey(key)
+			switch mode {
+			case "opt out during read":
+				select {
+				case <-reading:
+				case <-time.After(3 * time.Second):
+					t.Fatal("shared license read did not start")
+				}
+				if _, err := d.SetPersonalLogin(t.Context(), key, false); err != nil {
+					t.Fatal(err)
+				}
+			case "conflict":
+				identityState(t, d, key, "conflict")
+			case "shared", "cached", "rate limited", "denied":
+				identityState(t, d, key, "ready")
+			}
+			if mode != "denied" {
+				waitFor(t, 3*time.Second, "license catch-up", func() bool {
+					doc, err := d.readLocalLicense(key)
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					return err == nil && doc != nil && doc.RoamToken == "recovered" && len(f.apiCalls) > 0
+				})
+				if !failed.Load() {
+					t.Fatal("expected a transient interruption")
+				}
+			}
+			if mode != "opt out during read" {
+				if _, err := d.SetPersonalLogin(t.Context(), key, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.pkpWG.Wait()
+			if mode == "denied" {
+				if doc, err := d.readLocalLicense(key); err != nil || doc != nil {
+					t.Fatal("cached a rejected license")
+				}
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.apiCalls) != 1 || (mode == "shared" && f.requests["GET /cloud-content/lic-user-a"] != 1) {
+				t.Fatalf("repeated license check after completion: %v, %v", f.apiCalls, f.requests)
+			}
+		})
+	}
+}
+
 func TestPKPIdentityIndependentLicenseChecks(t *testing.T) {
 	for _, mode := range []string{"disabled", "both", "misconfigured"} {
 		t.Run(mode, func(t *testing.T) {

@@ -165,12 +165,12 @@ func (op cloudOp) roam(ctx context.Context, base string, license *bool) (identit
 		lic, err = op.lookupLicense(ctx, folder, &id)
 	}
 	if *license {
-		*license = false
 		if err != nil {
 			lic = cloudEntry{err: err} // Ignore any partial directory listing.
 		}
-		_, checkErr := op.checkLicense(ctx, folder, lic.file, lic.err)
+		st, checkErr := op.checkLicense(ctx, folder, lic.file, lic.err)
 		op.s.licenseMu.Unlock()
+		*license = st.retry || retryLicenseError(checkErr) || errors.Is(checkErr, context.Canceled)
 		if licenseSessionError(checkErr) {
 			err = checkErr
 		} else if ctx.Err() != nil {

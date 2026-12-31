@@ -29,7 +29,7 @@ vi.mock("../bindings/github.com/tonyflux/pkp/internal/services", async (importOr
 
 import SettingsView from "./components/SettingsView.vue";
 import {
-  accountLicenses, accounts, checkLicense, drive, loadAccounts,
+  accountLicenses, accounts, checkLicense, drive, identityChecks, loadAccounts,
   pendingLicenseCode, removeAccount, settingsFocus, ui,
 } from "./store";
 import { applyLanguage, t, type Locale } from "./i18n";
@@ -127,6 +127,7 @@ beforeEach(() => {
   drive.status = status();
   pendingLicenseCode.value = "";
   for (const key of Object.keys(accountLicenses)) delete accountLicenses[key];
+  for (const key of Object.keys(identityChecks)) delete identityChecks[key];
   ui.route = "settings";
   applyLanguage("zh-Hans", "zh-Hans");
 });
@@ -170,15 +171,69 @@ describe("account PKP license in Settings", () => {
     expect(row("b").querySelector(".license-panel")).toBeNull();
   });
 
-  it.each(["config", "refused", "service", "offline"])("does not blame the cloud file for %s failures", async (pkpState) => {
+  it.each(["config", "refused", "service", "offline", "drive"])("does not blame the cloud file for %s failures", async (pkpState) => {
     backend.list[0].pkpState = pkpState;
-    backend.list[1].pkpState = "conflict";
+    backend.list[1].pkpState = "invalid";
     accounts.list = backend.list;
     await mount();
     const msg = row("a").querySelector(".pkp-state")!.textContent;
     expect(msg).toContain(pkpState === "config" ? "PKP_IDENTITY_API" : "自动重试");
+    if (pkpState === "drive") expect(msg).toContain("PikPak 云盘请求失败");
     expect(msg).not.toContain("identity.json");
     expect(row("b").querySelector(".pkp-state")!.textContent).toContain("identity.json");
+  });
+  it("distinguishes a directory conflict from a damaged credential", async () => {
+    backend.list[0].pkpState = "conflict";
+    accounts.list = backend.list;
+    await mount();
+    const msg = row("a").querySelector(".pkp-state")!.textContent;
+    expect(msg).toContain("/.pkp");
+    expect(msg).toContain("冲突");
+    expect(msg).not.toContain("identity.json");
+  });
+  it("rechecks only the affected signed-in account and follows its actual identity state", async () => {
+    const gate = deferred<void>();
+    const recheck = vi.fn().mockReturnValueOnce(gate.promise);
+    backend.answers.set("RecheckPKPIdentity", recheck);
+    backend.list[0].pkpState = "conflict";
+    backend.list[1].pkpState = "invalid";
+    accounts.list = backend.list;
+    drive.status!.licenseConfigured = false;
+    await mount();
+    const trigger = button(row("a"), "重新检查身份");
+    expect(trigger.getAttribute("aria-label")).toContain("Alpha");
+    trigger.click(); trigger.click(); await settle();
+    expect(recheck).toHaveBeenCalledExactlyOnceWith("a");
+    expect(trigger.disabled).toBe(true);
+    expect(button(row("b"), "重新检查身份").disabled).toBe(false);
+    backend.list = [{ ...backend.list[0], pkpState: "pending" }, { ...backend.list[1], needsPassword: true }];
+    gate.resolve(); await settle();
+    expect(row("a").textContent).toContain("PKP 登录中");
+    expect(host.textContent).not.toContain("重新检查身份");
+    backend.list = [{ ...backend.list[0], pkpState: "ready", pkpId: "id-01234567" }, backend.list[1]];
+    await loadAccounts(); await settle();
+    expect(row("a").textContent).toContain("PKP 已登录 · 01234567");
+    expect(drive.status?.accountId).toBe("b");
+  });
+  it("offers retry on rejection and drops stale recheck errors after a session ends", async () => {
+    const gate = deferred<void>();
+    const recheck = vi.fn().mockRejectedValueOnce(new Error("检查失败")).mockReturnValueOnce(gate.promise);
+    backend.answers.set("RecheckPKPIdentity", recheck);
+    backend.list[1].pkpState = "invalid";
+    accounts.list = backend.list;
+    await mount();
+    expect(row("a").textContent).not.toContain("重新检查身份");
+    button(row("b"), "重新检查身份").click(); await settle();
+    expect(row("b").querySelector('[role="alert"]')?.textContent).toContain("检查失败");
+    button(row("b"), "重新检查身份").click(); await settle();
+    expect(row("b").querySelector('[role="alert"]')).toBeNull();
+    backend.list = [backend.list[0], { ...backend.list[1], needsPassword: true }];
+    await loadAccounts(); await settle();
+    backend.list = [backend.list[0], { ...backend.list[1], needsPassword: false }];
+    await loadAccounts(); await settle();
+    gate.reject(new Error("旧会话")); await settle();
+    expect(row("b").textContent).not.toContain("旧会话");
+    expect(button(row("b"), "重新检查身份").disabled).toBe(false);
   });
   it("does not check licenses automatically on mount", async () => {
     await mount();

@@ -63,9 +63,15 @@ func identityServer(t *testing.T, handler func(http.ResponseWriter, *http.Reques
 
 func startIdentity(t *testing.T, f *licenseFixture, dir, endpoint, license string) *DriveService {
 	t.Helper()
+	return startIdentityWithRetry(t, f, dir, endpoint, license, 0)
+}
+
+func startIdentityWithRetry(t *testing.T, f *licenseFixture, dir, endpoint, license string, delay time.Duration) *DriveService {
+	t.Helper()
 	d := NewDriveService(DriveOptions{ConfigDir: dir, IdentityAPIURL: endpoint, LicenseAPIURL: license, LicensePublicKey: f.pub,
 		APIBaseURL: f.api.URL, AuthBaseURL: f.api.URL, NoIndexSync: true, Passwords: &f.vault, Logger: quiet()}, nil)
 	d.licenseNow = func() time.Time { return f.now }
+	d.pkpRetryDelay = delay
 	if err := d.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
 		t.Fatal(err)
 	}

@@ -1480,6 +1480,9 @@ export async function loadAccounts() {
   for (const id of Object.keys(accountLicenses)) {
     if (!list.some((a) => a.id === id && !a.needsPassword)) delete accountLicenses[id];
   }
+  for (const id of Object.keys(identityChecks)) {
+    if (!canRecheckIdentity(accountById(id))) delete identityChecks[id];
+  }
   let scopeReset = false;
   if (list.length <= 1 && ui.scope === "accounts") {
     ui.scope = "folder";
@@ -2473,6 +2476,7 @@ export async function removeAccount(id: string): Promise<boolean> {
     stopCloudReads(id, true);
     delete memberships[id];
     delete accountLicenses[id];
+    delete identityChecks[id];
     drive.uploads = drive.uploads.filter((t) => t.account !== id);
     drive.downloads = drive.downloads.filter((t) => t.account !== id);
     if (!onScreen) {
@@ -2642,6 +2646,30 @@ export async function loadMembership(account = currentId.value) {
     if (memberships[account] === read) read.error = errorText(err);
   } finally {
     read.loading = false;
+  }
+}
+
+// Only an existing consent can produce these two stopped identity states.
+export function canRecheckIdentity(account: Account | null) {
+  return !!account && !account.needsPassword && (account.pkpState === "conflict" || account.pkpState === "invalid");
+}
+
+export const identityChecks = reactive<Record<string, { pending: boolean; error: string }>>({});
+
+export async function recheckIdentity(account: Account) {
+  const id = account.id;
+  if (accounts.switching || appLocked.value || accountById(id) !== account || !canRecheckIdentity(account) || identityChecks[id]?.pending) return;
+  identityChecks[id] = { pending: true, error: "" };
+  const check = identityChecks[id];
+  try {
+    await DriveService.RecheckPKPIdentity(id);
+    // The call schedules work, not a successful login. The account events
+    // own the result; bridge the gap if the pending event hasn't landed yet.
+    if (identityChecks[id] === check) await loadAccounts();
+  } catch (err) {
+    if (identityChecks[id] === check) check.error = errorText(err);
+  } finally {
+    check.pending = false;
   }
 }
 
