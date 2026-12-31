@@ -48,6 +48,26 @@ func sameIDs(a []string, b ...string) bool {
 	return true
 }
 
+func TestUniqueLiveFolder(t *testing.T) {
+	s := openTemp(t)
+	check := func(want bool, rows ...Row) {
+		t.Helper()
+		if err := s.Upsert(rows); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.UniqueLiveFolder("", ".pkp", "1"); err != nil || got != want {
+			t.Fatalf("unique folder = %v, %v; want %v", got, err, want)
+		}
+	}
+	check(false, folder("2", "", ".PKP"), folder("3", "2", ".pkp"))
+	check(true, folder("1", "", ".pkp"))
+	other := file("4", "", ".pkp", 1)
+	check(false, other)
+	other.Trashed = true
+	check(true, other)
+	check(false, folder("1", "2", ".pkp"))
+}
+
 func TestUpsertRoundTripsAndOverwrites(t *testing.T) {
 	s := openTemp(t)
 	row := Row{ID: "f1", ParentID: "p", Kind: "drive#file", Name: "A.MKV", MimeType: "video/x-matroska",

@@ -90,11 +90,11 @@ func (c *identityCache) changed(s *accountSession) bool {
 	if synced, err := time.Parse(time.RFC3339, p.SyncedAt); err == nil && synced.Unix() < c.Checked {
 		return false
 	}
-	dir, found, err := idx.store.Get(c.Folder)
+	unique, err := idx.store.UniqueLiveFolder("", ".pkp", c.Folder)
 	if err != nil {
 		return false
 	}
-	if !found || dir.Trashed || dir.ParentID != "" || dir.Name != ".pkp" || dir.Kind != drive.KindFolder {
+	if !unique {
 		return true
 	}
 	file, found, err := idx.store.Get(c.File)

@@ -679,6 +679,16 @@ func (s *Store) SubfolderCounts(ids []string) (map[string]int, error) {
 	return out, nil
 }
 
+// UniqueLiveFolder checks the exact name against both files and folders.
+// name_lower uses the name index even in a very large directory.
+func (s *Store) UniqueLiveFolder(parentID, name, id string) (bool, error) {
+	var match bool
+	err := s.db.QueryRow(`SELECT count(*) = 1 AND max(id = ? AND kind = ? AND delete_time = '')
+		FROM files WHERE name_lower = ? AND name = ? AND parent_id = ? AND trashed = 0`,
+		id, KindFolder, strings.ToLower(name), name, parentID).Scan(&match)
+	return match, err
+}
+
 // HasChildNamed reports whether a live entry directly under parentID ("" =
 // root) is called exactly name. The server tells names apart by case, so
 // this does too.
