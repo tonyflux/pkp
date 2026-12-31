@@ -189,7 +189,7 @@ export function useRoaming(account: Ref<string>, generation: Ref<number>, busy: 
     if (owner) {
       const state = playbackRoaming.get(owner);
       if (state?.sync === sync) {
-        state.sync = state.flush = undefined;
+        state.sync = state.flush = state.historyFailed = undefined;
         // Leave the owner's history timer in place, but never carry
         // workspace preferences to a different account or a new grant.
         if (leaving || (owner === account.value && (!enabled() || grant() !== outbox.epoch))) {
@@ -232,10 +232,25 @@ export function useRoaming(account: Ref<string>, generation: Ref<number>, busy: 
     state.active = exchange(owner, manual).finally(() => { state.active = undefined; });
     return state.active;
   }
+  // A failed renewal can invalidate the login. Read locally without starting
+  // a login action, resetting the retry timer or masking the original error.
+  async function syncFailed(err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    roaming.error = message;
+    const previous = personal.status;
+    if (!previous || busy.value) return;
+    const id = owner, run = revision, screen = accountKey();
+    const state = await DriveService.PersonalState(id).catch(() => null);
+    if (run !== revision || screen !== accountKey() || id !== account.value || busy.value || previous !== personal.status) return;
+    if (state?.accountId !== id || (state.roaming && (state.roamingEpoch ?? "") !== grant())) return;
+    personal.status = state;
+    if (!state.signedIn && personal.dialog === "restore") personal.dialog = "";
+    if (!state.roaming) personal.error = message;
+  }
   async function exchange(id: string, manual: boolean) {
     const screen = accountKey(), run = revision;
     const current = () => run === revision && screen === accountKey() && id === account.value && enabled();
-    let cancelled = false;
+    let cancelled = false, exchanging = false;
     try {
       const journal = flush();
       if (journal && !await journal) throw new Error(roaming.error);
@@ -246,6 +261,7 @@ export function useRoaming(account: Ref<string>, generation: Ref<number>, busy: 
       const edited = editedDuringSync = new Set<Key>();
       const state = playbackRoaming.get(id)!;
       takeScheduledHistory(state);
+      exchanging = true;
       const call = manual ? DriveService.RecoverPersonal(id, before) : DriveService.SyncPersonal(id, before);
       if (manual) {
         roaming.manual = true;
@@ -256,6 +272,7 @@ export function useRoaming(account: Ref<string>, generation: Ref<number>, busy: 
         };
       }
       const result = await call;
+      exchanging = false;
       if (!current() || cancelled) return false;
       if (result.status.accountId !== id || !result.status.roaming || (result.status.roamingEpoch ?? "") !== grant() || !result.preferences) {
         throw new Error(t("发生了意外错误"));
@@ -286,8 +303,12 @@ export function useRoaming(account: Ref<string>, generation: Ref<number>, busy: 
         retry = 120_000;
         return false;
       }
-      roaming.error = err instanceof Error ? err.message : String(err);
       retry = Math.min(300_000, retry ? retry * 2 : 15_000);
+      if (exchanging) {
+        cancelRecovery = undefined;
+        roaming.manual = false;
+        await syncFailed(err);
+      } else roaming.error = err instanceof Error ? err.message : String(err);
       return false;
     } finally {
       if (current()) {
@@ -310,7 +331,8 @@ export function useRoaming(account: Ref<string>, generation: Ref<number>, busy: 
       for (const key in pending) latest[key] = pending;
     }
     const state = playbackRoaming.get(id) ?? { checked: 0 };
-    playbackRoaming.set(id, Object.assign(state, { sync, flush }));
+    // A new callback fences history requests across a quick A → B → A switch.
+    playbackRoaming.set(id, Object.assign(state, { sync, flush, historyFailed: (err: unknown) => syncFailed(err) }));
     if (workspaceActive.value || player.owner === id) schedule(0);
     else if (pending) void flush();
   }, { immediate: true, flush: "sync" });

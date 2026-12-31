@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/tonyflux/pkp/internal/drive"
 )
@@ -15,6 +16,16 @@ import (
 const personalLoginFile = "login.json"
 
 var errPersonalExists = errors.New("PKP file already published")
+
+// A login conflict invalidates authentication, unlike a conflicting snapshot.
+var errLoginConflict = fmt.Errorf("login.json: %w", errCloudConflict)
+
+func loginError(err error) error {
+	if errors.Is(err, errCloudConflict) {
+		return errLoginConflict
+	}
+	return err
+}
 
 type personalCredential struct {
 	Version   int    `json:"version"`
@@ -26,20 +37,19 @@ type personalCredential struct {
 // an accidental cross-drive copy from logging a different user into this PKP
 // identity. The raw subject isn't stored in the file or sent to the Worker.
 func (p *personalOp) loadIdentity(ctx context.Context, initialize, roaming bool) error {
-	dir, err := p.find(ctx, "", ".pkp")
+	// Creation still waits for the sign-in service's challenge.
+	folder, err := p.rootFolder(ctx, false)
 	if err != nil {
-		return err
+		return loginError(err)
 	}
+	p.folder = folder
 	var file *drive.File
-	if dir != nil {
-		if dir.Kind != drive.KindFolder {
-			return errPersonalDrive
-		}
-		p.folder = dir.ID
+	if folder != "" {
 		if roaming {
 			file, err = p.listRoaming(ctx)
 		} else {
 			file, err = p.find(ctx, p.folder, personalLoginFile)
+			err = loginError(err)
 		}
 		if err != nil {
 			return err
@@ -54,12 +64,18 @@ func (p *personalOp) loadIdentity(ctx context.Context, initialize, roaming bool)
 		cred.Secret = make([]byte, 32)
 		rand.Read(cred.Secret)
 	} else {
-		if file.Kind != drive.KindFile || file.Phase != drive.PhaseComplete {
+		if file.Kind != drive.KindFile {
+			return errLoginConflict
+		}
+		if file.Phase != drive.PhaseComplete {
 			return errPersonalKey
 		}
 		raw, err := p.read(ctx, file.ID, p.folder, personalLoginFile)
+		if errors.Is(err, errCloudInvalid) || drive.IsNotFound(err) || drive.IsInRecycleBin(err) {
+			return errPersonalKey
+		}
 		if err != nil {
-			return err
+			return loginError(err)
 		}
 		if json.Unmarshal(raw, &cred) != nil || cred.Version != 1 || len(cred.Secret) != 32 {
 			return errPersonalKey
@@ -100,6 +116,11 @@ func (p *personalOp) saveIdentity(ctx context.Context) error {
 // Never replace a user file. The uploaded bytes are checked before the
 // rename, and only the same staged file can win publication under this name.
 func (p *personalOp) publish(ctx context.Context, name string, data []byte) (*drive.File, error) {
+	if name == personalLoginFile {
+		if err := p.confirmRoot(ctx, p.folder); err != nil {
+			return nil, loginError(err)
+		}
+	}
 	if p.exiting {
 		if !p.s.cloudMu.TryLock() {
 			return nil, errLicenseRateLimited
@@ -126,7 +147,7 @@ func (p *personalOp) publish(ctx context.Context, name string, data []byte) (*dr
 		return nil, errPersonalExists
 	}
 	if err := p.checkFolder(ctx, p.folder); err != nil {
-		return nil, err
+		return nil, loginError(err)
 	}
 	_, renameErr := p.client.Rename(ctx, id, name)
 	if sessionEnded(renameErr) {
@@ -138,13 +159,16 @@ func (p *personalOp) publish(ctx context.Context, name string, data []byte) (*dr
 		return nil, err
 	}
 	if published == nil || published.Kind != drive.KindFile || published.Phase != drive.PhaseComplete {
+		if renameErr != nil {
+			return nil, cloudRequest(renameErr)
+		}
 		return nil, errPersonalDrive
 	}
 	if published.ID != id {
 		return nil, errPersonalExists
 	}
 	p.forgetStage()
-	if published.DeleteTime != "" || p.stageHash != "" && published.Hash != "" && p.stageHash != published.Hash {
+	if p.stageHash != "" && published.Hash != "" && p.stageHash != published.Hash {
 		return nil, errPersonalDrive
 	}
 	// A hash appearing for the first time after rename is not proof of
@@ -193,6 +217,9 @@ func (p *personalOp) restore(ctx context.Context) (PersonalPreferences, error) {
 		return zero, errPersonalBackup
 	}
 	raw, err := p.read(ctx, file.ID, p.folder, name)
+	if errors.Is(err, errCloudInvalid) {
+		return zero, errPersonalBackup
+	}
 	if err != nil {
 		return zero, err
 	}

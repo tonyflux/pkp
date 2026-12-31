@@ -87,20 +87,25 @@ func (p *personalOp) listRoaming(ctx context.Context) (*drive.File, error) {
 	err := p.walkCloud(ctx, p.folder, func(f *drive.File) error {
 		switch {
 		case f.Name == personalLoginFile:
-			if login != nil {
-				return errPersonalDrive
+			if login != nil || seen[f.ID] || p.validate(f, p.folder, personalLoginFile) != nil {
+				// Even on a fresh session the old signing key is no longer trusted.
+				return errLoginConflict
 			}
-			login = f
+			login = listedCloudFile(f)
+			return nil
 		case strings.HasPrefix(f.Name, prefix) && strings.HasSuffix(f.Name, ".bin") && personalHex(strings.TrimSuffix(f.Name[len(prefix):], ".bin"), 16):
-			if len(p.roamingFiles) >= maxRoamingFiles || f.Kind != drive.KindFile || f.Phase != drive.PhaseComplete || f.DeleteTime != "" || !drive.ValidShareID(f.ID) {
+			if len(p.roamingFiles) >= maxRoamingFiles || f.Kind != drive.KindFile || f.Phase != drive.PhaseComplete {
 				return errPersonalDrive
 			}
-			p.roamingFiles = append(p.roamingFiles, f)
+			if login != nil && f.ID == login.ID {
+				return errLoginConflict
+			}
+			p.roamingFiles = append(p.roamingFiles, listedCloudFile(f))
 		default:
 			return nil
 		}
 		if seen[f.ID] || seen[f.Name] {
-			return errPersonalDrive
+			return errCloudConflict
 		}
 		seen[f.ID], seen[f.Name] = true, true
 		return p.validate(f, p.folder, f.Name)
@@ -128,10 +133,12 @@ func (p *personalOp) roamingFile(ctx context.Context, f *drive.File, usage drive
 	}
 	current, err := p.client.GetFile(ctx, f.ID, drive.GetFileParams{Usage: usage})
 	if err != nil {
+		return nil, cloudRequest(err)
+	}
+	if err := p.validate(current, p.folder, f.Name); err != nil {
 		return nil, err
 	}
-	if p.validate(current, p.folder, f.Name) != nil || current.Kind != drive.KindFile || current.ID != f.ID ||
-		current.Phase != drive.PhaseComplete || current.DeleteTime != "" || f.Hash != "" && current.Hash != f.Hash {
+	if current.Kind != drive.KindFile || current.ID != f.ID || current.Phase != drive.PhaseComplete || f.Hash != "" && current.Hash != f.Hash {
 		return nil, errPersonalDrive
 	}
 	return current, nil
@@ -505,11 +512,11 @@ func (p *personalOp) retireRoamingBatch(ctx context.Context, files []*drive.File
 		return partial
 	}
 	if err := p.checkFolder(ctx, p.folder); err != nil {
-		return err
+		return loginError(err)
 	}
 	task, err := p.client.BatchTrash(ctx, ids)
 	if err != nil {
-		return err
+		return cloudRequest(err)
 	}
 	if task != "" {
 		if err := p.waitTask(ctx, task); err != nil {

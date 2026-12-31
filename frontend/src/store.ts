@@ -12157,6 +12157,7 @@ type PlaybackRoaming = {
   active?: Promise<boolean>; checked: number;
   sync?: () => Promise<boolean> | undefined;
   flush?: () => Promise<boolean> | undefined;
+  historyFailed?: (err: unknown) => Promise<void>;
   timer?: number; due?: number;
 };
 export const playbackRoaming = new Map<string, PlaybackRoaming>();
@@ -12172,12 +12173,15 @@ function syncOwnerHistory(id: string, state: PlaybackRoaming) {
   const profile = state.sync?.();
   if (profile) return profile;
   takeScheduledHistory(state);
-  const screen = accountKey();
+  const screen = accountKey(), failed = state.historyFailed;
   state.active = DriveService.SyncPlaybackHistory(id).then((result) => {
     if (playbackRoaming.get(id) !== state || appLocked.value) return false;
     refreshRoamedPlays(id, result);
     return screen === accountKey();
-  }, () => false).then(ok => {
+  }, async err => {
+    if (failed && failed === state.historyFailed && screen === accountKey() && playbackRoaming.get(id) === state) await failed(err);
+    return false;
+  }).then(ok => {
     if (!ok && playbackRoaming.get(id) === state) scheduleOwnerHistory(id, 60_000);
     return ok;
   }).finally(() => { state.active = undefined; });

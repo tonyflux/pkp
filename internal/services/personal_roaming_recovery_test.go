@@ -175,12 +175,12 @@ func TestRoamingRecoveryResumesAfterFailedBatchCleanup(t *testing.T) {
 	if outside != 0 || len(f.writes) != initial || len(f.files["user-a"]) != roamingBatch+3 {
 		t.Fatal("read beyond the window or compacted ahead of the last sibling")
 	}
-	interrupted(errPersonalDrive)
+	interrupted(errCloudRequest)
 	published := len(f.writes)
 	if published == initial || len(f.files["user-a"]) != roamingBatch+4 {
 		t.Fatal("expected one complete publication with all originals still present")
 	}
-	for _, want := range []error{errRoamingRecovery, errPersonalDrive} {
+	for _, want := range []error{errRoamingRecovery, errCloudRequest} {
 		interrupted(want)
 		if len(f.writes) != published || len(f.files["user-a"]) != roamingBatch+4 {
 			t.Fatal("failed cleanup accumulated another upload")
@@ -218,14 +218,14 @@ func TestRoamingRecoveryKeepsEditsUntilCleanup(t *testing.T) {
 	if err := d.RecordPersonalChanges(ctx, key, map[string]string{"layout": "list"}, d.byKey(key).record().RoamingEpoch, webVersions("layout")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.SyncPersonal(ctx, key, roamingWeb()); !errors.Is(err, errPersonalDrive) || len(f.files["user-a"]) != 4 {
+	if _, err := d.SyncPersonal(ctx, key, roamingWeb()); !errors.Is(err, errCloudRequest) || len(f.files["user-a"]) != 4 {
 		t.Fatal("expected an unretired snapshot after publication", err)
 	}
 	writes := len(f.writes)
 	if err := d.RecordPersonalChanges(ctx, key, map[string]string{"theme": "dark"}, d.byKey(key).record().RoamingEpoch, webVersions("theme")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.SyncPersonal(ctx, key, roamingWeb()); !errors.Is(err, errPersonalDrive) || len(f.writes) != writes {
+	if _, err := d.SyncPersonal(ctx, key, roamingWeb()); !errors.Is(err, errCloudRequest) || len(f.writes) != writes {
 		t.Fatal("failed retirement accumulated another snapshot", err)
 	}
 	blocked.Store(false)
@@ -514,7 +514,7 @@ func TestRoamingRecoveryInterruptedRead(t *testing.T) {
 	})
 	interrupt.Store(true)
 	writes := len(f.writes)
-	for _, want := range []error{errRoamingRecovery, errRoamingRecovery, errPersonalDrive} {
+	for _, want := range []error{errRoamingRecovery, errRoamingRecovery, errCloudRequest} {
 		if _, err := d.SyncPlaybackHistory(ctx, key); !errors.Is(err, want) || len(f.writes) != writes || f.trashCalls != 0 {
 			t.Fatal("partial or failed read changed the cloud", err)
 		}

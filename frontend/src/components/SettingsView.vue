@@ -1135,7 +1135,6 @@ onBeforeUnmount(() => {
               <div v-if="personal.status?.signedIn || personal.status?.disableWarning || personal.error" class="cloud-config">
                 <p v-if="personal.status?.signedIn">{{ t("每次手动备份都会新增一个 /.pkp/preferences-*.json 文件。保留旧版本，仅支持恢复最新一份。") }}</p>
                 <p v-if="personal.error || personal.status?.disableWarning" role="alert">{{ personal.error || personal.status?.disableWarning }}</p>
-                <p v-if="personal.error && personal.status?.choice === 'on' && !personal.status.signedIn">{{ t("若登录凭据已丢失，请先停用，再手动启用以创建新身份。") }}</p>
               </div>
             </section>
             <section v-if="personal.status?.choice === 'on'" class="card personal" aria-labelledby="roaming-title">

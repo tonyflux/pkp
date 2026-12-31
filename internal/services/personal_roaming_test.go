@@ -398,6 +398,7 @@ func TestPersonalRoamingConcurrentSnapshots(t *testing.T) {
 func TestPersonalRoamingShortcutOwner(t *testing.T) {
 	ctx := t.Context()
 	f, _ := newLicenseFixture(t)
+	f.paginateRoot()
 	server, _ := personalServer(t)
 	d, a := personalDevice(t, f, server, t.TempDir())
 	if _, err := d.SetPersonalLogin(ctx, a, true); err != nil {

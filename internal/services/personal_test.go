@@ -123,6 +123,7 @@ func personalDevice(t *testing.T, f *licenseFixture, server *httptest.Server, di
 func TestPersonalJointConsent(t *testing.T) {
 	ctx := t.Context()
 	f, lic := newLicenseFixture(t)
+	f.paginateRoot()
 	prefs, requests := personalServer(t)
 	var logins atomic.Int32
 	endpoint := identityServer(t, func(w http.ResponseWriter, _ *http.Request, login identityLogin) {
@@ -643,7 +644,7 @@ func TestPersonalWrongOwnerAndMissingCredential(t *testing.T) {
 }
 
 func TestPersonalRejectsCloudConflicts(t *testing.T) {
-	for _, problem := range []string{"file-at-root", "invalid", "duplicate", "incomplete", "foreign"} {
+	for _, problem := range []string{"file-at-root", "invalid", "oversized", "duplicate", "incomplete", "foreign", "foreign-login", "folder-at-login", "deleted"} {
 		t.Run(problem, func(t *testing.T) {
 			f, _ := newLicenseFixture(t)
 			server, calls := personalServer(t)
@@ -651,12 +652,26 @@ func TestPersonalRejectsCloudConflicts(t *testing.T) {
 			files := f.files["user-a"]
 			root := drive.File{ID: "folder", Name: ".pkp", Kind: drive.KindFolder, UserID: "user-a"}
 			login := drive.File{ID: "login", Name: personalLoginFile, Kind: drive.KindFile, UserID: "user-a", ParentID: "folder", Phase: drive.PhaseComplete}
+			want := errCloudConflict
+			f.data[login.ID] = []byte("not a PKP credential")
 			switch problem {
+			case "invalid":
+				want = errPersonalKey
+			case "oversized":
+				want = errPersonalKey
+				f.data[login.ID] = make([]byte, cloudDocLimit+1)
+			case "folder-at-login":
+				login.Kind = drive.KindFolder
+			case "deleted":
+				root.DeleteTime = "yesterday"
+			case "foreign-login":
+				login.UserID = "user-b"
 			case "file-at-root":
 				root.Kind = drive.KindFile
 			case "foreign":
 				root.UserID = "user-b"
 			case "incomplete":
+				want = errPersonalKey
 				login.Phase = drive.PhasePending
 			case "duplicate":
 				dup := login
@@ -665,9 +680,139 @@ func TestPersonalRejectsCloudConflicts(t *testing.T) {
 			}
 			files[root.ID] = root
 			files[login.ID] = login
-			f.data[login.ID] = []byte("not a PKP credential")
-			if st, err := d.SetPersonalLogin(t.Context(), a, true); err == nil || st.SignedIn || len(f.writes) != 0 || calls.Load() != 0 {
-				t.Fatalf("existing cloud content changed: %+v %v", st, err)
+			if st, err := d.SetPersonalLogin(t.Context(), a, true); err != want || st.SignedIn || len(f.writes) != 0 || f.trashCalls != 0 || calls.Load() != 0 {
+				t.Fatalf("unsafe cloud conflict handling: %+v %v, want %v", st, err, want)
+			}
+		})
+	}
+}
+
+func TestPersonalRejectsAmbiguousRootAcrossPages(t *testing.T) {
+	for _, problem := range []string{"duplicate", "loop", "rejected", "rate-limited"} {
+		t.Run(problem, func(t *testing.T) {
+			f, _ := newLicenseFixture(t)
+			server, calls := personalServer(t)
+			root := drive.File{ID: "folder", Name: ".pkp", Kind: drive.KindFolder, UserID: "user-a"}
+			f.api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				if r.Method != http.MethodGet || r.URL.Path != "/drive/v1/files" || q.Get("parent_id") != "" {
+					f.serveDrive(w, r)
+					return
+				}
+				if q.Get("page_token") == "" {
+					writeLicenseJSON(w, drive.FileList{Files: []drive.File{root}, NextPageToken: "more"})
+					return
+				}
+				switch problem {
+				case "duplicate":
+					other := root
+					other.ID = "another"
+					writeLicenseJSON(w, drive.FileList{Files: []drive.File{other}})
+				case "loop":
+					writeLicenseJSON(w, drive.FileList{Files: []drive.File{}, NextPageToken: "more"})
+				default:
+					if problem == "rate-limited" {
+						w.WriteHeader(http.StatusTooManyRequests)
+					}
+					writeLicenseJSON(w, map[string]string{"error": "file_invalid_file_filters", "error_description": "secret"})
+				}
+			})
+			d, key := personalDevice(t, f, server, t.TempDir())
+			want := errCloudRequest
+			switch problem {
+			case "duplicate":
+				want = errCloudConflict
+			case "rate-limited":
+				want = errLicenseRateLimited
+			}
+			if st, err := d.SetPersonalLogin(t.Context(), key, true); err != want || st.SignedIn || calls.Load() != 0 || len(f.writes) != 0 || f.trashCalls != 0 {
+				t.Fatalf("trusted a partial listing or exposed an API error: %+v, %v (want %v)", st, err, want)
+			}
+			if st, err := d.CheckLicense(t.Context(), key); err != want || st.Active {
+				t.Fatalf("license accepted partial listing: %+v, %v (want %v)", st, err, want)
+			}
+		})
+	}
+}
+
+func TestPersonalMalformedListingNeverCreatesCredentials(t *testing.T) {
+	for _, test := range []struct{ at, body string }{
+		{"root", `{}`}, {"root", `null`}, {"root", `{"files":null}`},
+		{"root", `{"kind":"drive#taskList","files":[]}`}, {"root", `{"files":[null]}`},
+		{"folder", `{"error":"bad_filters","error_code":"9","files":[]}`}, {"folder", `{}`},
+		{"second", `{"kind":"drive#file"}`}, {"second", `null`},
+	} {
+		t.Run(test.at+test.body, func(t *testing.T) {
+			f, _ := newLicenseFixture(t)
+			server, calls := personalServer(t)
+			if test.at == "folder" {
+				f.files["user-a"]["folder"] = drive.File{ID: "folder", Kind: drive.KindFolder, Name: ".pkp"}
+			}
+			f.api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				if r.Method == "GET" && r.URL.Path == "/drive/v1/files" && (test.at != "folder" || q.Get("parent_id") == "folder") {
+					if test.at == "second" && q.Get("page_token") == "" {
+						io.WriteString(w, `{"files":[],"next_page_token":"more"}`)
+					} else {
+						io.WriteString(w, test.body)
+					}
+					return
+				}
+				f.serveDrive(w, r)
+			})
+			d, key := personalDevice(t, f, server, t.TempDir())
+			st, err := d.SetPersonalLogin(t.Context(), key, true)
+			if err != errCloudRequest || st.SignedIn || calls.Load() != 0 || len(f.writes) != 0 || f.trashCalls != 0 {
+				t.Fatalf("invalid listing accepted: %+v, %v, writes %v", st, err, f.writes)
+			}
+		})
+	}
+}
+
+func TestPersonalConflictInvalidatesOnlyLogin(t *testing.T) {
+	for _, problem := range []string{"duplicate", "folder", "foreign", "snapshot"} {
+		t.Run(problem, func(t *testing.T) {
+			f, d, key, _ := recoveryDevice(t)
+			ctx := t.Context()
+			if problem == "snapshot" {
+				seedRoamingSiblings(t, f, d, key, 1, siblingPlay)
+			}
+			files := f.files["user-a"]
+			var original drive.File
+			for _, file := range files {
+				if problem == "snapshot" && strings.HasSuffix(file.Name, ".bin") || problem != "snapshot" && file.Name == personalLoginFile {
+					original = file
+					break
+				}
+			}
+			bad := original
+			switch problem {
+			case "folder":
+				bad.Kind = drive.KindFolder
+			case "foreign":
+				bad.UserID = "user-b"
+			default:
+				bad.ID = "other"
+			}
+			files[bad.ID] = bad
+			writes := len(f.writes)
+			if _, err := d.SyncPersonal(ctx, key, roamingWeb()); err != errCloudConflict {
+				t.Fatal(err)
+			}
+			st, err := d.PersonalState(ctx, key)
+			if err != nil || st.Choice != "on" || st.SignedIn != (problem == "snapshot") || len(f.writes) != writes || f.trashCalls != 0 {
+				t.Fatalf("conflict changed wrong session or cloud files: %+v %v", st, err)
+			}
+			if problem != "snapshot" {
+				if _, err := d.ResumePersonalLogin(ctx, key); err != errCloudConflict {
+					t.Fatalf("retried using stale credentials: %v", err)
+				}
+			}
+			delete(files, bad.ID)
+			files[original.ID] = original
+			st, err = d.ResumePersonalLogin(ctx, key)
+			if err != nil || !st.SignedIn || len(f.writes) != writes {
+				t.Fatalf("could not reuse original login: %+v %v", st, err)
 			}
 		})
 	}
@@ -764,7 +909,7 @@ func TestPersonalServiceFailureIsPrivateAndRetryable(t *testing.T) {
 	server, calls := personalServer(t)
 	d.opts.PersonalAPIURL = server.URL
 	f.failUpload = true
-	if _, err := d.SetPersonalLogin(ctx, id, true); !errors.Is(err, errPersonalDrive) || calls.Load() != 1 {
+	if _, err := d.SetPersonalLogin(ctx, id, true); !errors.Is(err, errCloudRequest) || calls.Load() != 1 {
 		t.Fatal("registered unavailable credential")
 	}
 	f.failUpload = false

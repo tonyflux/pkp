@@ -733,12 +733,6 @@ export default {
   "等待同步": { tw: "等待同步", en: "Waiting to sync", ja: "同期待ち", ko: "동기화 대기 중" },
   "上次同步：{time}": { tw: "上次同步：{time}", en: "Last synced: {time}", ja: "前回の同期：{time}", ko: "마지막 동기화: {time}" },
   "同步未完成，将自动重试": { tw: "同步未完成，將自動重試", en: "Sync incomplete. Will retry automatically.", ja: "同期が完了していません。自動で再試行します。", ko: "동기화가 완료되지 않았습니다. 자동으로 다시 시도합니다." },
-  "若登录凭据已丢失，请先停用，再手动启用以创建新身份。": {
-    tw: "若登入憑證已遺失，請先停用，再手動啟用以建立新身分。",
-    en: "If the credential is missing, turn off PKP sign-in and enable it again to create a new identity.",
-    ja: "ログイン情報が失われた場合は、一度オフにしてから再び有効にすると新しい ID が作成されます。",
-    ko: "자격 증명을 잃어버렸다면 PKP 로그인을 끈 다음 다시 켜서 새 ID를 만드세요.",
-  },
   "上次备份：{time}": { tw: "上次備份：{time}", en: "Last backup: {time}", ja: "前回のバックアップ：{time}", ko: "마지막 백업: {time}" },
   备份偏好: { tw: "備份偏好設定", en: "Back up preferences", ja: "設定をバックアップ", ko: "환경설정 백업" },
   "偏好已备份到 PikPak": { tw: "偏好設定已備份至 PikPak", en: "Preferences backed up to PikPak", ja: "設定を PikPak にバックアップしました", ko: "환경설정을 PikPak에 백업했습니다" },

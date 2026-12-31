@@ -183,9 +183,9 @@ describe("PKP opt-in", () => {
     expect(drive.status?.configured).toBe(true);
   });
 
-  it("resumes only after opt-in, without looping or recreating credentials, and retries from settings", async () => {
+  it.each(["凭据缺失", "PikPak 云盘请求失败"])("retries %s from settings without automatically recreating credentials", async (message) => {
     api.PersonalState.mockResolvedValue(status("a", "on"));
-    api.ResumePersonalLogin.mockRejectedValueOnce(new Error("凭据缺失")).mockResolvedValue(status("a", "on", true));
+    api.ResumePersonalLogin.mockRejectedValueOnce(new Error(message)).mockResolvedValue(status("a", "on", true));
     await mount();
     expect(sheet()).toBeNull();
     ui.route = "settings";
@@ -193,7 +193,8 @@ describe("PKP opt-in", () => {
     expect(api.ResumePersonalLogin).toHaveBeenCalledExactlyOnceWith("a");
     expect(api.SetPersonalLogin).not.toHaveBeenCalled();
     expect(settings().textContent).toContain("未登录");
-    expect(settings().textContent).toContain("凭据缺失");
+    expect(settings().textContent).toContain(message);
+    expect(settings().textContent).not.toContain("创建新身份");
     expect(button("停用免密登录").disabled).toBe(false);
     button("重试").click();
     await settle();
@@ -311,6 +312,58 @@ describe("automatic personal sync", () => {
     expect(api.SyncPersonal).toHaveBeenCalledTimes(3);
     expect(document.body.textContent).not.toContain("offline");
     expect(api.SyncPersonal.mock.calls[2][1]).toMatchObject({ layout: "list", theme: "dark", speed: "1.5", resume: "auto", seek: "9" });
+  });
+  it("refreshes a failed automatic login locally, preserves the cause and waits for backoff", async () => {
+    api.PersonalState.mockResolvedValueOnce({ ...linked }).mockResolvedValue({ ...linked, signedIn: false });
+    api.SyncPersonal.mockRejectedValueOnce(new Error("凭据冲突"));
+    await mount();
+    expect(settings().textContent).toContain("偏好服务已登录");
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(settings().textContent).toContain("偏好服务未登录");
+    expect(settings().textContent).not.toContain("备份偏好");
+    expect(document.body.textContent).toContain("凭据冲突");
+    expect(api.SyncPersonal).toHaveBeenCalledOnce();
+    expect(api.ResumePersonalLogin).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settings().textContent).toContain("偏好服务已登录");
+    expect(document.body.textContent).not.toContain("凭据冲突");
+  });
+  it("keeps the original manual sync error if the local refresh fails", async () => {
+    await mount(); await vi.advanceTimersByTimeAsync(0);
+    api.RecoverPersonal.mockRejectedValueOnce(new Error("无法同步"));
+    api.PersonalState.mockRejectedValueOnce(new Error("无法读取"));
+    button("立即同步").click(); await settle();
+    expect(document.body.textContent).toContain("无法同步");
+    expect(document.body.textContent).not.toContain("无法读取");
+    expect(settings().textContent).toContain("偏好服务已登录");
+    expect(button("立即同步").disabled).toBe(false);
+  });
+  it("does not apply a late local refresh to a new session of the same account", async () => {
+    const old = deferred<Services.PersonalStatus>();
+    api.PersonalState.mockResolvedValueOnce({ ...linked }).mockReturnValueOnce(old.promise);
+    api.SyncPersonal.mockRejectedValueOnce(new Error("旧会话失效"));
+    await mount(); await vi.advanceTimersByTimeAsync(0);
+    expect(api.PersonalState).toHaveBeenCalledTimes(2);
+    drive.status = { ...driveStatus("a"), sessionGeneration: 2 };
+    await settle();
+    old.resolve({ ...linked, signedIn: false });
+    await settle();
+    expect(settings().textContent).toContain("偏好服务已登录");
+    expect(document.body.textContent).not.toContain("旧会话失效");
+  });
+  it("refreshes the current account after a history-only failure and dismisses stale restore consent", async () => {
+    await mount(); await vi.advanceTimersByTimeAsync(0);
+    button("恢复最新备份").click(); await settle();
+    expect(sheet()).not.toBeNull();
+    api.SyncPlaybackHistory.mockRejectedValueOnce(new Error("播放记录同步失败"));
+    api.PersonalState.mockResolvedValueOnce({ ...linked, signedIn: false });
+    await clearPlayHistory();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(api.SyncPlaybackHistory).toHaveBeenCalledExactlyOnceWith("a");
+    expect(sheet()).toBeNull();
+    expect(settings().textContent).toContain("偏好服务未登录");
+    expect(document.body.textContent).toContain("播放记录同步失败");
+    expect(api.ResumePersonalLogin).not.toHaveBeenCalled();
   });
   it("keeps the final local choice even after returning to the pre-sync value", async () => {
     const gate = deferred<Services.PersonalSyncResult>();
@@ -718,6 +771,7 @@ describe("automatic personal sync", () => {
     expect(cancel).toHaveBeenCalledOnce();
     expect(card.textContent).toContain("已取消");
     expect(card.textContent).not.toContain("native cancellation");
+    expect(api.PersonalState).toHaveBeenCalledOnce();
     expect(syncToggle().getAttribute("aria-checked")).toBe("true");
     expect(button("立即同步").disabled).toBe(false);
   });

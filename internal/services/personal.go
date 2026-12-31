@@ -436,9 +436,12 @@ func (d *DriveService) withPersonal(ctx context.Context, account string, mode pe
 		if !p.exiting {
 			err = d.classify(s, p.client, err)
 		}
-		if errors.Is(err, errPersonalKey) || errors.Is(err, errPersonalAuth) || p.session.Token == "" {
+		if errors.Is(err, errPersonalKey) || errors.Is(err, errPersonalAuth) || errors.Is(err, errLoginConflict) || p.session.Token == "" {
 			s.mu.Lock()
-			s.personal = personalSession{}
+			if s.client == p.client && s.cloudGeneration == p.generation {
+				s.personal = personalSession{}
+				s.roamingRead = nil
+			}
 			s.mu.Unlock()
 		}
 		return PersonalStatus{}, personalError(err)
