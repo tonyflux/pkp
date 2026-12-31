@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- Fixed `/.pkp` lookup failures that could block passwordless sign-in, preference and playback sync, and license recovery. Separate messages now identify drive request failures, folder conflicts and invalid credentials. Retrying does not require deleting files.
+- Reduced repeated `/.pkp` lookups on large drives. Recheck identity in Accounts after resolving a conflict without restarting PKP. Failed syncs refresh sign-in status. License recovery retries after network failures and keeps the verified previous copy during replacement.
+
 - Wait for the main window to render, allow slow starts and resend missed acknowledgements. Keep pending external requests across reloads without reopening shortcuts twice. Offer native recovery if the Windows main window stops responding and cannot recover.
 - Reload, restart, view redacted diagnostics or quit from the recovery dialog. Multiple startup failures in one run leave a single startup report, with no immediate feedback prompt after recovery.
 
