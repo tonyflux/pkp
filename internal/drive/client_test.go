@@ -136,6 +136,21 @@ func TestEscapedIDIsNotDoubleEncoded(t *testing.T) {
 	}
 }
 
+func TestListFilesCannotReusePartialDecode(t *testing.T) {
+	var calls atomic.Int32
+	client, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			io.WriteString(w, `{"files":[{"id":"stale"}],"next_page_token":"wrong","sync_time":33}`)
+			return
+		}
+		io.WriteString(w, `{"kind":"drive#fileList"}`)
+	}, newStaticTokens("tok"))
+	page, err := client.ListFiles(t.Context(), ListFilesParams{})
+	if err != nil || page.Kind != "drive#fileList" || page.NextPageToken != "" || len(page.Files) != 0 {
+		t.Fatalf("replayed a stale page: %+v, %v", page, err)
+	}
+}
+
 func TestListFilesEncodesParamsAndDecodesResponse(t *testing.T) {
 	var gotQuery, gotAuth, gotDevice, gotClient string
 	client, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {

@@ -287,6 +287,11 @@ func (c *Client) attempt(ctx context.Context, req request, endpoint string, payl
 			return nil
 		}
 		if err := json.Unmarshal(body, out); err != nil {
+			// A type error may have populated files or a cursor. A later
+			// attempt with omitted fields must not inherit that partial page.
+			if page, ok := out.(*FileList); ok {
+				*page = FileList{}
+			}
 			return fmt.Errorf("drive: decode %s %s: %w", req.method, req.path, err)
 		}
 		return nil
@@ -381,7 +386,15 @@ func decodeResponse(method, path string, resp *http.Response) (body []byte, quot
 	}
 
 	var apiErr APIError
-	if err := json.Unmarshal(body, &apiErr); err != nil || (apiErr.Name == "" && apiErr.Code == 0) {
+	if err := json.Unmarshal(body, &apiErr); err != nil {
+		// A malformed error envelope (e.g. a quoted error_code) is not
+		// evidence of a successful listing, even when files is also set.
+		if path == "/drive/v1/files" && method == http.MethodGet {
+			return nil, quota, fmt.Errorf("drive: invalid file listing: %w", err)
+		}
+		return body, quota, nil
+	}
+	if apiErr.Name == "" && apiErr.Code == 0 {
 		return body, quota, nil
 	}
 	apiErr.Status = resp.StatusCode
